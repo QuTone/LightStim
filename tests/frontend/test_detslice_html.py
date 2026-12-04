@@ -130,6 +130,37 @@ def test_file_input_preserves_its_exact_utf8_comments_crlf_and_filename(tmp_path
     assert stim.Circuit(payload["circuit"]) == stim.Circuit("R 0\nTICK\nM 0\nDETECTOR rec[-1]")
 
 
+def test_view_draws_noiseless_ticks_and_keeps_the_noisy_file_for_download(tmp_path):
+    original = (
+        b"# Noisy measurement and reset remain in the downloaded circuit\r\n"
+        b"QUBIT_COORDS(0, 0) 0\r\n"
+        b"RX 0\r\n"
+        b"DEPOLARIZE1(0.02) 0\r\n"
+        b"TICK\r\n"
+        b"MRX(0.05) 0\r\n"
+        b"DETECTOR rec[-1]\r\n"
+        b"TICK\r\n"
+        b"MX(0.1) 0\r\n"
+        b"DETECTOR rec[-1]\r\n"
+    )
+    source = tmp_path / "noisy.stim"
+    source.write_bytes(original)
+    circuit = stim.Circuit(original.decode())
+    payload = _Document(detslice_html(source)).payload()
+    noiseless = _Document(detslice_html(circuit.without_noise())).payload()
+
+    assert payload["frames"] == noiseless["frames"]
+    frames = [_svg(frame) for frame in payload["frames"]]
+    assert [_gate_glyphs(frame) for frame in frames] == [["R"], ["MR"], ["M"]]
+    assert [
+        sum("ds-det" in node.get("class", "").split() for node in frame.iter())
+        for frame in frames
+    ] == [1, 1, 0]
+    assert payload["filename"] == source.name
+    assert payload["circuit"].encode() == original
+    assert stim.Circuit(payload["circuit"]) == circuit
+
+
 def test_saved_view_and_notebook_embed_preserve_escaped_standalone_document(tmp_path):
     title = 'literal __TITLE__ & </title><img src=x onerror="alert(1)">'
     circuit = stim.Circuit("H 0")

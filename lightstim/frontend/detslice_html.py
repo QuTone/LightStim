@@ -4,9 +4,10 @@ Use :func:`visualize_detslice` for a notebook view, or save the viewer with::
 
     python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html
 
-Stim supplies the geometry, operations and detector regions. When reading a
-file, the original Stim text is embedded for download, including its comments
-and line endings. The viewer runs offline in a browser with DecompressionStream.
+Stim supplies the geometry, operations and detector regions from a noiseless
+copy of the circuit. When reading a file, the original Stim text is embedded
+for download, including its comments and line endings. The viewer runs offline
+in a browser with DecompressionStream.
 Each tick has its own SVG, so export time and file size grow with the circuit.
 """
 
@@ -134,7 +135,7 @@ def _render_slices(circuit: stim.Circuit) -> list[str]:
 
 
 def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram") -> str:
-    """Render a circuit or a path to a Stim file as one standalone HTML document."""
+    """Render noiseless slices and embed the input circuit for download."""
     if isinstance(circuit, stim.Circuit):
         source = str(circuit)
         filename = "circuit.stim"
@@ -144,8 +145,9 @@ def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice 
         filename = path.name
         circuit = stim.Circuit(source)
 
+    clean = circuit.without_noise()
     payload = json.dumps(
-        {"frames": _render_slices(circuit), "circuit": source, "filename": filename},
+        {"frames": _render_slices(clean), "circuit": source, "filename": filename},
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")

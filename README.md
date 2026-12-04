@@ -217,8 +217,8 @@ weight-3, and 3x3 mixed-Pauli examples plus a visualization notebook.
 ### Export a circuit viewer
 
 Generate an offline detector slice viewer from a Stim file and open the HTML
-in a modern browser. The viewer plays through ticks with the circuit operations
-and detector regions together and includes a download of the input circuit.
+in a modern browser. The viewer plays through the noiseless circuit operations
+and detector regions together and includes a download of the original input circuit.
 
 ```bash
 python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html
