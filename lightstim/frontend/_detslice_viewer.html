@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__TITLE__</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fff;
+      --background: #f5f2ea;
+      --ink: #182f35;
+      --muted: #4a5d63;
+      --line: #dce3e1;
+      --sage: #e5f0ee;
+      --teal: #356c70;
+      --coral: #c77766;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--background);
+      color: var(--ink);
+      font: 15px/1.4 system-ui, sans-serif;
+    }
+    .viewer {
+      min-width: 0;
+      max-width: 1200px;
+      margin: 0 auto;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--paper);
+    }
+    .toolbar, .transport, .tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+    }
+    .toolbar {
+      justify-content: space-between;
+      min-height: 41px;
+      padding: 5px 10px;
+    }
+    .toolbar button, .download {
+      display: inline-grid;
+      place-items: center;
+      min-height: 30px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      padding: 0 6px;
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      font-size: .78rem;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .transport button { width: 31px; padding: 0; }
+    .toolbar button:hover:not(:disabled), .download:hover { background: var(--sage); }
+    .toolbar button:disabled { opacity: .38; cursor: default; }
+    .toolbar svg { width: 16px; height: 16px; }
+    #play[aria-pressed="false"] .pause-icon,
+    #play[aria-pressed="true"] .play-icon { display: none; }
+    #tick-label {
+      margin-inline: 4px;
+      font: .76rem/1.2 var(--mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    #tick-label span { color: var(--muted); }
+    .toolbar .regions { display: inline-flex; gap: 5px; }
+    .switch {
+      display: block;
+      position: relative;
+      width: 24px;
+      height: 14px;
+      border: 1px solid var(--line);
+      border-radius: 99px;
+      background: #e8edeb;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      inset: 2px auto auto 2px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--paper);
+      box-shadow: 0 0 0 1px #aabbb8;
+    }
+    .regions[aria-checked="true"] .switch { background: var(--teal); border-color: var(--teal); }
+    .regions[aria-checked="true"] .switch::after { transform: translateX(10px); box-shadow: none; }
+    .download { border-color: var(--line); }
+    .download:not([href]) { opacity: .38; cursor: default; }
+    :focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+    .filmstrip {
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: thin;
+      border-block: 1px solid var(--line);
+    }
+    .track {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(var(--frame-count), minmax(46px, 1fr));
+      min-width: calc(var(--frame-count) * 46px);
+      height: 64px;
+      user-select: none;
+    }
+    .frame {
+      display: grid;
+      place-items: center;
+      grid-template-rows: 44px 15px;
+      min-width: 0;
+      padding: 2px 0;
+      border: 0;
+      border-right: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--muted);
+      font: .65rem/1 var(--mono);
+      cursor: pointer;
+      touch-action: pan-y;
+    }
+    .frame:hover, .frame[aria-current="step"] {
+      background: #f9f7f2;
+      color: var(--ink);
+    }
+    .frame[aria-current="step"] {
+      box-shadow: inset 0 0 0 1px var(--coral);
+      font-weight: 700;
+    }
+    .frame img {
+      display: block;
+      width: 42px;
+      height: 42px;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .playhead {
+      position: absolute;
+      z-index: 1;
+      inset-block: 0;
+      left: var(--pointer-x, var(--selected-x, 0));
+      width: 2px;
+      transform: translateX(-50%);
+      background: var(--coral);
+      pointer-events: none;
+    }
+    .canvas {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      height: clamp(210px, calc(100dvh - 146px), 670px);
+      overflow: hidden;
+    }
+    .diagram {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      padding: 8px;
+      object-fit: contain;
+      pointer-events: none;
+    }
+    .incoming { animation: fade-in 220ms ease-out both; }
+    .outgoing { animation: fade-out 220ms ease-in both; }
+    @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes fade-out {
+      0%, 55% { opacity: 1; }
+      100% { opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .incoming, .outgoing { animation-duration: 1ms; }
+    }
+    #status {
+      margin: 0;
+      padding: 8px 10px;
+      color: var(--muted);
+    }
+    @media (max-width: 440px) {
+      body { padding: 5px; }
+      .toolbar { padding-inline: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <main id="viewer" class="viewer" aria-label="Detector slice viewer" tabindex="0">
+    <div class="toolbar">
+      <div class="transport">
+        <button id="previous" type="button" aria-label="Previous tick" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <button id="play" type="button" aria-label="Play" aria-pressed="false" disabled>
+          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
+        </button>
+        <button id="next" type="button" aria-label="Next tick" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+        </button>
+        <span id="tick-label">Tick <b id="tick">0</b> <span>/ <span id="last">0</span></span></span>
+      </div>
+      <div class="tools">
+        <button id="regions" class="regions" type="button" role="switch" aria-checked="true" disabled>
+          <span class="switch" aria-hidden="true"></span> Detector regions
+        </button>
+        <a id="download" class="download" aria-label="Download Stim circuit">Download .stim</a>
+      </div>
+    </div>
+    <div id="filmstrip" class="filmstrip" role="group" aria-label="Detector slice timeline">
+      <div id="track" class="track"><span class="playhead" aria-hidden="true"></span></div>
+    </div>
+    <div id="canvas" class="canvas" aria-busy="true"></div>
+    <p id="status" role="status" hidden></p>
+    <noscript><p>Enable JavaScript to view detector slices.</p></noscript>
+  </main>
+  <script type="application/octet-stream" id="detslice-data">__DATA__</script>
+  <script>
+__SCRIPT__
+  </script>
+</body>
+</html>

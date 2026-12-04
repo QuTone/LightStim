@@ -214,6 +214,27 @@ placements and PPM steps, then emits the physical Stim circuit, detector error
 model, lowering summary, and PPM result records. It also includes sequential,
 weight-3, and 3x3 mixed-Pauli examples plus a visualization notebook.
 
+### Export a circuit viewer
+
+Generate an offline detector slice viewer from a Stim file and open the HTML
+in a modern browser. The viewer plays through ticks with the circuit operations
+and detector regions together and includes a download of the input circuit.
+
+```bash
+python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html
+```
+
+In Python, pass a `stim.Circuit` or a path to a `.stim` file. In a trusted
+notebook, leave the view as the last expression in a cell to display it inline.
+
+```python
+from lightstim.frontend.detslice_html import visualize_detslice
+
+view = visualize_detslice(circuit)
+view.save_html("detslice.html")
+view
+```
+
 ## Interactive web UI (optional)
 
 LightStim ships with a small FastAPI server (`server/`) that exposes every
