@@ -6,7 +6,7 @@ import math
 from ..utils.linear_algebra import check_commutativity, row_echelon
 
 if TYPE_CHECKING:
-    from ..frontend.patch_html import PatchVisualization
+    from ..visualize.patch_html import PatchVisualization
 
 
 class QECPatch(ABC):
@@ -411,7 +411,7 @@ class QECPatch(ABC):
         ``qubits`` and optional ``color`` fields. No code-specific metadata
         is required or inferred. Notebook display requires trusted HTML output.
         """
-        from ..frontend.patch_html import PatchVisualization, patch_html
+        from ..visualize.patch_html import PatchVisualization, patch_html
 
         return PatchVisualization(patch_html(self, title=title, overlays=overlays))
     

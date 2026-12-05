@@ -89,7 +89,7 @@ Protocols live in `lightstim/protocols/` and orchestrate `QECPatch` +
    won't see it.
 
 If you change the **JSON output shape** (e.g. add a new field to
-`export_all()` in `lightstim/frontend/export.py`):
+`export_all()` in `lightstim/visualize/export.py`):
 - Update `tests/test_export.py::test_export_top_level_keys` to match
 - Update `CircuitPayload` interface in
   `LightStim-front-end/src/lib/api.ts`

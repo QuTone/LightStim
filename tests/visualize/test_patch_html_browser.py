@@ -2,7 +2,7 @@
 
     python -m pip install playwright
     python -m playwright install chromium
-    python -m pytest tests/frontend/test_patch_html_browser.py
+    python -m pytest tests/visualize/test_patch_html_browser.py
 
 Neither Playwright nor its browser is required by the core test suite.
 """

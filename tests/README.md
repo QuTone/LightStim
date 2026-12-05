@@ -29,7 +29,7 @@ CI runs only `not slow` (~89 tests, ~30s).
 |---|---|---|
 | `test_protocols.py` | Noiseless build of all 17 protocols; checks `num_detectors > 0`, zero detection events, DEM is constructible. Includes two mathematical invariants (a 2-patch system has 2 logical qubits; S⁴ = I). | Fast |
 | `test_pipeline.py` | Noisy circuit → `SimulationPipeline` → LER > 0; verifies the noise-injection and decoding chain is intact. | Fast |
-| `test_export.py` | Schema validation for `lightstim.frontend.export_all()` output; locks the front-end/back-end JSON contract. | Fast |
+| `test_export.py` | Schema validation for `lightstim.visualize.export_all()` output; locks the front-end/back-end JSON contract. | Fast |
 | `test_api.py` | FastAPI endpoint smoke tests (via `TestClient`, no live server). | Fast |
 | `test_back_propagated_pauli.py` | Unit tests for the Clifford tracking in `SyndromeTracker`. | Fast |
 | `test_simulation_backend_quality.py` | Decoder-backend edge cases: unknown decoder errors, post-selection, `list_decoders()` deduplication. | Fast |

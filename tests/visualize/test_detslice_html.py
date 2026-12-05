@@ -1,0 +1,213 @@
+"""Standalone DetSlice exports preserve Stim frames and circuit downloads."""
+
+import base64
+import gzip
+import json
+import subprocess
+import sys
+from html.parser import HTMLParser
+from xml.etree import ElementTree
+
+import pytest
+import stim
+
+from lightstim.visualize import export_detslice_html, visualize_detslice
+from lightstim.visualize.detslice_html import detslice_html
+
+
+class _Document(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.payload_parts = []
+        self.titles = []
+        self.iframes = []
+        self.resource_urls = []
+        self._reading_payload = False
+        self._reading_title = False
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "script" and attributes.get("id") == "detslice-data":
+            assert attributes.get("type") == "application/octet-stream"
+            self._reading_payload = True
+        elif tag == "title":
+            self._reading_title = True
+        elif tag == "iframe":
+            self.iframes.append(attributes)
+
+        if tag in {"script", "img"} and attributes.get("src"):
+            self.resource_urls.append(attributes["src"])
+        elif tag == "link" and attributes.get("rel") == "stylesheet":
+            self.resource_urls.append(attributes["href"])
+
+    def handle_data(self, data):
+        if self._reading_payload:
+            self.payload_parts.append(data)
+        elif self._reading_title:
+            self.titles.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._reading_payload = False
+        elif tag == "title":
+            self._reading_title = False
+
+    def payload(self):
+        compressed = base64.b64decode("".join(self.payload_parts).strip(), validate=True)
+        return json.loads(gzip.decompress(compressed).decode("utf-8"))
+
+
+def _svg(svg):
+    root = ElementTree.fromstring(svg)
+    assert root.tag == "{http://www.w3.org/2000/svg}svg"
+    return root
+
+
+def _gate_glyphs(svg):
+    return [node.text for node in svg.iter("{http://www.w3.org/2000/svg}text")]
+
+
+def test_repeated_circuit_contains_stim_operations_detector_regions_and_final_readout():
+    circuit = stim.Circuit("""
+        QUBIT_COORDS(0, 0) 0
+        R 0
+        REPEAT 2 {
+            TICK
+            M 0
+            DETECTOR rec[-1]
+            TICK
+            R 0
+        }
+        TICK
+        M 0
+    """)
+    payload = _Document(detslice_html(circuit)).payload()
+    frames = [_svg(frame) for frame in payload["frames"]]
+    assert len(frames) == circuit.num_ticks + 1
+    assert [_gate_glyphs(frame) for frame in frames] == [["R"], ["M"], ["R"], ["M"], ["R"], ["M"]]
+    assert [
+        (tick, node.get("data-det"), node.get("data-basis"))
+        for tick, frame in enumerate(frames)
+        for node in frame.iter()
+        if "ds-det" in node.get("class", "").split()
+    ] == [(0, "0", "z"), (2, "1", "z")]
+    assert payload["circuit"] == str(circuit)
+    assert stim.Circuit(payload["circuit"]) == circuit
+
+
+@pytest.mark.parametrize(
+    ("text", "glyphs"),
+    [
+        ("H 0", [["H"]]),
+        ("H 0\nTICK", [["H"]]),
+        ("REPEAT 2 {\n H 0\n TICK\n}", [["H"], ["H"], []]),
+    ],
+    ids=["no-tick", "trailing-top-level-tick", "trailing-repeat-tick"],
+)
+def test_gate_only_circuits_have_the_renderable_stim_layers(text, glyphs):
+    circuit = stim.Circuit(text)
+    payload = _Document(detslice_html(circuit)).payload()
+    frames = [_svg(frame) for frame in payload["frames"]]
+    assert [_gate_glyphs(frame) for frame in frames] == glyphs
+    assert all(
+        "ds-det" not in node.get("class", "").split()
+        for frame in frames
+        for node in frame.iter()
+    )
+
+
+@pytest.mark.parametrize("as_string", [False, True], ids=["path", "string-path"])
+def test_file_input_preserves_its_exact_utf8_comments_crlf_and_filename(tmp_path, as_string):
+    source = tmp_path / "memory preview.stim"
+    original = "# Circuit notes: |Y⟩\r\nR 0\r\nTICK\r\nM 0\r\nDETECTOR rec[-1]\r\n".encode()
+    source.write_bytes(original)
+    payload = _Document(detslice_html(str(source) if as_string else source)).payload()
+    assert payload["filename"] == source.name
+    assert payload["circuit"].encode() == original
+    assert stim.Circuit(payload["circuit"]) == stim.Circuit("R 0\nTICK\nM 0\nDETECTOR rec[-1]")
+
+
+def test_view_draws_noiseless_ticks_and_keeps_the_noisy_file_for_download(tmp_path):
+    original = (
+        b"# Noisy measurement and reset remain in the downloaded circuit\r\n"
+        b"QUBIT_COORDS(0, 0) 0\r\n"
+        b"RX 0\r\n"
+        b"DEPOLARIZE1(0.02) 0\r\n"
+        b"TICK\r\n"
+        b"MRX(0.05) 0\r\n"
+        b"DETECTOR rec[-1]\r\n"
+        b"TICK\r\n"
+        b"MX(0.1) 0\r\n"
+        b"DETECTOR rec[-1]\r\n"
+    )
+    source = tmp_path / "noisy.stim"
+    source.write_bytes(original)
+    circuit = stim.Circuit(original.decode())
+    payload = _Document(detslice_html(source)).payload()
+    noiseless = _Document(detslice_html(circuit.without_noise())).payload()
+
+    assert payload["frames"] == noiseless["frames"]
+    frames = [_svg(frame) for frame in payload["frames"]]
+    assert [_gate_glyphs(frame) for frame in frames] == [["R"], ["MR"], ["M"]]
+    assert [
+        sum("ds-det" in node.get("class", "").split() for node in frame.iter())
+        for frame in frames
+    ] == [1, 1, 0]
+    assert payload["filename"] == source.name
+    assert payload["circuit"].encode() == original
+    assert stim.Circuit(payload["circuit"]) == circuit
+
+
+def test_saved_view_and_notebook_embed_preserve_escaped_standalone_document(tmp_path):
+    title = 'literal __TITLE__ & </title><img src=x onerror="alert(1)">'
+    circuit = stim.Circuit("H 0")
+    view = visualize_detslice(circuit, title=title)
+    document = _Document(view.html)
+    output = tmp_path / "nested" / "detector slices.html"
+    assert view.save_html(output) == output
+    assert output.read_text(encoding="utf-8") == view.html
+    assert title in "".join(document.titles)
+    assert title not in view.html
+    assert all(url.startswith("data:") for url in document.resource_urls)
+
+    notebook = _Document(view._repr_html_())
+    (iframe,) = notebook.iframes
+    assert iframe["srcdoc"] == view.html
+    assert _Document(iframe["srcdoc"]).payload() == document.payload()
+
+    exported = export_detslice_html(circuit, tmp_path / "export.html", title=title)
+    payload = _Document(exported.read_text(encoding="utf-8")).payload()
+    assert payload["circuit"] == str(circuit)
+    assert [_gate_glyphs(_svg(frame)) for frame in payload["frames"]] == [["H"]]
+
+
+@pytest.mark.parametrize("namespace", ["visualize", "frontend"])
+def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
+    source = tmp_path / "test.stim"
+    source.write_bytes(b"# Input from the CLI\r\nH 0\r\n")
+    output = tmp_path / "nested" / "detslice.html"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            f"lightstim.{namespace}.detslice_html",
+            str(source),
+            "--output",
+            str(output),
+            "--title",
+            "CLI example <1>",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert "RuntimeWarning" not in result.stderr
+    document = _Document(output.read_text(encoding="utf-8"))
+    payload = document.payload()
+    assert "CLI example <1>" in "".join(document.titles)
+    assert payload["filename"] == source.name
+    assert payload["circuit"].encode() == source.read_bytes()
+    assert len(payload["frames"]) == 1
+    assert all(url.startswith("data:") for url in document.resource_urls)

@@ -22,7 +22,8 @@ LightStim/
 │   ├── noise/                  # Noise config and injectors
 │   ├── protocols/              # Experiment orchestration (memory, CNOT, lattice surgery, ...)
 │   ├── simulation/             # Decoder backend and simulation pipeline
-│   ├── frontend/               # Circuit → JSON exporters (powers the web UI)
+│   ├── visualize/              # Standalone DetSlice and patch viewers, circuit JSON exports
+│   ├── frontend/               # Compatibility imports for the former visualization namespace
 │   └── plot/                   # Plotting helpers
 ├── server/                     # Optional FastAPI HTTP server (powers the web UI)
 ├── docs/
@@ -213,6 +214,34 @@ maps a small caller-owned logical program to explicit LightStim patch
 placements and PPM steps, then emits the physical Stim circuit, detector error
 model, lowering summary, and PPM result records. It also includes sequential,
 weight-3, and 3x3 mixed-Pauli examples plus a visualization notebook.
+
+### Export a circuit viewer
+
+Generate an offline detector slice viewer from a Stim file and open the HTML
+in a modern browser. The viewer plays through the noiseless circuit operations
+and detector regions together and includes a download of the original input circuit.
+Use **Step** to focus on one tick or **Grid** to compare slices side by side.
+Click a grid tile to select its tick, or double-click it to open that tick in Step.
+The zoom slider scales the Step diagram or changes how many tiles fit per row
+in Grid. **Fit** restores the default view. Drag along the filmstrip to select
+a tick range for playback or **Export SVG**. Export Step as a ZIP of individual
+SVGs or Grid as one combined SVG.
+Select a detector chip or region in Step to trace that detector across ticks.
+
+```bash
+python -m lightstim.visualize.detslice_html circuit.stim --output detslice.html
+```
+
+In Python, pass a `stim.Circuit` or a path to a `.stim` file. In a trusted
+notebook, leave the view as the last expression in a cell to display it inline.
+
+```python
+from lightstim.visualize import visualize_detslice
+
+view = visualize_detslice(circuit)
+view.save_html("detslice.html")
+view
+```
 
 ## Interactive web UI (optional)
 

@@ -149,13 +149,13 @@ slices remain available through Stim's circuit diagrams.
 
 See the executed [patch visualization notebook](../../notebooks/System/qec_patch_visualization.ipynb).
 
-The Python regression tests run with `python -m pytest tests/frontend/`.
+The Python regression tests run with `python -m pytest tests/visualize/`.
 Optional browser regressions check filtering and independent notebook frames:
 
 ```bash
 python -m pip install playwright
 python -m playwright install chromium
-python -m pytest tests/frontend/test_patch_html_browser.py
+python -m pytest tests/visualize/test_patch_html_browser.py
 ```
 
 Browser tests skip when Playwright or its Chromium binary is not installed;
