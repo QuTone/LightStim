@@ -19,9 +19,13 @@ async function loadSnapshot() {
 function startViewer({ frames, circuit, filename }) {
   if (!Array.isArray(frames) || frames.length === 0) throw new Error("No detector slices");
   const viewer = $("viewer");
+  const controls = $("controls");
   const filmstrip = $("filmstrip");
   const track = $("track");
   const canvas = $("canvas");
+  const grid = $("grid");
+  const stepButton = $("view-step");
+  const gridButton = $("view-grid");
   const previous = $("previous");
   const next = $("next");
   const play = $("play");
@@ -32,6 +36,8 @@ function startViewer({ frames, circuit, filename }) {
   const visibleThumbnails = new Set();
   const urls = new Map();
   let tick = -1;
+  let view = "step";
+  let tiles;
   let showRegions = true;
   let timer = null;
   let gesture = null;
@@ -83,7 +89,7 @@ function startViewer({ frames, circuit, filename }) {
     status();
   }
 
-  function followTick(button) {
+  function followFilmstripTick(button) {
     const start = button.offsetLeft;
     const end = start + button.offsetWidth;
     if (start < filmstrip.scrollLeft) filmstrip.scrollLeft = start;
@@ -92,26 +98,44 @@ function startViewer({ frames, circuit, filename }) {
     }
   }
 
-  function select(index, { animate = false, focus = false, follow = true } = {}) {
-    const selected = Math.max(0, Math.min(last, index));
-    if (selected === tick) return;
+  function followGridTick() {
+    const bounds = tiles[tick].getBoundingClientRect();
+    const top = Math.max(0, controls.getBoundingClientRect().bottom) + 8;
+    const bottom = window.innerHeight - 8;
+    if (bounds.top >= top && bounds.bottom <= bottom) return;
+    const alignTop = bounds.top < top || bounds.height > bottom - top;
+    window.scrollBy(0, alignTop ? bounds.top - top : bounds.bottom - bottom);
+  }
 
-    const before = buttons[tick];
+  function markCurrent(before, active) {
     if (before) {
       before.removeAttribute("aria-current");
       before.tabIndex = -1;
     }
-    tick = selected;
-    const active = buttons[tick];
     active.setAttribute("aria-current", "step");
     active.tabIndex = 0;
+  }
+
+  function select(index, { animate = false, focus, followStrip = true, followGrid = true } = {}) {
+    const selected = Math.max(0, Math.min(last, index));
+    if (selected === tick) {
+      if (view === "grid" && followGrid) followGridTick();
+      return;
+    }
+
+    const active = buttons[selected];
+    markCurrent(buttons[tick], active);
+    if (tiles) markCurrent(tiles[tick], tiles[selected]);
+    tick = selected;
     track.style.setProperty("--selected-x", `${((tick + 0.5) / frames.length) * 100}%`);
     $("tick").textContent = tick;
     previous.disabled = tick === 0;
     next.disabled = tick === last;
-    if (focus) active.focus({ preventScroll: true });
-    if (follow) followTick(active);
-    void render(animate);
+    if (focus === "filmstrip") active.focus({ preventScroll: true });
+    if (focus === "grid") tiles[tick].focus({ preventScroll: true });
+    if (followStrip) followFilmstripTick(active);
+    if (view === "step") void render(animate);
+    else if (followGrid) followGridTick();
   }
 
   function setPlaying(playing) {
@@ -129,48 +153,81 @@ function startViewer({ frames, circuit, filename }) {
     play.setAttribute("aria-pressed", String(timer !== null));
   }
 
-  function step(index, focus = false) {
+  function step(index, options) {
     setPlaying(false);
-    select(index, { focus });
+    select(index, options);
   }
 
-  const observer = typeof IntersectionObserver === "function"
-    ? new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            visibleThumbnails.add(entry.target);
-            showThumbnail(entry.target);
-          } else {
-            visibleThumbnails.delete(entry.target);
-          }
+  function observeThumbnails(options) {
+    if (typeof IntersectionObserver !== "function") return null;
+    return new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          visibleThumbnails.add(entry.target);
+          showThumbnail(entry.target);
+        } else {
+          visibleThumbnails.delete(entry.target);
         }
-      }, { root: filmstrip, rootMargin: "0px 90px" })
-    : null;
+      }
+    }, options);
+  }
+
+  function buildFrameButtons(container, className, imageObserver) {
+    const fragment = document.createDocumentFragment();
+    const result = frames.map((_, index) => {
+      const button = document.createElement("button");
+      const label = `Tick ${index}`;
+      button.type = "button";
+      button.className = className;
+      button.dataset.tick = index;
+      button.setAttribute("aria-label", label);
+      button.tabIndex = -1;
+      const image = new Image();
+      image.alt = "";
+      image.draggable = false;
+      image.decoding = "async";
+      image.dataset.tick = index;
+      button.append(image, document.createTextNode(container === track ? String(index) : label));
+      fragment.append(button);
+      if (imageObserver) imageObserver.observe(image);
+      else {
+        visibleThumbnails.add(image);
+        showThumbnail(image);
+      }
+      return button;
+    });
+    container.prepend(fragment);
+    return result;
+  }
 
   track.style.setProperty("--frame-count", String(frames.length));
-  const fragment = document.createDocumentFragment();
-  const buttons = frames.map((_, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "frame";
-    button.dataset.tick = index;
-    button.setAttribute("aria-label", `Tick ${index}`);
-    button.tabIndex = -1;
-    const image = new Image();
-    image.alt = "";
-    image.draggable = false;
-    image.decoding = "async";
-    image.dataset.tick = index;
-    button.append(image, document.createTextNode(String(index)));
-    fragment.append(button);
-    if (observer) observer.observe(image);
-    else {
-      visibleThumbnails.add(image);
-      showThumbnail(image);
+  const buttons = buildFrameButtons(
+    track,
+    "frame",
+    observeThumbnails({ root: filmstrip, rootMargin: "0px 90px" }),
+  );
+
+  function changeView(mode) {
+    if (mode === view) return;
+    view = mode;
+    const showingGrid = view === "grid";
+    viewer.dataset.view = view;
+    stepButton.setAttribute("aria-pressed", String(!showingGrid));
+    gridButton.setAttribute("aria-pressed", String(showingGrid));
+    canvas.hidden = showingGrid;
+    grid.hidden = !showingGrid;
+    if (showingGrid) {
+      // No Step image is needed while the grid is visible.
+      renderVersion++;
+      if (!tiles) {
+        tiles = buildFrameButtons(grid, "grid-tile", observeThumbnails({ rootMargin: "160px 0px" }));
+        markCurrent(null, tiles[tick]);
+      }
+      followGridTick();
+    } else {
+      void render(false);
     }
-    return button;
-  });
-  track.prepend(fragment);
+  }
 
   function scrub(clientX) {
     const { left, width } = track.getBoundingClientRect();
@@ -179,7 +236,7 @@ function startViewer({ frames, circuit, filename }) {
       Math.min(filmstrip.scrollLeft + filmstrip.clientWidth - 1, clientX - left),
     );
     track.style.setProperty("--pointer-x", `${x}px`);
-    select(Math.floor((x / width) * frames.length), { follow: false });
+    select(Math.floor((x / width) * frames.length), { followStrip: false, followGrid: false });
   }
 
   function scrollAtEdge(drag) {
@@ -215,7 +272,7 @@ function startViewer({ frames, circuit, filename }) {
     };
     track.setPointerCapture(event.pointerId);
     setPlaying(false);
-    select(Number(button.dataset.tick), { follow: false });
+    select(Number(button.dataset.tick), { followStrip: false, followGrid: false });
   });
   track.addEventListener("pointermove", (event) => {
     const drag = gesture;
@@ -229,8 +286,10 @@ function startViewer({ frames, circuit, filename }) {
     }
   });
   track.addEventListener("pointerup", (event) => {
-    if (gesture?.pointerId === event.pointerId && gesture.moved) scrub(event.clientX);
+    if (gesture?.pointerId !== event.pointerId) return;
+    if (gesture.moved) scrub(event.clientX);
     finishScrub(event);
+    if (view === "grid") followGridTick();
   });
   track.addEventListener("pointercancel", finishScrub);
   track.addEventListener("lostpointercapture", finishScrub);
@@ -243,19 +302,36 @@ function startViewer({ frames, circuit, filename }) {
   previous.addEventListener("click", () => step(tick - 1));
   next.addEventListener("click", () => step(tick + 1));
   play.addEventListener("click", () => setPlaying(timer === null));
+  stepButton.addEventListener("click", () => changeView("step"));
+  gridButton.addEventListener("click", () => changeView("grid"));
+  grid.addEventListener("click", (event) => {
+    const tile = event.target.closest(".grid-tile");
+    if (tile) step(Number(tile.dataset.tick), { followGrid: false });
+  });
+  grid.addEventListener("dblclick", (event) => {
+    const tile = event.target.closest(".grid-tile");
+    if (!tile) return;
+    step(Number(tile.dataset.tick), { followGrid: false });
+    changeView("step");
+    buttons[tick].focus({ preventScroll: true });
+  });
   regions.addEventListener("click", () => {
     showRegions = !showRegions;
     regions.setAttribute("aria-checked", String(showRegions));
     for (const image of visibleThumbnails) showThumbnail(image);
-    void render(false);
+    if (view === "step") void render(false);
   });
   viewer.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const onFrame = Boolean(event.target.closest(".frame"));
+    const focus = event.target.closest(".frame")
+      ? "filmstrip"
+      : event.target.closest(".grid-tile")
+        ? "grid"
+        : undefined;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
-      step(tick + (event.key === "ArrowLeft" ? -1 : 1), onFrame);
-    } else if (event.key === " " && (onFrame || !event.target.closest("button, a"))) {
+      step(tick + (event.key === "ArrowLeft" ? -1 : 1), { focus });
+    } else if (event.key === " " && (focus || !event.target.closest("button, a"))) {
       event.preventDefault();
       if (!event.repeat) setPlaying(timer === null);
     }
@@ -267,6 +343,8 @@ function startViewer({ frames, circuit, filename }) {
   $("last").textContent = last;
   play.disabled = last === 0;
   regions.disabled = false;
+  stepButton.disabled = false;
+  gridButton.disabled = false;
   select(0);
 }
 

@@ -33,6 +33,13 @@
       border-radius: 9px;
       background: var(--paper);
     }
+    .viewer[data-view="grid"] .controls {
+      position: sticky;
+      z-index: 3;
+      top: 0;
+      border-radius: 8px 8px 0 0;
+      background: var(--paper);
+    }
     .toolbar, .transport, .tools {
       display: flex;
       flex-wrap: wrap;
@@ -59,7 +66,26 @@
       cursor: pointer;
     }
     .transport button { width: 31px; padding: 0; }
+    .view-mode {
+      display: inline-flex;
+      gap: 2px;
+      margin-inline-end: 4px;
+      padding: 2px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #f7f9f8;
+    }
+    .toolbar .view-mode button {
+      width: auto;
+      min-height: 24px;
+      padding: 0 7px;
+      color: var(--muted);
+    }
     .toolbar button:hover:not(:disabled), .download:hover { background: var(--sage); }
+    .toolbar .view-mode button[aria-pressed="true"] {
+      background: var(--ink);
+      color: var(--paper);
+    }
     .toolbar button:disabled { opacity: .38; cursor: default; }
     .toolbar svg { width: 16px; height: 16px; }
     #play[aria-pressed="false"] .pause-icon,
@@ -166,6 +192,39 @@
       object-fit: contain;
       pointer-events: none;
     }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-size, 170px)), 1fr));
+      gap: 8px;
+      padding: 9px;
+    }
+    .grid[hidden] { display: none; }
+    .grid-tile {
+      display: grid;
+      justify-items: center;
+      gap: 4px;
+      min-width: 0;
+      padding: 5px 5px 7px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--ink);
+      font: .75rem/1.3 var(--mono);
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .grid-tile:hover { border-color: var(--teal); }
+    .grid-tile[aria-current="step"] {
+      border-color: var(--coral);
+      box-shadow: inset 0 0 0 1px var(--coral);
+    }
+    .grid-tile img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 1;
+      object-fit: contain;
+      pointer-events: none;
+    }
     .incoming { animation: fade-in 220ms ease-out both; }
     .outgoing { animation: fade-out 220ms ease-in both; }
     @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
@@ -184,36 +243,44 @@
     @media (max-width: 440px) {
       body { padding: 5px; }
       .toolbar { padding-inline: 6px; }
+      .grid { --tile-size: 138px; }
     }
   </style>
 </head>
 <body>
-  <main id="viewer" class="viewer" aria-label="Detector slice viewer" tabindex="0">
-    <div class="toolbar">
-      <div class="transport">
-        <button id="previous" type="button" aria-label="Previous tick" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
-        </button>
-        <button id="play" type="button" aria-label="Play" aria-pressed="false" disabled>
-          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-          <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
-        </button>
-        <button id="next" type="button" aria-label="Next tick" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
-        </button>
-        <span id="tick-label">Tick <b id="tick">0</b> <span>/ <span id="last">0</span></span></span>
+  <main id="viewer" class="viewer" data-view="step" aria-label="Detector slice viewer" tabindex="0">
+    <div id="controls" class="controls">
+      <div class="toolbar">
+        <div class="transport">
+          <div class="view-mode" role="group" aria-label="View mode">
+            <button id="view-step" type="button" aria-pressed="true" disabled>Step</button>
+            <button id="view-grid" type="button" aria-pressed="false" disabled>Grid</button>
+          </div>
+          <button id="previous" type="button" aria-label="Previous tick" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <button id="play" type="button" aria-label="Play" aria-pressed="false" disabled>
+            <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
+          </button>
+          <button id="next" type="button" aria-label="Next tick" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <span id="tick-label">Tick <b id="tick">0</b> <span>/ <span id="last">0</span></span></span>
+        </div>
+        <div class="tools">
+          <button id="regions" class="regions" type="button" role="switch" aria-checked="true" disabled>
+            <span class="switch" aria-hidden="true"></span> Detector regions
+          </button>
+          <a id="download" class="download" aria-label="Download Stim circuit">Download .stim</a>
+        </div>
       </div>
-      <div class="tools">
-        <button id="regions" class="regions" type="button" role="switch" aria-checked="true" disabled>
-          <span class="switch" aria-hidden="true"></span> Detector regions
-        </button>
-        <a id="download" class="download" aria-label="Download Stim circuit">Download .stim</a>
+      <div id="filmstrip" class="filmstrip" role="group" aria-label="Detector slice timeline">
+        <div id="track" class="track"><span class="playhead" aria-hidden="true"></span></div>
       </div>
-    </div>
-    <div id="filmstrip" class="filmstrip" role="group" aria-label="Detector slice timeline">
-      <div id="track" class="track"><span class="playhead" aria-hidden="true"></span></div>
     </div>
     <div id="canvas" class="canvas" aria-busy="true"></div>
+    <div id="grid" class="grid" role="group" aria-label="Detector slice grid" hidden></div>
     <p id="status" role="status" hidden></p>
     <noscript><p>Enable JavaScript to view detector slices.</p></noscript>
   </main>

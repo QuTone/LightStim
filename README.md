@@ -219,6 +219,8 @@ weight-3, and 3x3 mixed-Pauli examples plus a visualization notebook.
 Generate an offline detector slice viewer from a Stim file and open the HTML
 in a modern browser. The viewer plays through the noiseless circuit operations
 and detector regions together and includes a download of the original input circuit.
+Use **Step** to focus on one tick or **Grid** to compare slices side by side.
+Click a grid tile to select its tick, or double-click it to open that tick in Step.
 
 ```bash
 python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html
