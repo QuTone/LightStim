@@ -16,11 +16,12 @@
       --teal: #356c70;
       --coral: #c77766;
       --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+      --page-gutter: 12px;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 12px;
+      padding: var(--page-gutter);
       background: var(--background);
       color: var(--ink);
       font: 15px/1.4 system-ui, sans-serif;
@@ -40,7 +41,7 @@
       border-radius: 8px 8px 0 0;
       background: var(--paper);
     }
-    .toolbar, .transport, .tools {
+    .toolbar, .transport, .tools, .zoom {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -88,6 +89,18 @@
     }
     .toolbar button:disabled { opacity: .38; cursor: default; }
     .toolbar svg { width: 16px; height: 16px; }
+    .zoom { gap: 2px; }
+    .toolbar .zoom button { min-width: 28px; padding: 0 4px; }
+    .zoom input {
+      width: clamp(56px, 8vw, 104px);
+      margin: 0 2px;
+      accent-color: var(--teal);
+    }
+    .toolbar .fit { border-color: var(--line); }
+    .toolbar .fit[aria-pressed="true"] {
+      border-color: #d2e3e0;
+      background: var(--sage);
+    }
     #play[aria-pressed="false"] .pause-icon,
     #play[aria-pressed="true"] .play-icon { display: none; }
     #tick-label {
@@ -158,6 +171,10 @@
       box-shadow: inset 0 0 0 1px var(--coral);
       font-weight: 700;
     }
+    .frame[data-in-range]:not([aria-current]) {
+      background: color-mix(in srgb, var(--coral) 13%, var(--paper));
+      box-shadow: inset 0 -2px 0 var(--coral);
+    }
     .frame img {
       display: block;
       width: 42px;
@@ -179,9 +196,14 @@
       position: relative;
       min-width: 0;
       min-height: 0;
-      height: clamp(210px, calc(100dvh - 146px), 670px);
+      height: clamp(210px, calc(100dvh - var(--reserved-height, 150px) - 2 * var(--page-gutter) - 2px), 670px);
       overflow: hidden;
     }
+    .canvas[data-zoomed="true"] {
+      cursor: grab;
+      touch-action: none;
+    }
+    .canvas[data-dragging] { cursor: grabbing; }
     .diagram {
       position: absolute;
       inset: 0;
@@ -191,10 +213,66 @@
       padding: 8px;
       object-fit: contain;
       pointer-events: none;
+      transform: translate(var(--pan-x, 0px), var(--pan-y, 0px)) scale(var(--step-zoom, 1));
+    }
+    svg.diagram:not(.outgoing) { pointer-events: auto; }
+    .canvas[data-zoomed="false"] .diagram:not(.outgoing) .ds-det { cursor: crosshair; }
+    .diagram[data-detector-focus] .ds-det:not(.ds-focus) { opacity: .16; }
+    .diagram .ds-focus .ds-outline { stroke-width: 3; }
+    .step-caption {
+      margin: 0;
+      padding: 3px 8px 6px;
+      text-align: center;
+      font: 700 1rem/1.4 var(--mono);
+    }
+    .detector-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+      padding: 4px 8px;
+      border-top: 1px solid var(--line);
+    }
+    .detector-strip[hidden] { display: none; }
+    .detector-chips, .detector-legend {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      font: .72rem/1.4 var(--mono);
+    }
+    .detector-chips { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+    .detector-legend { flex-shrink: 0; gap: 8px; }
+    .detector-strip [data-basis="x"] { --basis: #c77766; }
+    .detector-strip [data-basis="z"] { --basis: #4f7594; }
+    .detector-strip [data-basis="y"] { --basis: #356c70; }
+    .detector-strip [data-basis="mixed"] { --basis: #a96d65; }
+    .detector-chips button {
+      flex: none;
+      padding: 2px 5px;
+      border: 1px solid var(--line);
+      border-inline-start-color: var(--basis);
+      border-radius: 4px;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
+      cursor: pointer;
+    }
+    .detector-chips button:is(:hover, [aria-pressed="true"]) { border-color: var(--basis); }
+    .detector-chips button[aria-pressed="true"] {
+      background: color-mix(in srgb, var(--basis) 16%, var(--paper));
+    }
+    .detector-legend span { display: flex; align-items: center; gap: 3px; }
+    .detector-legend span::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--basis);
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-size, 170px)), 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-size, 250px)), 1fr));
       gap: 8px;
       padding: 9px;
     }
@@ -209,11 +287,12 @@
       border-radius: 6px;
       background: var(--paper);
       color: var(--ink);
-      font: .75rem/1.3 var(--mono);
+      font: 700 .75rem/1.3 var(--mono);
       cursor: pointer;
       touch-action: manipulation;
     }
     .grid-tile:hover { border-color: var(--teal); }
+    .grid-tile[data-in-range] { border-color: color-mix(in srgb, var(--coral) 65%, var(--line)); }
     .grid-tile[aria-current="step"] {
       border-color: var(--coral);
       box-shadow: inset 0 0 0 1px var(--coral);
@@ -240,10 +319,63 @@
       padding: 8px 10px;
       color: var(--muted);
     }
+    .toolbar .svg-export { border-color: var(--line); }
+    .export-dialog {
+      width: min(22rem, calc(100vw - 1rem));
+      max-height: calc(100dvh - 1rem);
+      overflow-y: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+      background: var(--paper);
+      color: var(--ink);
+      font-size: .82rem;
+    }
+    .export-dialog::backdrop { background: rgb(24 47 53 / .25); }
+    .export-dialog h2 { margin: 0 0 8px; font-size: 1rem; }
+    .export-dialog form { display: grid; gap: 9px; }
+    .export-dialog button, .export-dialog input { font: inherit; }
+    .export-dialog button {
+      min-height: 30px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--paper);
+      padding: 3px 7px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .export-dialog button:hover:not(:disabled) { background: var(--sage); }
+    .export-dialog button[aria-pressed="true"],
+    .export-dialog button[type="submit"]:not(:disabled) {
+      border-color: var(--ink);
+      background: var(--ink);
+      color: var(--paper);
+    }
+    .export-dialog button:disabled { opacity: .45; cursor: default; }
+    .export-layout, .export-presets, .export-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .export-fields {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .export-fields > div { display: grid; gap: 4px; }
+    .export-fields input[type="number"] {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      padding: 5px 6px;
+      font-family: var(--mono);
+    }
+    .export-fields input[type="range"] { width: 100%; margin: 0; accent-color: var(--teal); }
+    .export-actions { justify-content: end; }
+    #detslice-export-error { margin: 0; color: #9e574a; }
     @media (max-width: 440px) {
-      body { padding: 5px; }
+      :root { --page-gutter: 5px; }
       .toolbar { padding-inline: 6px; }
-      .grid { --tile-size: 138px; }
     }
   </style>
 </head>
@@ -269,10 +401,21 @@
           <span id="tick-label">Tick <b id="tick">0</b> <span>/ <span id="last">0</span></span></span>
         </div>
         <div class="tools">
+          <div class="zoom" role="group" aria-label="Zoom controls">
+            <button id="zoom-out" type="button" aria-label="Zoom out" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+            </button>
+            <input id="zoom" type="range" min="50" max="200" value="100" aria-label="Zoom" aria-valuetext="Fit" disabled>
+            <button id="zoom-in" type="button" aria-label="Zoom in" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5v14"/></svg>
+            </button>
+            <button id="fit" class="fit" type="button" aria-pressed="true" disabled>Fit</button>
+          </div>
           <button id="regions" class="regions" type="button" role="switch" aria-checked="true" disabled>
             <span class="switch" aria-hidden="true"></span> Detector regions
           </button>
           <a id="download" class="download" aria-label="Download Stim circuit">Download .stim</a>
+          <button id="detslice-export" class="svg-export" type="button" disabled>Export SVG</button>
         </div>
       </div>
       <div id="filmstrip" class="filmstrip" role="group" aria-label="Detector slice timeline">
@@ -280,10 +423,43 @@
       </div>
     </div>
     <div id="canvas" class="canvas" aria-busy="true"></div>
+    <p id="step-caption" class="step-caption">Tick <span id="step-tick">0</span></p>
     <div id="grid" class="grid" role="group" aria-label="Detector slice grid" hidden></div>
+    <div id="detector-strip" class="detector-strip" hidden></div>
     <p id="status" role="status" hidden></p>
     <noscript><p>Enable JavaScript to view detector slices.</p></noscript>
   </main>
+  <dialog id="detslice-export-dialog" class="export-dialog" aria-labelledby="detslice-export-title">
+    <h2 id="detslice-export-title">Export SVG</h2>
+    <form id="detslice-export-form" novalidate>
+      <div class="export-layout" role="group" aria-label="Export layout">
+        <button id="detslice-export-step" type="button" aria-pressed="true">Step</button>
+        <button id="detslice-export-grid" type="button" aria-pressed="false">Grid</button>
+      </div>
+      <div class="export-presets" role="group" aria-label="Tick range presets">
+        <button id="detslice-export-current" type="button">Current tick</button>
+        <button id="detslice-export-range" type="button" hidden>Highlighted range</button>
+        <button id="detslice-export-all" type="button">All ticks</button>
+      </div>
+      <div class="export-fields">
+        <div>
+          <label for="detslice-export-start">Start tick</label>
+          <input id="detslice-export-start" type="number" min="0" step="1">
+          <input id="detslice-export-start-slider" type="range" min="0" step="1" aria-label="Start tick slider">
+        </div>
+        <div>
+          <label for="detslice-export-end">End tick</label>
+          <input id="detslice-export-end" type="number" min="0" step="1">
+          <input id="detslice-export-end-slider" type="range" min="0" step="1" aria-label="End tick slider">
+        </div>
+      </div>
+      <p id="detslice-export-error" role="status" hidden></p>
+      <div class="export-actions">
+        <button id="detslice-export-cancel" type="button">Cancel</button>
+        <button id="detslice-export-download" type="submit">Download SVG</button>
+      </div>
+    </form>
+  </dialog>
   <script type="application/octet-stream" id="detslice-data">__DATA__</script>
   <script>
 __SCRIPT__

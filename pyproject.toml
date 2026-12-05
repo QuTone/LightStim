@@ -73,7 +73,7 @@ include = ["lightstim*"]
 "lightstim.config" = ["schema.json"]
 "lightstim.frontend" = [
     "_patch_viewer.html", "_patch_viewer.js",
-    "_detslice_viewer.html", "_detslice_viewer.js",
+    "_detslice_viewer.html", "_detslice_viewer.js", "_detslice_trace.js", "_detslice_export.js",
 ]
 
 [tool.pytest.ini_options]

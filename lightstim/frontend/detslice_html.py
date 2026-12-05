@@ -38,7 +38,7 @@ _STIM_FILL = {
     "#FF4040": "X", "#40FF40": "Y", "#59FF7A": "Y", "#4DA6FF": "Z",
     "#AAAAAA": "mixed",
 }
-_DETECTOR_GROUP = re.compile(r'(<g id="slice:[^"]+")(>.*?</g>)', re.S)
+_DETECTOR_GROUP = re.compile(r'(<g id="slice:(\d+):[^"]*")(>.*?</g>)', re.S)
 _REGION_FILL = re.compile(r'(fill-opacity="0\.75"|stroke="none") fill="(#[0-9A-F]{6})"')
 _GRADIENT = re.compile(r'(<radialGradient id="([xyz])grad">)(.*?)(</radialGradient>)', re.S)
 _OP_TILE = re.compile(r'<rect\b[^>]*\bfill="black"[^>]*>')
@@ -75,7 +75,7 @@ class DetsliceVisualization:
 
 
 def _style_detector_group(match: re.Match[str]) -> str:
-    opening, body = match.groups()
+    opening, detector, body = match.groups()
     bases = set()
 
     def fill(shape: re.Match[str]) -> str:
@@ -94,8 +94,10 @@ def _style_detector_group(match: re.Match[str]) -> str:
     bases.update(basis.upper() for basis in "xyz" if f"#{basis}grad" in body)
     basis = bases.pop() if len(bases) == 1 else "mixed"
     outline, _, _ = _REGION_COLORS[basis]
-    body = body.replace('stroke="black" fill="none"', f'stroke="{outline}" fill="none"')
-    return f'{opening} class="ds-det"{body}'
+    body = body.replace(
+        'stroke="black" fill="none"', f'class="ds-outline" stroke="{outline}" fill="none"'
+    )
+    return f'{opening} class="ds-det" data-det="{detector}" data-basis="{basis.lower()}"{body}'
 
 
 def _style_gradient(match: re.Match[str]) -> str:
@@ -155,7 +157,10 @@ def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice 
     parts = {
         "__TITLE__": escape(title),
         "__DATA__": base64.b64encode(gzip.compress(payload, mtime=0)).decode("ascii"),
-        "__SCRIPT__": assets.joinpath("_detslice_viewer.js").read_text(encoding="utf-8"),
+        "__SCRIPT__": "\n\n".join(
+            assets.joinpath(f"_detslice_{part}.js").read_text(encoding="utf-8")
+            for part in ("trace", "export", "viewer")
+        ),
     }
     template = assets.joinpath("_detslice_viewer.html").read_text(encoding="utf-8")
     return _TEMPLATE_MARKER.sub(lambda match: parts[match[0]], template)

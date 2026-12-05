@@ -31,12 +31,24 @@ def test_step_grid_and_filmstrip_share_the_selected_tick(tmp_path):
             filmstrip = page.get_by_role("group", name="Detector slice timeline")
             grid = page.get_by_role("group", name="Detector slice grid")
             expect(step).to_have_attribute("aria-pressed", "true")
-            expect(page.get_by_alt_text("Detector slice at tick 0", exact=True)).to_be_visible()
+            expect(page.get_by_role("img", name="Detector slice at tick 0", exact=True)).to_be_visible()
 
             grid_button.click()
             grid.get_by_role("button", name="Tick 2", exact=True).click()
             expect(grid_button).to_have_attribute("aria-pressed", "true")
             expect(filmstrip.get_by_role("button", name="Tick 2", exact=True)).to_have_attribute(
+                "aria-current", "step"
+            )
+
+            zoom = page.get_by_role("slider", name="Zoom", exact=True)
+            zoom.press("End")
+            large_tiles = grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns")
+            zoom.press("Home")
+            small_tiles = grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns")
+            assert len(small_tiles.split()) > len(large_tiles.split())
+            page.get_by_role("button", name="Fit", exact=True).click()
+            expect(zoom).to_have_value("100")
+            expect(grid.get_by_role("button", name="Tick 2", exact=True)).to_have_attribute(
                 "aria-current", "step"
             )
 
@@ -48,6 +60,6 @@ def test_step_grid_and_filmstrip_share_the_selected_tick(tmp_path):
             grid.get_by_role("button", name="Tick 3", exact=True).dblclick()
             expect(step).to_have_attribute("aria-pressed", "true")
             expect(grid).to_be_hidden()
-            expect(page.get_by_alt_text("Detector slice at tick 3", exact=True)).to_be_visible()
+            expect(page.get_by_role("img", name="Detector slice at tick 3", exact=True)).to_be_visible()
         finally:
             browser.close()

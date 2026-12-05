@@ -221,6 +221,11 @@ in a modern browser. The viewer plays through the noiseless circuit operations
 and detector regions together and includes a download of the original input circuit.
 Use **Step** to focus on one tick or **Grid** to compare slices side by side.
 Click a grid tile to select its tick, or double-click it to open that tick in Step.
+The zoom slider scales the Step diagram or changes how many tiles fit per row
+in Grid. **Fit** restores the default view. Drag along the filmstrip to select
+a tick range for playback or **Export SVG**. Export Step as a ZIP of individual
+SVGs or Grid as one combined SVG.
+Select a detector chip or region in Step to trace that detector across ticks.
 
 ```bash
 python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html

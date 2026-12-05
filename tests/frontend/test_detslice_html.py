@@ -90,10 +90,11 @@ def test_repeated_circuit_contains_stim_operations_detector_regions_and_final_re
     assert len(frames) == circuit.num_ticks + 1
     assert [_gate_glyphs(frame) for frame in frames] == [["R"], ["M"], ["R"], ["M"], ["R"], ["M"]]
     assert [
-        tick
+        (tick, node.get("data-det"), node.get("data-basis"))
         for tick, frame in enumerate(frames)
-        if any("ds-det" in node.get("class", "").split() for node in frame.iter())
-    ] == [0, 2]
+        for node in frame.iter()
+        if "ds-det" in node.get("class", "").split()
+    ] == [(0, "0", "z"), (2, "1", "z")]
     assert payload["circuit"] == str(circuit)
     assert stim.Circuit(payload["circuit"]) == circuit
 

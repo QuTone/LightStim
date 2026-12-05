@@ -1,7 +1,10 @@
-"use strict";
-
 const PLAYBACK_INTERVAL = 900;
+const MIN_ZOOM = 50;
+const MAX_ZOOM = 200;
+const FIT_ZOOM = 100;
+const CANVAS_INSET = 8;
 const $ = (id) => document.getElementById(id);
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 function status(message = "") {
   $("status").textContent = message;
@@ -23,6 +26,8 @@ function startViewer({ frames, circuit, filename }) {
   const filmstrip = $("filmstrip");
   const track = $("track");
   const canvas = $("canvas");
+  const stepCaption = $("step-caption");
+  const detectorStrip = $("detector-strip");
   const grid = $("grid");
   const stepButton = $("view-step");
   const gridButton = $("view-grid");
@@ -30,7 +35,12 @@ function startViewer({ frames, circuit, filename }) {
   const next = $("next");
   const play = $("play");
   const regions = $("regions");
+  const zoomInput = $("zoom");
+  const zoomOut = $("zoom-out");
+  const zoomIn = $("zoom-in");
+  const fit = $("fit");
   const download = $("download");
+  const trace = installDetsliceTrace({ canvas, strip: detectorStrip, frames });
   const last = frames.length - 1;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const visibleThumbnails = new Set();
@@ -39,9 +49,15 @@ function startViewer({ frames, circuit, filename }) {
   let view = "step";
   let tiles;
   let showRegions = true;
+  let range = null;
   let timer = null;
   let gesture = null;
-  let renderVersion = 0;
+  let zoom = FIT_ZOOM;
+  let pan = { x: 0, y: 0 };
+  let panGesture = null;
+  let canvasDragged = false;
+  let frameAspect = 1;
+  let graphicId = 0;
 
   function frameUrl(index) {
     const key = showRegions ? index : index + frames.length;
@@ -60,32 +76,82 @@ function startViewer({ frames, circuit, filename }) {
     image.src = frameUrl(Number(image.dataset.tick));
   }
 
-  async function render(animate) {
-    const version = ++renderVersion;
-    const image = new Image();
-    image.className = "diagram";
-    image.alt = `Detector slice at tick ${tick}`;
-    image.src = frameUrl(tick);
+  function setFrameAspect(svg) {
+    const viewBox = svg.match(/\bviewBox="([^"]+)"/)?.[1];
+    const [, , width, height] = viewBox?.trim().split(/[\s,]+/).map(Number) ?? [];
+    frameAspect = width > 0 && height > 0 ? width / height : 1;
+    positionCanvas(pan.x, pan.y);
+  }
+
+  function positionCanvas(x, y) {
+    const width = Math.max(0, canvas.clientWidth - 2 * CANVAS_INSET);
+    const height = Math.max(0, canvas.clientHeight - 2 * CANVAS_INSET);
+    const fittedWidth = Math.min(width, height * frameAspect);
+    const fittedHeight = fittedWidth / frameAspect;
+    const scale = zoom / FIT_ZOOM;
+    const limitX = Math.max(0, (fittedWidth * scale - width) / 2);
+    const limitY = Math.max(0, (fittedHeight * scale - height) / 2);
+    pan = { x: clamp(x, -limitX, limitX), y: clamp(y, -limitY, limitY) };
+    canvas.style.setProperty("--pan-x", `${pan.x}px`);
+    canvas.style.setProperty("--pan-y", `${pan.y}px`);
+  }
+
+  function updateCanvasHeight() {
+    const reserved = controls.offsetHeight + stepCaption.offsetHeight + detectorStrip.offsetHeight;
+    viewer.style.setProperty("--reserved-height", `${reserved}px`);
+    if (view === "step") positionCanvas(pan.x, pan.y);
+  }
+
+  function refreshZoomControls() {
+    const atFit = zoom === FIT_ZOOM;
+    zoomInput.value = zoom;
+    zoomInput.setAttribute("aria-valuetext", view === "step" && atFit ? "Fit" : `${zoom}%`);
+    zoomOut.disabled = zoom === MIN_ZOOM;
+    zoomIn.disabled = zoom === MAX_ZOOM;
+    fit.setAttribute("aria-pressed", String(atFit));
+  }
+
+  function changeZoom(value) {
+    zoom = clamp(value, MIN_ZOOM, MAX_ZOOM);
+    canvas.dataset.zoomed = String(zoom > FIT_ZOOM);
+    canvas.style.setProperty("--step-zoom", String(zoom / FIT_ZOOM));
+    grid.style.setProperty("--tile-size", `${155 + (285 * (zoom - MIN_ZOOM)) / (MAX_ZOOM - MIN_ZOOM)}px`);
+    finishPan();
+    positionCanvas(0, 0);
+    refreshZoomControls();
+    if (view === "grid") followGridTick();
+  }
+
+  function render(animate) {
+    let graphic;
     try {
-      await image.decode();
+      graphic = document.importNode(makeDetsliceSvg(frames[tick], {
+        showRegions,
+        prefix: `frame-${++graphicId}-`,
+      }), true);
     } catch {
-      if (version === renderVersion) status(`Could not display tick ${tick}.`);
+      canvas.replaceChildren();
+      status(`Could not display tick ${tick}.`);
       return;
     }
-    if (version !== renderVersion) return;
+    graphic.classList.add("diagram");
+    graphic.setAttribute("role", "img");
+    graphic.setAttribute("aria-label", `Detector slice at tick ${tick}`);
 
+    setFrameAspect(frames[tick]);
     const outgoing = canvas.lastElementChild;
     if (animate && outgoing && !reducedMotion.matches) {
       // Fade the old frame late so both the paper and the outgoing gates stay steady.
       outgoing.classList.remove("incoming");
       outgoing.classList.add("outgoing");
       outgoing.setAttribute("aria-hidden", "true");
-      image.classList.add("incoming");
-      canvas.replaceChildren(outgoing, image);
-      image.addEventListener("animationend", () => outgoing.remove(), { once: true });
+      graphic.classList.add("incoming");
+      canvas.replaceChildren(outgoing, graphic);
+      graphic.addEventListener("animationend", () => outgoing.remove(), { once: true });
     } else {
-      canvas.replaceChildren(image);
+      canvas.replaceChildren(graphic);
     }
+    trace.applyFocus();
     status();
   }
 
@@ -116,6 +182,19 @@ function startViewer({ frames, circuit, filename }) {
     active.tabIndex = 0;
   }
 
+  function markRange(items) {
+    items?.forEach((item, index) => {
+      item.toggleAttribute("data-in-range", range !== null && index >= range.start && index <= range.end);
+    });
+  }
+
+  function changeRange(selection) {
+    if (range?.start === selection?.start && range?.end === selection?.end) return;
+    range = selection;
+    markRange(buttons);
+    markRange(tiles);
+  }
+
   function select(index, { animate = false, focus, followStrip = true, followGrid = true } = {}) {
     const selected = Math.max(0, Math.min(last, index));
     if (selected === tick) {
@@ -129,12 +208,14 @@ function startViewer({ frames, circuit, filename }) {
     tick = selected;
     track.style.setProperty("--selected-x", `${((tick + 0.5) / frames.length) * 100}%`);
     $("tick").textContent = tick;
+    $("step-tick").textContent = tick;
     previous.disabled = tick === 0;
     next.disabled = tick === last;
     if (focus === "filmstrip") active.focus({ preventScroll: true });
     if (focus === "grid") tiles[tick].focus({ preventScroll: true });
     if (followStrip) followFilmstripTick(active);
-    if (view === "step") void render(animate);
+    trace.update(tick, showRegions);
+    if (view === "step") render(animate);
     else if (followGrid) followGridTick();
   }
 
@@ -142,7 +223,11 @@ function startViewer({ frames, circuit, filename }) {
     if (playing === (timer !== null)) return;
     if (playing && last > 0) {
       timer = setInterval(
-        () => select(tick === last ? 0 : tick + 1, { animate: true }),
+        () => {
+          const firstTick = range?.start ?? 0;
+          const lastTick = range?.end ?? last;
+          select(tick < firstTick || tick >= lastTick ? firstTick : tick + 1, { animate: true });
+        },
         PLAYBACK_INTERVAL,
       );
     } else {
@@ -153,9 +238,13 @@ function startViewer({ frames, circuit, filename }) {
     play.setAttribute("aria-pressed", String(timer !== null));
   }
 
-  function step(index, options) {
+  function step(index, options, preserveRange = false) {
     setPlaying(false);
-    select(index, options);
+    const selected = clamp(index, 0, last);
+    if (!preserveRange || (range && (selected < range.start || selected > range.end))) {
+      changeRange(null);
+    }
+    select(selected, options);
   }
 
   function observeThumbnails(options) {
@@ -209,34 +298,82 @@ function startViewer({ frames, circuit, filename }) {
 
   function changeView(mode) {
     if (mode === view) return;
+    trace.clearHover();
     view = mode;
     const showingGrid = view === "grid";
     viewer.dataset.view = view;
     stepButton.setAttribute("aria-pressed", String(!showingGrid));
     gridButton.setAttribute("aria-pressed", String(showingGrid));
     canvas.hidden = showingGrid;
+    stepCaption.hidden = showingGrid;
     grid.hidden = !showingGrid;
+    finishPan();
+    positionCanvas(0, 0);
+    refreshZoomControls();
+    updateCanvasHeight();
     if (showingGrid) {
-      // No Step image is needed while the grid is visible.
-      renderVersion++;
+      canvas.replaceChildren();
       if (!tiles) {
         tiles = buildFrameButtons(grid, "grid-tile", observeThumbnails({ rootMargin: "160px 0px" }));
         markCurrent(null, tiles[tick]);
+        markRange(tiles);
       }
       followGridTick();
     } else {
-      void render(false);
+      render(false);
     }
   }
 
-  function scrub(clientX) {
+  function finishPan(event) {
+    if (event && panGesture?.pointerId !== event.pointerId) return;
+    panGesture = null;
+    canvas.removeAttribute("data-dragging");
+  }
+
+  canvas.addEventListener("pointerdown", (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    canvasDragged = false;
+    if (zoom <= FIT_ZOOM) return;
+    panGesture = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, pan };
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    const drag = panGesture;
+    if (drag?.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!canvasDragged) {
+      if (Math.hypot(dx, dy) < 4) return;
+      canvasDragged = true;
+      canvas.setPointerCapture(event.pointerId);
+      canvas.setAttribute("data-dragging", "");
+      trace.clearHover();
+    }
+    positionCanvas(drag.pan.x + dx, drag.pan.y + dy);
+  });
+  canvas.addEventListener("pointerup", finishPan);
+  canvas.addEventListener("pointercancel", finishPan);
+  canvas.addEventListener("lostpointercapture", (event) => {
+    if (event.target === canvas) finishPan(event);
+  });
+  canvas.addEventListener("click", (event) => {
+    if (!canvasDragged) return;
+    canvasDragged = false;
+    event.stopImmediatePropagation();
+  }, true);
+
+  function scrub(drag, clientX) {
     const { left, width } = track.getBoundingClientRect();
     const x = Math.max(
       filmstrip.scrollLeft,
       Math.min(filmstrip.scrollLeft + filmstrip.clientWidth - 1, clientX - left),
     );
     track.style.setProperty("--pointer-x", `${x}px`);
-    select(Math.floor((x / width) * frames.length), { followStrip: false, followGrid: false });
+    const selected = clamp(Math.floor((x / width) * frames.length), 0, last);
+    changeRange(selected === drag.startTick ? null : {
+      start: Math.min(drag.startTick, selected),
+      end: Math.max(drag.startTick, selected),
+    });
+    select(selected, { followStrip: false, followGrid: false });
   }
 
   function scrollAtEdge(drag) {
@@ -249,7 +386,7 @@ function startViewer({ frames, circuit, filename }) {
     const before = filmstrip.scrollLeft;
     filmstrip.scrollLeft += speed;
     if (filmstrip.scrollLeft === before) return;
-    scrub(drag.clientX);
+    scrub(drag, drag.clientX);
     drag.scrollFrame = requestAnimationFrame(() => scrollAtEdge(drag));
   }
 
@@ -266,13 +403,13 @@ function startViewer({ frames, circuit, filename }) {
     gesture = {
       pointerId: event.pointerId,
       startX: event.clientX,
+      startTick: Number(button.dataset.tick),
       clientX: event.clientX,
       moved: false,
       scrollFrame: null,
     };
     track.setPointerCapture(event.pointerId);
-    setPlaying(false);
-    select(Number(button.dataset.tick), { followStrip: false, followGrid: false });
+    step(gesture.startTick, { followStrip: false, followGrid: false });
   });
   track.addEventListener("pointermove", (event) => {
     const drag = gesture;
@@ -280,28 +417,34 @@ function startViewer({ frames, circuit, filename }) {
     if (!drag.moved && Math.abs(event.clientX - drag.startX) < 4) return;
     drag.moved = true;
     drag.clientX = event.clientX;
-    scrub(drag.clientX);
+    scrub(drag, drag.clientX);
     if (drag.scrollFrame === null) {
       drag.scrollFrame = requestAnimationFrame(() => scrollAtEdge(drag));
     }
   });
   track.addEventListener("pointerup", (event) => {
     if (gesture?.pointerId !== event.pointerId) return;
-    if (gesture.moved) scrub(event.clientX);
+    if (gesture.moved) scrub(gesture, event.clientX);
     finishScrub(event);
     if (view === "grid") followGridTick();
   });
   track.addEventListener("pointercancel", finishScrub);
-  track.addEventListener("lostpointercapture", finishScrub);
+  track.addEventListener("lostpointercapture", (event) => {
+    if (event.target === track) finishScrub(event);
+  });
   track.addEventListener("click", (event) => {
     // Native keyboard activation. Mouse and touch already select on contact.
     const button = event.target.closest(".frame");
     if (button && event.detail === 0) step(Number(button.dataset.tick));
   });
 
-  previous.addEventListener("click", () => step(tick - 1));
-  next.addEventListener("click", () => step(tick + 1));
+  previous.addEventListener("click", () => step(tick - 1, undefined, true));
+  next.addEventListener("click", () => step(tick + 1, undefined, true));
   play.addEventListener("click", () => setPlaying(timer === null));
+  zoomOut.addEventListener("click", () => changeZoom(zoom - 25));
+  zoomIn.addEventListener("click", () => changeZoom(zoom + 25));
+  zoomInput.addEventListener("input", () => changeZoom(zoomInput.valueAsNumber));
+  fit.addEventListener("click", () => changeZoom(FIT_ZOOM));
   stepButton.addEventListener("click", () => changeView("step"));
   gridButton.addEventListener("click", () => changeView("grid"));
   grid.addEventListener("click", (event) => {
@@ -319,10 +462,12 @@ function startViewer({ frames, circuit, filename }) {
     showRegions = !showRegions;
     regions.setAttribute("aria-checked", String(showRegions));
     for (const image of visibleThumbnails) showThumbnail(image);
-    if (view === "step") void render(false);
+    trace.update(tick, showRegions);
+    if (view === "step") render(false);
   });
   viewer.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target.closest("input, select, textarea, dialog")) return;
     const focus = event.target.closest(".frame")
       ? "filmstrip"
       : event.target.closest(".grid-tile")
@@ -330,7 +475,7 @@ function startViewer({ frames, circuit, filename }) {
         : undefined;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
-      step(tick + (event.key === "ArrowLeft" ? -1 : 1), { focus });
+      step(tick + (event.key === "ArrowLeft" ? -1 : 1), { focus }, true);
     } else if (event.key === " " && (focus || !event.target.closest("button, a"))) {
       event.preventDefault();
       if (!event.repeat) setPlaying(timer === null);
@@ -340,11 +485,21 @@ function startViewer({ frames, circuit, filename }) {
   const circuitUrl = URL.createObjectURL(new Blob([circuit], { type: "text/plain;charset=utf-8" }));
   download.href = circuitUrl;
   download.download = filename;
+  installDetsliceExport({ frames, filename, getState: () => ({ tick, view, showRegions, range }) });
   $("last").textContent = last;
   play.disabled = last === 0;
   regions.disabled = false;
   stepButton.disabled = false;
   gridButton.disabled = false;
+  zoomInput.disabled = false;
+  fit.disabled = false;
+  if (typeof ResizeObserver === "function") {
+    const resize = new ResizeObserver(updateCanvasHeight);
+    for (const element of [controls, canvas, stepCaption, detectorStrip]) resize.observe(element);
+  }
+  window.addEventListener("resize", updateCanvasHeight);
+  updateCanvasHeight();
+  changeZoom(FIT_ZOOM);
   select(0);
 }
 
