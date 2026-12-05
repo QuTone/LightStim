@@ -1,5 +1,5 @@
 """
-Export Function Tests — lightstim.frontend.export_all() schema validation.
+Export Function Tests — lightstim.visualize.export_all() schema validation.
 
 Verifies that export_all() returns JSON matching the front-end schemas for
 both raw and decomposed DEM, across two different circuit types.
@@ -9,9 +9,19 @@ Run:  pytest tests/test_export.py -m smoke -q
 import pytest
 
 from lightstim.noise.config import NoiseConfig
-from lightstim.frontend import export_all
+from lightstim.visualize import export_all, export_detslice, export_timeline
 
 NOISE = NoiseConfig(p_1q=1e-3, p_2q=1e-3, p_meas=1e-3, p_reset=1e-3)
+
+
+def test_legacy_frontend_export_imports():
+    from lightstim.frontend import export_all as legacy_export_all
+    from lightstim.frontend.export import export_detslice as legacy_export_detslice
+    from lightstim.frontend.export import export_timeline as legacy_export_timeline
+
+    assert legacy_export_all is export_all
+    assert legacy_export_detslice is export_detslice
+    assert legacy_export_timeline is export_timeline
 
 
 def _rotated_memory_circuit(d=3, rounds=3):

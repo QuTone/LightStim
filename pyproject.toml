@@ -71,7 +71,7 @@ include = ["lightstim*"]
 
 [tool.setuptools.package-data]
 "lightstim.config" = ["schema.json"]
-"lightstim.frontend" = [
+"lightstim.visualize" = [
     "_patch_viewer.html", "_patch_viewer.js",
     "_detslice_viewer.html", "_detslice_viewer.js", "_detslice_trace.js", "_detslice_export.js",
 ]

@@ -3,7 +3,7 @@
 import pytest
 import stim
 
-from lightstim.frontend.detslice_html import export_detslice_html
+from lightstim.visualize import export_detslice_html
 
 
 playwright = pytest.importorskip("playwright.sync_api")

@@ -5,7 +5,7 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from lightstim.frontend.patch_html import system_view_data
+from lightstim.visualize.patch_html import system_view_data
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.ir.qec_system import QECSystem
 from lightstim.qec_code.bacon_shor import BaconShorCode

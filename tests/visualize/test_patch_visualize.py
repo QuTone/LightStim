@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from lightstim.frontend.patch_html import export_patch_html, patch_html, patch_view_data
+from lightstim.visualize.patch_html import export_patch_html, patch_html, patch_view_data
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.ir.qec_system import QECSystem
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode, RotatedTwoPatchCoupler
@@ -189,7 +189,7 @@ def test_patch_import_and_visualization_do_not_require_ipython():
         [sys.executable, "-c", """
 import sys
 from lightstim.ir.qec_patch import QECPatch
-assert not any(name.startswith('lightstim.frontend') for name in sys.modules)
+assert not any(name.startswith(('lightstim.frontend', 'lightstim.visualize')) for name in sys.modules)
 assert not any(name.startswith('IPython') for name in sys.modules)
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode
 view = RotatedSurfaceCode(distance=3).visualize()

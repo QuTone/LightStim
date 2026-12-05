@@ -22,7 +22,8 @@ LightStim/
 │   ├── noise/                  # Noise config and injectors
 │   ├── protocols/              # Experiment orchestration (memory, CNOT, lattice surgery, ...)
 │   ├── simulation/             # Decoder backend and simulation pipeline
-│   ├── frontend/               # Circuit → JSON exporters (powers the web UI)
+│   ├── visualize/              # Standalone DetSlice and patch viewers, circuit JSON exports
+│   ├── frontend/               # Compatibility imports for the former visualization namespace
 │   └── plot/                   # Plotting helpers
 ├── server/                     # Optional FastAPI HTTP server (powers the web UI)
 ├── docs/
@@ -228,14 +229,14 @@ SVGs or Grid as one combined SVG.
 Select a detector chip or region in Step to trace that detector across ticks.
 
 ```bash
-python -m lightstim.frontend.detslice_html circuit.stim --output detslice.html
+python -m lightstim.visualize.detslice_html circuit.stim --output detslice.html
 ```
 
 In Python, pass a `stim.Circuit` or a path to a `.stim` file. In a trusted
 notebook, leave the view as the last expression in a cell to display it inline.
 
 ```python
-from lightstim.frontend.detslice_html import visualize_detslice
+from lightstim.visualize import visualize_detslice
 
 view = visualize_detslice(circuit)
 view.save_html("detslice.html")

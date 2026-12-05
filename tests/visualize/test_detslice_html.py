@@ -11,11 +11,8 @@ from xml.etree import ElementTree
 import pytest
 import stim
 
-from lightstim.frontend.detslice_html import (
-    detslice_html,
-    export_detslice_html,
-    visualize_detslice,
-)
+from lightstim.visualize import export_detslice_html, visualize_detslice
+from lightstim.visualize.detslice_html import detslice_html
 
 
 class _Document(HTMLParser):
@@ -185,15 +182,16 @@ def test_saved_view_and_notebook_embed_preserve_escaped_standalone_document(tmp_
     assert [_gate_glyphs(_svg(frame)) for frame in payload["frames"]] == [["H"]]
 
 
-def test_cli_writes_portable_export_with_original_circuit(tmp_path):
+@pytest.mark.parametrize("namespace", ["visualize", "frontend"])
+def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
     source = tmp_path / "test.stim"
     source.write_bytes(b"# Input from the CLI\r\nH 0\r\n")
     output = tmp_path / "nested" / "detslice.html"
-    subprocess.run(
+    result = subprocess.run(
         [
             sys.executable,
             "-m",
-            "lightstim.frontend.detslice_html",
+            f"lightstim.{namespace}.detslice_html",
             str(source),
             "--output",
             str(output),
@@ -205,6 +203,7 @@ def test_cli_writes_portable_export_with_original_circuit(tmp_path):
         text=True,
         timeout=20,
     )
+    assert "RuntimeWarning" not in result.stderr
     document = _Document(output.read_text(encoding="utf-8"))
     payload = document.payload()
     assert "CLI example <1>" in "".join(document.titles)

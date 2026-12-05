@@ -6,7 +6,7 @@ import copy
 from lightstim.ir.coupler import LogicalCouplerProtocol
 
 if TYPE_CHECKING:
-    from ..frontend.patch_html import PatchVisualization
+    from ..visualize.patch_html import PatchVisualization
 
 class QECSystem:
     """
@@ -485,7 +485,7 @@ class QECSystem:
         current state of their checks. Overlay qubit IDs are global system IDs.
         Use ``view.save_html("system.html")`` to export a standalone document.
         """
-        from ..frontend.patch_html import PatchVisualization, patch_html
+        from ..visualize.patch_html import PatchVisualization, patch_html
 
         return PatchVisualization(patch_html(self, title=title, overlays=overlays))
 
