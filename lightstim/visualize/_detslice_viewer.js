@@ -65,7 +65,7 @@ function startViewer({ frames, circuit, filename }) {
       // Putting the SVG in an image keeps diagram markup out of the viewer DOM.
       const svg = showRegions
         ? frames[index]
-        : frames[index].replace(/<svg\b[^>]*>/, "$&<style>.ds-det{display:none}</style>");
+        : frames[index].replace(/<svg\b[^>]*>/, `$&<style>${DETSLICE_REGIONS}{display:none}</style>`);
       const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
       urls.set(key, URL.createObjectURL(blob));
     }
@@ -465,18 +465,21 @@ function startViewer({ frames, circuit, filename }) {
     trace.update(tick, showRegions);
     if (view === "step") render(false);
   });
-  viewer.addEventListener("keydown", (event) => {
+  document.addEventListener("keydown", (event) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target.closest("input, select, textarea, dialog")) return;
-    const focus = event.target.closest(".frame")
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target !== document.body && !viewer.contains(target)) return;
+    if (target.closest("input, select, textarea") || document.querySelector("dialog[open]")) return;
+    const focus = target.closest(".frame")
       ? "filmstrip"
-      : event.target.closest(".grid-tile")
+      : target.closest(".grid-tile")
         ? "grid"
         : undefined;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       step(tick + (event.key === "ArrowLeft" ? -1 : 1), { focus }, true);
-    } else if (event.key === " " && (focus || !event.target.closest("button, a"))) {
+    } else if (event.key === " " && (focus || !target.closest("button, a"))) {
       event.preventDefault();
       if (!event.repeat) setPlaying(timer === null);
     }

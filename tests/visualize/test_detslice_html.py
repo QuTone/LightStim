@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from html.parser import HTMLParser
+from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
@@ -180,6 +181,24 @@ def test_saved_view_and_notebook_embed_preserve_escaped_standalone_document(tmp_
     payload = _Document(exported.read_text(encoding="utf-8")).payload()
     assert payload["circuit"] == str(circuit)
     assert [_gate_glyphs(_svg(frame)) for frame in payload["frames"]] == [["H"]]
+
+
+@pytest.mark.parametrize(
+    "make_link", [None, Path.hardlink_to, Path.symlink_to], ids=["same-path", "hardlink", "symlink"],
+)
+def test_export_rejects_outputs_that_alias_the_source(tmp_path, make_link):
+    source = tmp_path / "input.stim"
+    original = b"# Original circuit\r\nH 0\r\n"
+    source.write_bytes(original)
+    output = source
+    if make_link is not None:
+        output = tmp_path / "output.html"
+        make_link(output, source)
+
+    with pytest.raises(ValueError, match="output path must differ"):
+        export_detslice_html(source, output)
+
+    assert source.read_bytes() == original
 
 
 @pytest.mark.parametrize("namespace", ["visualize", "frontend"])

@@ -15,11 +15,13 @@ NOISE = NoiseConfig(p_1q=1e-3, p_2q=1e-3, p_meas=1e-3, p_reset=1e-3)
 
 
 def test_legacy_frontend_export_imports():
-    from lightstim.frontend import export_all as legacy_export_all
+    import lightstim.frontend as frontend
+
+    assert frontend.export_all is frontend.export.export_all is export_all
+
     from lightstim.frontend.export import export_detslice as legacy_export_detslice
     from lightstim.frontend.export import export_timeline as legacy_export_timeline
 
-    assert legacy_export_all is export_all
     assert legacy_export_detslice is export_detslice
     assert legacy_export_timeline is export_timeline
 

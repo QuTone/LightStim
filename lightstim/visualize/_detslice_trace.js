@@ -1,6 +1,8 @@
 "use strict";
 
 const DETSLICE_SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+// Stim draws detector anticommutations as magenta circles outside the slice groups.
+const DETSLICE_REGIONS = '.ds-det, circle[stroke="magenta"][fill="none"]';
 const DETSLICE_SVG_ELEMENTS = new Set(`svg g defs clipPath rect circle ellipse path line
   polyline polygon text tspan title desc use radialGradient linearGradient stop`.split(/\s+/));
 const DETSLICE_SVG_ATTRIBUTES = new Set(`xmlns xmlns:xlink viewBox version preserveAspectRatio
@@ -18,7 +20,7 @@ function makeDetsliceSvg(svgText, { showRegions = true, prefix = "" } = {}) {
     throw new Error("Invalid detector slice SVG");
   }
 
-  if (!showRegions) source.querySelectorAll(".ds-det").forEach((region) => region.remove());
+  if (!showRegions) source.querySelectorAll(DETSLICE_REGIONS).forEach((region) => region.remove());
   // Only Stim's drawing primitives and local fragment references enter the
   // interactive canvas or exported documents. Keep IDs unique during fades
   // and within combined SVGs, where fragment references share a namespace.
@@ -47,6 +49,7 @@ function makeDetsliceSvg(svgText, { showRegions = true, prefix = "" } = {}) {
 }
 
 function installDetsliceTrace({ canvas, strip, frames }) {
+  const viewer = strip.closest("#viewer");
   const chips = document.createElement("div");
   chips.className = "detector-chips";
   chips.setAttribute("role", "group");
@@ -118,12 +121,16 @@ function installDetsliceTrace({ canvas, strip, frames }) {
   });
 
   function update(tick, visible) {
+    const focused = chips.contains(document.activeElement) ? document.activeElement.dataset.det : null;
     if (visible !== showRegions) pinned = null;
     showRegions = visible;
     if (tick !== currentTick || !visible) hovered = null;
     currentTick = tick;
     strip.hidden = !visible;
-    if (!visible) return;
+    if (!visible) {
+      if (focused !== null) viewer?.focus({ preventScroll: true });
+      return;
+    }
 
     if (!byTick.has(tick)) {
       const found = new Map();
@@ -142,6 +149,10 @@ function installDetsliceTrace({ canvas, strip, frames }) {
     });
     chips.replaceChildren(...buttons);
     applyFocus();
+    if (focused !== null) {
+      const next = buttons.find((button) => button.dataset.det === focused) ?? viewer;
+      next?.focus({ preventScroll: true });
+    }
   }
 
   return { update, applyFocus, clearHover };

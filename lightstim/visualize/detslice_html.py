@@ -177,9 +177,10 @@ def export_detslice_html(
     circuit: stim.Circuit | str | Path, output: str | Path, *, title: str = "DetSlice Diagram",
 ) -> Path:
     """Save the standalone DetSlice viewer and return its path."""
-    if not isinstance(circuit, stim.Circuit) and Path(circuit).resolve() == Path(output).resolve():
+    output_path = Path(output)
+    if not isinstance(circuit, stim.Circuit) and output_path.exists() and output_path.samefile(circuit):
         raise ValueError("The output path must differ from the source Stim file.")
-    return visualize_detslice(circuit, title=title).save_html(output)
+    return visualize_detslice(circuit, title=title).save_html(output_path)
 
 
 def main() -> None:
