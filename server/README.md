@@ -88,4 +88,4 @@ talks to your local backend out of the box. (CORS is open to any origin.)
 
 The server is a thin wrapper. The actual circuit construction lives in
 `lightstim.protocols.*`, and the JSON export lives in
-`lightstim.frontend.export.py`.
+`lightstim/visualize/export.py`.

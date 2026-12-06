@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from lightstim.noise.config import NoiseConfig
-from lightstim.frontend import export_all
+from lightstim.visualize import export_all
 
 app = FastAPI(title="LightStim API", version="0.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"],

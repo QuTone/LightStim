@@ -1,3 +1,5 @@
-from .export import export_dem, export_timeline, export_detslice, export_all
+"""Compatibility imports for the former visualization namespace."""
 
-__all__ = ["export_dem", "export_timeline", "export_detslice", "export_all"]
+from .export import export_all, export_dem, export_detslice, export_timeline
+
+__all__ = ["export_all", "export_dem", "export_detslice", "export_timeline"]
