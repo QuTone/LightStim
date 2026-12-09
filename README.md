@@ -16,12 +16,14 @@ LightStim is a modular Quantum Error Correction (QEC) framework built on [Stim](
 ```text
 LightStim/
 ├── lightstim/                  # Main library package
+│   ├── config/                 # Experiment JSON schema, compiler and local runner
 │   ├── ir/                     # Core abstractions (QECPatch, QECSystem, CircuitBuilder, SyndromeTracker)
 │   ├── qec_code/               # Code implementations (surface, toric, BB, color, PQRM, repetition)
 │   ├── noise/                  # Noise config and injectors
 │   ├── protocols/              # Experiment orchestration (memory, CNOT, lattice surgery, ...)
 │   ├── simulation/             # Decoder backend and simulation pipeline
-│   ├── frontend/               # Circuit → JSON exporters (powers the web UI)
+│   ├── visualize/              # Standalone DetSlice and patch viewers, circuit JSON exports
+│   ├── frontend/               # Compatibility imports for the former visualization namespace
 │   └── plot/                   # Plotting helpers
 ├── server/                     # Optional FastAPI HTTP server (powers the web UI)
 ├── docs/
@@ -90,6 +92,53 @@ python -m ipykernel install --user --name=lightstim --display-name="LightStim"
 ```
 
 ## Usage examples
+
+### Run an experiment from JSON
+
+An experiment config describes the patches, operations, noise, decoder, and
+sampling settings for a local run. The installed package includes the
+[v1 schema](lightstim/config/schema.json) and the `python -m lightstim.config`
+command. The v1 compiler covers two protocols, with executable examples for
+[rotated surface-code memory](examples/config/rotated-surface-memory.json) and
+[lattice-surgery CNOT](examples/config/lattice-surgery-cnot.json).
+
+This command runs one distance and two physical error rates from the repository root.
+
+```bash
+python -m lightstim.config --config examples/config/rotated-surface-memory.json \
+    --distances 3 --p-values 0.001 0.002 --max-shots 1000 --num-workers 1 --output memory.csv
+```
+
+The source distribution includes both example files. With a wheel installation,
+pass the path to a local copy of the JSON file.
+Explicit CLI flags override the file. The memory example defines `rounds` as
+`{"$param": "distance"}`. Independent axes form a Cartesian product and the
+parameters in each zip group advance together. The loader also accepts
+existing `lightstim-config/v1-draft` files.
+
+```python
+from lightstim.config import compile, expand_sweep, export_benchmarks_json, load_config
+
+config = load_config("examples/config/rotated-surface-memory.json")
+point = next(expand_sweep(config))
+circuit, system = compile(point)
+export_benchmarks_json("memory.csv", config)  # writes benchmarks.json beside the CSV
+```
+
+Each CSV row records a finished sweep point, its resolved parameters, the
+number of shots accepted, and its logical error rate. `config_sha256`
+identifies the compile inputs at that point. `run_config_sha256` identifies
+the effective config including the decoder, simulation settings, and sweep.
+Repeating the command with the same output file skips completed points.
+Use a separate CSV for each configuration you want to export to JSON.
+
+All five repository benchmark runners also accept `--config`. Passing it
+selects the experiment defined in the file. Their protocol-specific CLI
+options remain available for running each benchmark directly. These direct
+runs share the pipeline defaults of 1,000,000 shots, 100 errors, batches of
+10,000, four workers, and seed 0. BP+OSD uses `--decoder bposd` with
+`--backend cpu` or `--backend gpu`. The earlier `cpu_bposd` and `gpu_bposd`
+spellings are deprecated aliases.
 
 ### Build and simulate a memory experiment
 
@@ -165,6 +214,34 @@ maps a small caller-owned logical program to explicit LightStim patch
 placements and PPM steps, then emits the physical Stim circuit, detector error
 model, lowering summary, and PPM result records. It also includes sequential,
 weight-3, and 3x3 mixed-Pauli examples plus a visualization notebook.
+
+### Export a circuit viewer
+
+Generate an offline detector slice viewer from a Stim file and open the HTML
+in a modern browser. The viewer plays through the noiseless circuit operations
+and detector regions together and includes a download of the original input circuit.
+Use **Step** to focus on one tick or **Grid** to compare slices side by side.
+Click a grid tile to select its tick, or double-click it to open that tick in Step.
+The zoom slider scales the Step diagram or changes how many tiles fit per row
+in Grid. **Fit** restores the default view. Drag along the filmstrip to select
+a tick range for playback or **Export SVG**. Export Step as a ZIP of individual
+SVGs or Grid as one combined SVG.
+Select a detector chip or region in Step to trace that detector across ticks.
+
+```bash
+python -m lightstim.visualize.detslice_html circuit.stim --output detslice.html
+```
+
+In Python, pass a `stim.Circuit` or a path to a `.stim` file. In a trusted
+notebook, leave the view as the last expression in a cell to display it inline.
+
+```python
+from lightstim.visualize import visualize_detslice
+
+view = visualize_detslice(circuit)
+view.save_html("detslice.html")
+view
+```
 
 ## Interactive web UI (optional)
 

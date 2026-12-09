@@ -1,0 +1,142 @@
+"""Optional Chromium checks for the standalone DetSlice viewer."""
+
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+import stim
+
+from lightstim.visualize import export_detslice_html
+
+
+playwright = pytest.importorskip("playwright.sync_api")
+expect = playwright.expect
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with playwright.sync_playwright() as engine:
+        try:
+            browser = engine.chromium.launch()
+        except playwright.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Optional Chromium browser missing; run python -m playwright install chromium")
+            raise
+
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def page(browser):
+    page = browser.new_page(offline=True, accept_downloads=True)
+    yield page
+    page.close()
+
+
+@pytest.fixture
+def repetition_view(page, tmp_path):
+    circuit = stim.Circuit.generated("repetition_code:memory", distance=3, rounds=3)
+    path = export_detslice_html(circuit, tmp_path / "detslice.html")
+    page.goto(path.as_uri())
+    expect(page.get_by_role("img", name="Detector slice at tick 0", exact=True)).to_be_visible()
+    return page
+
+
+def test_step_grid_and_filmstrip_share_the_selected_tick(repetition_view):
+    page = repetition_view
+    step = page.get_by_role("button", name="Step", exact=True)
+    grid_button = page.get_by_role("button", name="Grid", exact=True)
+    filmstrip = page.get_by_role("group", name="Detector slice timeline")
+    grid = page.get_by_role("group", name="Detector slice grid")
+    expect(step).to_have_attribute("aria-pressed", "true")
+
+    grid_button.click()
+    grid.get_by_role("button", name="Tick 2", exact=True).click()
+    expect(grid_button).to_have_attribute("aria-pressed", "true")
+    expect(filmstrip.get_by_role("button", name="Tick 2", exact=True)).to_have_attribute(
+        "aria-current", "step"
+    )
+
+    zoom = page.get_by_role("slider", name="Zoom", exact=True)
+    zoom.press("End")
+    large_tiles = grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns")
+    zoom.press("Home")
+    small_tiles = grid.evaluate("grid => getComputedStyle(grid).gridTemplateColumns")
+    assert len(small_tiles.split()) > len(large_tiles.split())
+    page.get_by_role("button", name="Fit", exact=True).click()
+    expect(zoom).to_have_value("100")
+    expect(grid.get_by_role("button", name="Tick 2", exact=True)).to_have_attribute(
+        "aria-current", "step"
+    )
+
+    filmstrip.get_by_role("button", name="Tick 1", exact=True).click()
+    expect(grid.get_by_role("button", name="Tick 1", exact=True)).to_have_attribute(
+        "aria-current", "step"
+    )
+
+    grid.get_by_role("button", name="Tick 3", exact=True).dblclick()
+    expect(step).to_have_attribute("aria-pressed", "true")
+    expect(grid).to_be_hidden()
+    expect(page.get_by_role("img", name="Detector slice at tick 3", exact=True)).to_be_visible()
+
+
+def test_playback_shortcuts_work_after_fresh_open(repetition_view):
+    page = repetition_view
+    expect(page.locator("body")).to_be_focused()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#tick")).to_have_text("1")
+    page.keyboard.press("Space")
+    expect(page.get_by_role("button", name="Pause", exact=True)).to_be_visible()
+    page.keyboard.press("Space")
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+
+
+def test_detector_chip_focus_tracks_the_tick(repetition_view):
+    page = repetition_view
+    chips = page.get_by_role("group", name="Detectors for this tick")
+    detector = chips.get_by_role("button", name="D0", exact=True)
+    detector.click()
+    expect(detector).to_be_focused()
+    for tick in (1, 2):
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#tick")).to_have_text(str(tick))
+        expect(detector).to_be_focused()
+        expect(detector).to_have_attribute("aria-pressed", "true")
+
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#tick")).to_have_text("3")
+    expect(detector).to_have_count(0)
+    expect(page.get_by_role("main", name="Detector slice viewer")).to_be_focused()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#tick")).to_have_text("4")
+
+
+def test_ops_only_hides_nondeterministic_detector_marker_in_step_and_exports(page, tmp_path):
+    circuit = stim.Circuit("R 0\nTICK\nMX 0\nDETECTOR rec[-1]")
+    path = export_detslice_html(circuit, tmp_path / "nondeterministic.html")
+    page.goto(path.as_uri())
+    graphic = page.get_by_role("img", name="Detector slice at tick 0", exact=True)
+    marker = graphic.locator('circle[stroke="magenta"]')
+    reset = graphic.get_by_text("R", exact=True)
+    expect(marker).to_have_count(1)
+    expect(reset).to_be_visible()
+    page.get_by_role("switch", name="Detector regions").click()
+    expect(marker).to_have_count(0)
+    expect(reset).to_be_visible()
+
+    for mode, label in (("Step", "Download ZIP"), ("Grid", "Download SVG")):
+        page.get_by_role("button", name="Export SVG", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Export SVG")
+        dialog.get_by_role("button", name=mode, exact=True).click()
+        with page.expect_download() as pending:
+            dialog.get_by_role("button", name=label, exact=True).click()
+        download = pending.value.path()
+        if mode == "Step":
+            with ZipFile(download) as archive:
+                svg = archive.read("tick_000.svg").decode("utf-8")
+        else:
+            svg = Path(download).read_text(encoding="utf-8")
+        assert 'stroke="magenta"' not in svg
+        assert ">R</text>" in svg

@@ -8,7 +8,7 @@ import sys
 import pytest
 import stim
 
-from lightstim.frontend.patch_html import export_patch_html, patch_html, patch_view_data
+from lightstim.visualize.patch_html import export_patch_html, patch_html, patch_view_data
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode
 from lightstim.qec_code.surface_code.toric import ToricCode
@@ -78,13 +78,14 @@ def test_native_patches_keep_every_pauli_factor_and_coordinate(factory):
 
 def test_standalone_embedded_payload_round_trips_and_cannot_end_script(tmp_path):
     patch = SparsePatch()
-    title = '</script><img src=x onerror="alert(1)">'
+    title = 'literal __PAYLOAD__ __VIEWER_JS__ </script><img src=x onerror="alert(1)">'
     patch.stabilizers[0]["name"] = title
     path = export_patch_html(patch, tmp_path / "nested" / "code.html", title=title)
     document = path.read_text()
     data = _embedded(document)
     assert data["title"] == data["operators"][0]["name"] == title
     assert title not in document
+    assert 'literal __PAYLOAD__ __VIEWER_JS__ &lt;/script&gt;' in document
     assert "fetch(" not in document
     assert '<script src=' not in document
     assert '<link ' not in document
@@ -113,13 +114,15 @@ def test_empty_patch_is_renderable():
     assert data["operators"] == []
 
 
-def test_cli_builds_patch_with_supplied_configuration(tmp_path):
+@pytest.mark.parametrize("namespace", ["visualize", "frontend"])
+def test_cli_builds_patch_with_supplied_configuration(tmp_path, namespace):
     output = tmp_path / "code.html"
     result = subprocess.run([
-        sys.executable, "-m", "lightstim.frontend.patch_html",
+        sys.executable, "-m", f"lightstim.{namespace}.patch_html",
         "--factory", "lightstim.qec_code.surface_code.rotated:RotatedSurfaceCode",
         "--kwargs", '{"distance": 3}', "--output", str(output),
     ], check=True, text=True, capture_output=True)
+    assert "RuntimeWarning" not in result.stderr
     assert str(output) in result.stdout
     data = _embedded(output.read_text())
     assert len([q for q in data["qubits"] if q["role"] == "data"]) == 9
