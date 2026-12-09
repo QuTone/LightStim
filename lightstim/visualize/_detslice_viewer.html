@@ -110,6 +110,40 @@
       white-space: nowrap;
     }
     #tick-label span { color: var(--muted); }
+    .operation-bar:not([hidden]) {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px 10px;
+      border-top: 1px solid var(--line);
+      padding: 5px 10px;
+      font-size: .78rem;
+    }
+    .operation-bar select {
+      max-width: 100%;
+      min-height: 28px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--paper);
+      color: var(--ink);
+      font: inherit;
+    }
+    .active-operations {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      max-height: 5.5em;
+      overflow-y: auto;
+      color: var(--muted);
+    }
+    .active-operations span {
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--sage);
+      color: var(--teal);
+      overflow-wrap: anywhere;
+    }
     .toolbar .regions { display: inline-flex; gap: 5px; }
     .switch {
       display: block;
@@ -137,15 +171,44 @@
     :focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
     .filmstrip {
       min-width: 0;
-      overflow-x: auto;
+      max-height: max(160px, 25dvh);
+      overflow: auto;
       scrollbar-width: thin;
       border-block: 1px solid var(--line);
     }
-    .track {
-      position: relative;
+    .track, .operation-track:not([hidden]) {
       display: grid;
       grid-template-columns: repeat(var(--frame-count), minmax(46px, 1fr));
       min-width: calc(var(--frame-count) * 46px);
+    }
+    .operation-track {
+      grid-auto-flow: row dense;
+      grid-auto-rows: 22px;
+      padding-block: 2px;
+    }
+    .operation-track button {
+      min-width: 0;
+      margin: 1px;
+      border: 1px solid transparent;
+      border-inline-start: 3px solid var(--op-color, var(--teal));
+      border-radius: 4px;
+      padding-inline: 4px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: left;
+      background: color-mix(in srgb, var(--op-color, var(--teal)) 12%, white);
+      color: var(--ink);
+      font: .69rem/1 var(--mono);
+      cursor: pointer;
+    }
+    .operation-track [data-op="initialize"] { --op-color: #377099; }
+    .operation-track [data-op$="readout"] { --op-color: #aa6145; }
+    .operation-track button:is(:hover, [data-active]) { border-color: var(--op-color, var(--teal)); }
+    .operation-track button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--ink); }
+    .track {
+      position: sticky;
+      bottom: 0;
       height: 64px;
       user-select: none;
     }
@@ -418,7 +481,13 @@
           <button id="detslice-export" class="svg-export" type="button" disabled>Export SVG</button>
         </div>
       </div>
+      <div id="operation-bar" class="operation-bar" hidden>
+        <label for="operation">Atomic operation</label>
+        <select id="operation"><option value="">Choose an operation</option></select>
+        <div id="active-operations" class="active-operations" role="group" aria-label="Operations at this tick"></div>
+      </div>
       <div id="filmstrip" class="filmstrip" role="group" aria-label="Detector slice timeline">
+        <div id="operation-track" class="operation-track" role="group" aria-label="Atomic operation timeline" hidden></div>
         <div id="track" class="track"><span class="playhead" aria-hidden="true"></span></div>
       </div>
     </div>
