@@ -26,6 +26,9 @@
       color: var(--ink);
       font: 15px/1.4 system-ui, sans-serif;
     }
+    @media (prefers-color-scheme: dark) {
+      :root { --background: #0b1215; }
+    }
     .viewer {
       min-width: 0;
       max-width: 1200px;
@@ -440,6 +443,8 @@
       :root { --page-gutter: 5px; }
       .toolbar { padding-inline: 6px; }
     }
+    __CREDIT_CSS__
+    body > footer { max-width: 1200px; margin-inline: auto; }
   </style>
 </head>
 <body>
@@ -498,6 +503,7 @@
     <p id="status" role="status" hidden></p>
     <noscript><p>Enable JavaScript to view detector slices.</p></noscript>
   </main>
+  __CREDIT_HTML__
   <dialog id="detslice-export-dialog" class="export-dialog" aria-labelledby="detslice-export-title">
     <h2 id="detslice-export-title">Export SVG</h2>
     <form id="detslice-export-form" novalidate>

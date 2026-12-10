@@ -94,6 +94,25 @@ def test_playback_shortcuts_work_after_fresh_open(repetition_view):
     expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
 
 
+def test_credit_sits_below_viewer_and_adapts_to_color_scheme(repetition_view):
+    page = repetition_view
+    footer = page.get_by_role("contentinfo")
+    line = footer.locator(".lightstim-credit-line")
+    expect(footer).to_have_text("Built with LightStim · QuTone")
+    main = page.get_by_role("main").bounding_box()
+    assert footer.bounding_box()["y"] >= main["y"] + main["height"]
+    assert 11 <= footer.evaluate("node => parseFloat(getComputedStyle(node).fontSize)") <= 12
+    expect(footer).to_have_css("border-top-width", "1px")
+    expect(line).to_have_css("opacity", "0.55")
+    for theme, background in [("light", "rgb(245, 242, 234)"), ("dark", "rgb(11, 18, 21)")]:
+        page.emulate_media(color_scheme=theme)
+        expect(footer).to_have_css("background-color", background)
+        ink = footer.evaluate("node => getComputedStyle(node).color")
+        expect(footer.get_by_role("link", name="LightStim")).to_have_css("color", ink)
+    footer.get_by_role("link", name="QuTone").hover()
+    expect(line).to_have_css("opacity", "0.9")
+
+
 def test_atomic_operation_navigation_and_overlapping_readout(page, tmp_path):
     circuit = stim.Circuit("R 0 1\nTICK\nCX 0 1\nTICK\nM 1\nTICK\nM 0\nDETECTOR rec[-1]")
     circuit += stim.Circuit("TICK\nH 0") * 8 + stim.Circuit("TICK\nM 0")

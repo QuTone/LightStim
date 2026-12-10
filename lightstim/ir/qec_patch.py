@@ -395,6 +395,7 @@ class QECPatch(ABC):
     def visualize(
         self, *, title: Optional[str] = None,
         overlays: Optional[Sequence[Mapping[str, Any]]] = None,
+        show_credit: bool = True,
     ) -> "PatchVisualization":
         """Return an interactive HTML view of this patch's geometry and operators.
 
@@ -413,7 +414,8 @@ class QECPatch(ABC):
         """
         from ..visualize.patch_html import PatchVisualization, patch_html
 
-        return PatchVisualization(patch_html(self, title=title, overlays=overlays))
+        document = patch_html(self, title=title, overlays=overlays, show_credit=show_credit)
+        return PatchVisualization(document, _credit_links=show_credit)
     
     # --- Stim Helper Methods for Pauli Strings ---
     # The input are coordinates, which are converted to indices

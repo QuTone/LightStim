@@ -44,9 +44,10 @@ def test_system_snapshot_matches_registered_geometry_and_operator_factors(tmp_pa
     assert system.stabilizers == before
     assert snapshot["overlays"][0]["qubits"] == overlay[0]["qubits"]
 
-    path = system.visualize(title="Placed pair", overlays=overlay).save_html(tmp_path / "pair.html")
-    match = re.search(r'<script id="patch-data" type="application/json">(.*?)</script>',
-                      path.read_text(encoding="utf-8"), re.S)
+    path = system.visualize(title="Placed pair", overlays=overlay, show_credit=False).save_html(tmp_path / "pair.html")
+    html = path.read_text(encoding="utf-8")
+    assert "<footer" not in html
+    match = re.search(r'<script id="patch-data" type="application/json">(.*?)</script>', html, re.S)
     assert json.loads(match[1]) == snapshot
 
 

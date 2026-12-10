@@ -20,7 +20,7 @@ import argparse
 import base64
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 import gzip
 from html import escape
@@ -30,6 +30,8 @@ from pathlib import Path
 import re
 
 import stim
+
+from ._credit import CREDIT_CSS, CREDIT_HTML
 
 
 # Match the X, Y, Z and mixed region colors in QuTone's QEC Protocol Zoo.
@@ -49,7 +51,7 @@ _REGION_FILL = re.compile(r'(fill-opacity="0\.75"|stroke="none") fill="(#[0-9A-F
 _GRADIENT = re.compile(r'(<radialGradient id="([xyz])grad">)(.*?)(</radialGradient>)', re.S)
 _OP_TILE = re.compile(r'<rect\b[^>]*\bfill="black"[^>]*>')
 _OP_TEXT = re.compile(r'<text\b[^>]*\bfill="white"[^>]*>')
-_TEMPLATE_MARKER = re.compile(r"__TITLE__|__DATA__|__SCRIPT__")
+_TEMPLATE_MARKER = re.compile(r"__TITLE__|__DATA__|__SCRIPT__|__CREDIT_HTML__|__CREDIT_CSS__")
 
 _OperationMetadata = dict | list
 
@@ -59,6 +61,7 @@ class DetsliceVisualization:
     """An offline HTML snapshot that can also display in a trusted notebook."""
 
     html: str
+    _credit_links: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return "<DetsliceVisualization: interactive HTML; use .save_html(path) to export>"
@@ -74,9 +77,10 @@ class DetsliceVisualization:
         return path
 
     def _repr_html_(self) -> str:
+        popups = " allow-popups allow-popups-to-escape-sandbox" if self._credit_links else ""
         return (
             '<iframe title="LightStim Detector Slice Diagram" '
-            'sandbox="allow-scripts allow-downloads" '
+            f'sandbox="allow-scripts allow-downloads{popups}" '
             'style="width:100%;height:720px;border:0" '
             f'srcdoc="{escape(self.html, quote=True)}"></iframe>'
         )
@@ -246,7 +250,7 @@ def _operation_frames(metadata: _OperationMetadata, circuit: stim.Circuit, frame
 
 def detslice_html(
     circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
-    operations: _OperationMetadata | None = None,
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> str:
     """Render noiseless slices, optionally labeled with atomic operations.
 
@@ -257,6 +261,7 @@ def detslice_html(
     (zero-based, both inclusive). Frame ranges may overlap. For unitary blocks
     spanning TICKs, supply frame bounds if the circuit does not identify a
     single candidate layer containing unitary gates between the counts.
+    Set ``show_credit=False`` to omit the attribution footer.
     """
     if isinstance(circuit, stim.Circuit):
         source = str(circuit)
@@ -276,6 +281,8 @@ def detslice_html(
     assets = files("lightstim.visualize")
     parts = {
         "__TITLE__": escape(title),
+        "__CREDIT_HTML__": CREDIT_HTML if show_credit else "",
+        "__CREDIT_CSS__": CREDIT_CSS if show_credit else "",
         "__DATA__": base64.b64encode(gzip.compress(payload, mtime=0)).decode("ascii"),
         "__SCRIPT__": "\n\n".join(
             assets.joinpath(f"_detslice_{part}.js").read_text(encoding="utf-8")
@@ -288,21 +295,23 @@ def detslice_html(
 
 def visualize_detslice(
     circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
-    operations: _OperationMetadata | None = None,
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> DetsliceVisualization:
     """Return a notebook viewer with optional operation metadata (see :func:`detslice_html`)."""
-    return DetsliceVisualization(detslice_html(circuit, title=title, operations=operations))
+    document = detslice_html(circuit, title=title, operations=operations, show_credit=show_credit)
+    return DetsliceVisualization(document, _credit_links=show_credit)
 
 
 def export_detslice_html(
     circuit: stim.Circuit | str | Path, output: str | Path, *, title: str = "DetSlice Diagram",
-    operations: _OperationMetadata | None = None,
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> Path:
     """Save an offline viewer with optional operation metadata (see :func:`detslice_html`)."""
     output_path = Path(output)
     if not isinstance(circuit, stim.Circuit) and output_path.exists() and output_path.samefile(circuit):
         raise ValueError("The output path must differ from the source Stim file.")
-    return visualize_detslice(circuit, title=title, operations=operations).save_html(output_path)
+    view = visualize_detslice(circuit, title=title, operations=operations, show_credit=show_credit)
+    return view.save_html(output_path)
 
 
 def main() -> None:
@@ -310,6 +319,7 @@ def main() -> None:
     parser.add_argument("circuit", type=Path, help="Path to the input Stim circuit.")
     parser.add_argument("--output", required=True, type=Path, help="Path to write the offline HTML viewer.")
     parser.add_argument("--title", default="DetSlice Diagram")
+    parser.add_argument("--no-credit", dest="show_credit", action="store_false", help="Omit the attribution footer.")
     parser.add_argument(
         "--operations", type=Path,
         help="QEC Protocol Zoo compiled bundle or JSON array with builder TICK counts or inclusive frame ranges.",
@@ -323,7 +333,9 @@ def main() -> None:
             operations = json.loads(args.operations.read_text(encoding="utf-8"))
             if operations is None:
                 raise ValueError("Expected operations JSON to contain a bundle or an array.")
-        output = export_detslice_html(args.circuit, args.output, title=args.title, operations=operations)
+        output = export_detslice_html(
+            args.circuit, args.output, title=args.title, operations=operations, show_credit=args.show_credit,
+        )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(output)

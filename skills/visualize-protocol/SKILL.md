@@ -7,6 +7,8 @@ description: Generate standalone interactive HTML from a Stim circuit or LightSt
 
 Use the circuit and metadata from the requested run. Generate the HTML locally
 and return a link to the file. Each export opens directly in a browser.
+To omit the attribution footer on a circuit or structure view, pass
+`show_credit=False` in Python or `--no-credit` on the command line.
 
 ## Stim circuit
 

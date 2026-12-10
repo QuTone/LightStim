@@ -114,15 +114,17 @@ def test_empty_patch_is_renderable():
     assert data["operators"] == []
 
 
-@pytest.mark.parametrize("namespace", ["visualize", "frontend"])
-def test_cli_builds_patch_with_supplied_configuration(tmp_path, namespace):
+@pytest.mark.parametrize(("namespace", "credit_args"), [("visualize", ["--no-credit"]), ("frontend", [])])
+def test_cli_builds_patch_with_supplied_configuration(tmp_path, namespace, credit_args):
     output = tmp_path / "code.html"
     result = subprocess.run([
         sys.executable, "-m", f"lightstim.{namespace}.patch_html",
         "--factory", "lightstim.qec_code.surface_code.rotated:RotatedSurfaceCode",
-        "--kwargs", '{"distance": 3}', "--output", str(output),
+        "--kwargs", '{"distance": 3}', "--output", str(output), *credit_args,
     ], check=True, text=True, capture_output=True)
     assert "RuntimeWarning" not in result.stderr
     assert str(output) in result.stdout
-    data = _embedded(output.read_text())
+    html = output.read_text()
+    assert ("<footer" in html) == (not credit_args)
+    data = _embedded(html)
     assert len([q for q in data["qubits"] if q["role"] == "data"]) == 9
