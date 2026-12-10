@@ -14,6 +14,8 @@ from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.qec_code._operation_utils import require_global_patch
 from lightstim.utils.linear_algebra import row_echelon
 from .code_patch import ColorCode
+from .rzz_injection import ColorCodeRZZInjectionPlan
+from .SE_block import ColorCodeBellMultiplexingBlock
 
 
 class ColorCodeLogicalOpSet(CSSLogicalOpSet):
@@ -135,6 +137,40 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
                     gate = "S_DAG" if gate == "S" else "S"
                 circuit.append(gate, data)
         builder.apply_unitary_block(unitary_block=circuit, noiseless=noiseless)
+
+    def rzz_injection(self, builder, patch, rounds: int = 2, flag: bool = True,
+                      post_select_coords=None, noiseless_init: bool = False,
+                      method: str = "rzz"):
+        """Inject R_Z(theta)|+> (stand-in: the logical Y state) by a corner-face seed, an optional flag check and growth.
+
+        ``method`` selects the seed: ``"rzz"`` (Bell pairs and one R_ZZ) or ``"unitary"`` (a single-qubit
+        R_Z(theta)|+> on the far corner qubit and a CX encoder); both prepare the same state.
+
+        Initializes the patch, applies the seed, checks the flag and runs ``rounds`` Bell-multiplexed
+        extraction rounds. ``post_select_coords`` are detector coordinates to post-select; None tags
+        every syndrome and flag coordinate, an empty set none.
+        """
+        patch_name = require_global_patch(builder, patch)
+        plan = ColorCodeRZZInjectionPlan.from_patch(patch, flag=flag, method=method)
+        system = builder.system
+        if post_select_coords is None:
+            syndromes = set(patch.syndrome_indices_x) | set(patch.syndrome_indices_z)
+            syndromes.update(a for a, _ in plan.flags)
+            post_select_coords = {tuple(system.qubit_coords[i]) + (0.0,) for i in syndromes}
+        builder.tracker.post_select_detector_coords |= set(post_select_coords)
+
+        builder.initialize(init_dict=plan.init_bases, n=system.num_qubits, noiseless=noiseless_init)
+        builder.apply_unitary_block(plan.seed_circuit())
+        if plan.flags:
+            builder.apply_syndrome_extraction(plan.flag_circuit(), rounds=1)
+        extraction = ColorCodeBellMultiplexingBlock(system, patch_name=patch_name)
+        builder.apply_syndrome_extraction(extraction.circuit, rounds=rounds)
+        return plan
+
+    def logical_y_readout(self, builder, patch):
+        """Noiseless transversal S_DAG then X readout of every data qubit: a deterministic readout of the logical Y."""
+        self.transversal_s_dag(builder, patch, noiseless=True)
+        builder.apply_data_readout({q: "X" for q in sorted(patch.data_indices)})
 
 
 __all__ = ["ColorCodeLogicalOpSet"]
