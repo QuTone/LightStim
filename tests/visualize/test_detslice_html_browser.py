@@ -94,6 +94,21 @@ def test_playback_shortcuts_work_after_fresh_open(repetition_view):
     expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
 
 
+def _credit_contrast(ink, paper, opacity):
+    """Contrast of the rendered text after alpha compositing in sRGB."""
+    def channels(css_rgb):
+        return [int(value) / 255 for value in css_rgb.removeprefix("rgb(").removesuffix(")").split(",")]
+
+    def luminance(rgb):
+        linear = [c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in rgb]
+        return sum(weight * c for weight, c in zip((.2126, .7152, .0722), linear))
+
+    background = channels(paper)
+    text = [fg * opacity + bg * (1 - opacity) for fg, bg in zip(channels(ink), background)]
+    darker, lighter = sorted((luminance(background), luminance(text)))
+    return (lighter + .05) / (darker + .05)
+
+
 def test_credit_sits_below_viewer_and_adapts_to_color_scheme(repetition_view):
     page = repetition_view
     footer = page.get_by_role("contentinfo")
@@ -109,6 +124,8 @@ def test_credit_sits_below_viewer_and_adapts_to_color_scheme(repetition_view):
         expect(footer).to_have_css("background-color", background)
         ink = footer.evaluate("node => getComputedStyle(node).color")
         expect(footer.get_by_role("link", name="LightStim")).to_have_css("color", ink)
+        opacity = line.evaluate("node => Number(getComputedStyle(node).opacity)")
+        assert _credit_contrast(ink, background, opacity) >= 4.5
     footer.get_by_role("link", name="QuTone").hover()
     expect(line).to_have_css("opacity", "0.9")
 

@@ -10,7 +10,7 @@ CREDIT_CSS = """
   padding: 8px 12px;
   border-top: 1px solid #d6dbd5;
   background: #f5f2ea;
-  color: #34494d;
+  color: #000;
   font: 12px/1.5 "DM Sans", system-ui, sans-serif;
   text-align: right;
 }
@@ -20,7 +20,7 @@ CREDIT_CSS = """
 .lightstim-credit a { color: inherit; text-underline-offset: .15em; }
 .lightstim-credit a:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
 @media (prefers-color-scheme: dark) {
-  .lightstim-credit { background: #0b1215; color: #c9d3d2; border-color: #344348; }
+  .lightstim-credit { background: #0b1215; color: #d7e2e0; border-color: #344348; }
 }
 @media (prefers-reduced-motion: reduce) {
   .lightstim-credit-line { transition: none; }
