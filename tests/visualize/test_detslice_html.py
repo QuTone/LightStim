@@ -12,10 +12,11 @@ from xml.etree import ElementTree
 import pytest
 import stim
 
-from lightstim.ir.builder import CircuitBuilder
+from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock
+from lightstim.qec_code.surface_code.rotated.operation import RotatedSurfaceCodeLogicalOpSet
 from lightstim.visualize import export_detslice_html, visualize_detslice
 from lightstim.visualize.detslice_html import detslice_html
 
@@ -101,7 +102,8 @@ def test_repeated_circuit_contains_stim_operations_detector_regions_and_final_re
     assert stim.Circuit(payload["circuit"]) == circuit
 
 
-def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout():
+@pytest.mark.parametrize("readout", ["data_readout", "staged_data_readout", "apply_staged_data_readout"])
+def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout(readout):
     system = QECSystem()
     system.add_patch(RotatedSurfaceCode(distance=3), name="memory")
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
@@ -113,7 +115,10 @@ def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout():
     reset_end = builder.circuit.num_ticks
     builder.apply_syndrome_extraction(RotatedSurfaceCodeExtractionBlock(system).circuit, rounds=1)
     extraction_end = builder.circuit.num_ticks
-    builder.apply_data_readout(basis)
+    if readout == "data_readout":
+        builder.apply_data_readout(basis)
+    else:
+        builder.apply_staged_data_readout(basis, (DataReadoutStage(tuple(basis)),))
     readout_end = builder.circuit.num_ticks
     bundle = {
         "metrics": {"ticks": readout_end},
@@ -121,7 +126,7 @@ def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout():
             {"op": "initialize", "targets": ["memory"], "tick_start": 0, "tick_end": reset_end},
             {"op": "syndrome_extraction", "targets": ["@active"],
              "tick_start": reset_end, "tick_end": extraction_end},
-            {"op": "data_readout", "targets": ["memory"],
+            {"op": readout, "targets": ["memory"],
              "tick_start": extraction_end, "tick_end": readout_end},
         ],
     }
@@ -138,7 +143,7 @@ def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout():
     assert annotated["operations"] == [
         {"op": "initialize", "targets": ["memory"], "start": 0, "end": 0},
         {"op": "syndrome_extraction", "targets": ["@active"], "start": 0, "end": extraction_end},
-        {"op": "data_readout", "targets": ["memory"], "start": readout_end, "end": readout_end},
+        {"op": readout, "targets": ["memory"], "start": readout_end, "end": readout_end},
     ]
     final_glyphs = _gate_glyphs(_svg(annotated["frames"][readout_end]))
     assert final_glyphs == ["M"] * len(system.data_indices)
@@ -155,19 +160,44 @@ def test_metadata_requires_a_rendered_frame_after_a_trailing_tick():
         detslice_html(circuit, operations=[{"op": "data_readout", "tick_start": 0, "tick_end": 1}])
 
 
-@pytest.mark.parametrize("op", ["logical_op", "unitary_block"])
-def test_unitary_block_starts_after_its_leading_tick(op):
+@pytest.mark.parametrize(("op", "existing_tick"), [("unitary_block", False), ("logical_op", True)])
+def test_fold_transversal_h_requires_explicit_frames_for_all_layers(op, existing_tick):
     system = QECSystem()
-    system.add_patch(RotatedSurfaceCode(distance=3), name="memory")
+    patch = system.add_patch(RotatedSurfaceCode(distance=3), name="memory")
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
-    q = min(system.data_indices)
-    builder.initialize({q: "Z"}, n=system.num_qubits)
+    builder.write_coordinates()
+    builder.initialize({q: "Z" for q in system.data_indices}, n=system.num_qubits)
+    builder.apply_syndrome_extraction(RotatedSurfaceCodeExtractionBlock(system).circuit)
+    if existing_tick:
+        builder.circuit.append("TICK")
     start = builder.circuit.num_ticks
-    builder.apply_unitary_block(stim.Circuit(f"H {q}\nTICK\nS {q}"))
-    stages = [{"op": op, "tick_start": start, "tick_end": builder.circuit.num_ticks}]
-    payload = _Document(detslice_html(builder.circuit, operations=stages)).payload()
-    assert [_gate_glyphs(_svg(frame)) for frame in payload["frames"]] == [["R"], ["H"], ["S"]]
-    assert payload["operations"] == [{"op": op, "targets": [], "start": 1, "end": 2}]
+    RotatedSurfaceCodeLogicalOpSet(RotatedSurfaceCodeExtractionBlock).fold_transversal_hadamard(builder, patch)
+    end = builder.circuit.num_ticks
+    with pytest.raises(ValueError, match="frame_start.*frame_end"):
+        detslice_html(builder.circuit, operations=[{"op": op, "tick_start": start, "tick_end": end}])
+
+    first = start if existing_tick else start + 1
+    stages = [{"op": op, "frame_start": first, "frame_end": end}]
+    annotated = _Document(detslice_html(builder.circuit, operations=stages)).payload()
+    plain = _Document(detslice_html(builder.circuit)).payload()
+    assert annotated["frames"] == plain["frames"]
+    assert _gate_glyphs(_svg(annotated["frames"][first])) == ["H"] * len(system.data_indices)
+    assert end == first + 3  # The three SWAP layers complete the d=3 fold.
+    assert annotated["operations"] == [{"op": op, "targets": [], "start": first, "end": end}]
+
+
+@pytest.mark.parametrize(("op", "start", "end"), [("logical_op", 3, 4), ("unitary_block", 4, 5)])
+def test_single_unitary_layer_matches_either_count_boundary_inside_repeat(op, start, end):
+    circuit = stim.Circuit("REPEAT 2 {\nR 0 1\nTICK\nCX 0 1\nTICK\nM 0 1\nTICK\n}")
+    stage = {"op": op, "tick_start": start, "tick_end": end}
+    payload = _Document(detslice_html(circuit, operations=[stage])).payload()
+    assert payload["operations"] == [{"op": op, "targets": [], "start": 4, "end": 4}]
+
+
+def test_counts_without_any_unitary_layer_require_explicit_frames():
+    circuit = stim.Circuit("R 0\nTICK\nM 0")
+    with pytest.raises(ValueError, match="frame_start.*frame_end"):
+        detslice_html(circuit, operations=[{"op": "logical_op", "tick_start": 0, "tick_end": 1}])
 
 
 def test_explicit_frames_follow_the_authors_schedule():

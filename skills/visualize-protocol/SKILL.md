@@ -42,12 +42,13 @@ python -m lightstim.visualize.detslice_html circuit.stim \
     --operations bundle.json --output protocol.html
 ```
 
-For a protocol using the Zoo's LightStim builder conventions, record
-`builder.circuit.num_ticks` immediately before and after each atomic call.
-Use the operation name and targets from that call.
-Pass the records to `visualize_detslice(circuit, operations=records)`, or save
-them as a JSON array for `--operations`. For example, the Zoo's distance-3
-rotated memory preset with three rounds records:
+To record operations while building a circuit, capture `builder.circuit.num_ticks`
+immediately before and after each call. Include its targets and either its
+LightStim method name (such as `apply_syndrome_extraction`) or its Zoo name
+(`syndrome_extraction`). Pass the records to
+`visualize_detslice(circuit, operations=records)` or save a JSON array for
+`--operations`. The Zoo's distance-3 rotated memory preset with three rounds
+produces the following records.
 
 ```json
 [
@@ -57,17 +58,22 @@ rotated memory preset with three rounds records:
 ]
 ```
 
-These are builder TICK counts. For this preset, initialization and extraction
-share frame 0, extraction includes frame 23, and the final readout appears on
-frame 24. Selecting an operation jumps to its frames for playback.
+In this preset, initialization and extraction share frame 0, extraction includes
+frame 23, and the final readout appears on frame 24. A staged data readout
+(`apply_staged_data_readout` or `staged_data_readout`) also occupies the frame
+at its `tick_end`.
 
-For a custom schedule, including a unitary block that supplies its own tick
-boundaries, use the first and last **visible frame** from the author's
-annotations or generated circuit. Both ends are inclusive. For example,
-`{"op": "merge", "targets": ["left", "right"], "frame_start": 4, "frame_end": 9}`
-labels frames 4 through 9. Use one timing convention per record. Labels without
-timing need boundaries from the generator. Check a shared boundary and the
-final measurement against the source when reviewing the result.
+When `logical_op` or `unitary_block` spans a TICK, the viewer can infer its
+frame from the counts only if exactly one visible frame in that interval
+contains unitary gates. For zero or multiple candidate frames, supply explicit
+inclusive `frame_start` and `frame_end` from the generator. To capture these
+for a custom schedule, record the cumulative TICK count as the generator emits
+the operation's first and last gates. A block that reuses the previous TICK
+starts in the current frame. For example, if it emits H in frame 4, then a
+TICK and S in frame 5, record `{"op": "unitary_block", "frame_start": 4, "frame_end": 5}`.
+For other custom names, builder counts follow `[tick_start, tick_end)`, with
+equal counts marking a shared frame. Use explicit frame bounds when the
+schedule uses a different convention.
 
 ## Patch or system geometry
 

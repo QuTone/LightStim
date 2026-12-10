@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 import gzip
 from html import escape
 from importlib.resources import files
@@ -141,8 +144,32 @@ def _render_slices(circuit: stim.Circuit) -> list[str]:
     return frames
 
 
-def _operation_window(stage: dict, index: int, num_ticks: int, frame_count: int) -> tuple[int, int]:
-    op = stage["op"]
+def _unitary_ticks(circuit: stim.Circuit) -> set[int]:
+    """Collect frames containing unitary gates without expanding repeated instructions."""
+    result = set()
+    tick = 0
+    for inst in circuit:
+        if isinstance(inst, stim.CircuitRepeatBlock):
+            body = inst.body_copy()
+            stride = body.num_ticks
+            span = stride * inst.repeat_count
+            for local in _unitary_ticks(body):
+                first = tick + local
+                if stride:
+                    result.update(range(first, first + span, stride))
+                else:
+                    result.add(first)
+            tick += span
+        elif inst.name == "TICK":
+            tick += 1
+        elif stim.gate_data(inst.name).is_unitary:
+            result.add(tick)
+    return result
+
+
+def _operation_window(stage: dict, index: int, num_ticks: int, frame_count: int,
+                      get_unitary_ticks: Callable[[], list[int]]) -> tuple[int, int]:
+    op = stage["op"].removeprefix("apply_")
     explicit = "frame_start" in stage or "frame_end" in stage
     if explicit:
         if "tick_start" in stage or "tick_end" in stage:
@@ -159,13 +186,23 @@ def _operation_window(stage: dict, index: int, num_ticks: int, frame_count: int)
     if explicit:
         return start, end
 
-    # Zoo records builder TICK counts before and after each call. Readout and
-    # unitary blocks insert a leading TICK; extraction includes its final
-    # measurements. Zero-TICK calls can share a frame with another operation.
-    if op in {"data_readout", "mid_data_readout"}:
+    # All staged readouts share a physical measurement layer. Extraction
+    # includes its final measurements. Zero-TICK calls can share a frame.
+    if op in {"data_readout", "mid_data_readout", "staged_data_readout"}:
         start = end
     elif op in {"logical_op", "unitary_block"}:
-        start = min(start + 1, end)
+        # The leading TICK can be inserted by this call or reused from the
+        # previous one. Counts alone cannot assign gates at either boundary.
+        if start != end:
+            unitary_ticks = get_unitary_ticks()
+            left = bisect_left(unitary_ticks, start)
+            right = bisect_right(unitary_ticks, min(end, frame_count - 1))
+            if right - left != 1:
+                raise ValueError(
+                    f"Operation {index} ({op}) has {right - left} candidate unitary frames "
+                    f"in ticks {start}–{end}; supply explicit frame_start and frame_end."
+                )
+            start = end = unitary_ticks[left]
     elif op != "syndrome_extraction":
         end = max(start, end - 1)
     end = min(end, frame_count - 1)
@@ -174,7 +211,8 @@ def _operation_window(stage: dict, index: int, num_ticks: int, frame_count: int)
     return start, end
 
 
-def _operation_frames(metadata: _OperationMetadata, num_ticks: int, frame_count: int) -> list[dict]:
+def _operation_frames(metadata: _OperationMetadata, circuit: stim.Circuit, frame_count: int) -> list[dict]:
+    num_ticks = circuit.num_ticks
     if isinstance(metadata, dict):
         stages = metadata.get("stages")
         metrics = metadata.get("metrics", {})
@@ -187,6 +225,10 @@ def _operation_frames(metadata: _OperationMetadata, num_ticks: int, frame_count:
     if not isinstance(stages, list):
         raise ValueError("Expected an array of operations or a compiled bundle with a stages array.")
 
+    @cache
+    def get_unitary_ticks() -> list[int]:
+        return sorted(_unitary_ticks(circuit))
+
     operations = []
     for index, stage in enumerate(stages):
         if not isinstance(stage, dict):
@@ -197,7 +239,7 @@ def _operation_frames(metadata: _OperationMetadata, num_ticks: int, frame_count:
         targets = stage.get("targets", [])
         if not isinstance(targets, list) or not all(isinstance(target, str) for target in targets):
             raise ValueError(f"Operation {index} ({op}): targets must be an array of strings.")
-        start, end = _operation_window(stage, index, num_ticks, frame_count)
+        start, end = _operation_window(stage, index, num_ticks, frame_count, get_unitary_ticks)
         operations.append({"op": op, "targets": targets, "start": start, "end": end})
     return operations
 
@@ -212,7 +254,9 @@ def detslice_html(
     Each entry supplies an ``op`` name, an optional list of string ``targets``, and either
     the LightStim builder's ``tick_start`` and ``tick_end`` counts before and
     after its call, or explicit ``frame_start`` and ``frame_end`` indices
-    (zero-based, both inclusive). Frame ranges may overlap.
+    (zero-based, both inclusive). Frame ranges may overlap. For unitary blocks
+    spanning TICKs, supply frame bounds if the circuit does not identify a
+    single candidate layer containing unitary gates between the counts.
     """
     if isinstance(circuit, stim.Circuit):
         source = str(circuit)
@@ -227,7 +271,7 @@ def detslice_html(
     frames = _render_slices(clean)
     data = {"frames": frames, "circuit": source, "filename": filename}
     if operations is not None:
-        data["operations"] = _operation_frames(operations, clean.num_ticks, len(frames))
+        data["operations"] = _operation_frames(operations, clean, len(frames))
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assets = files("lightstim.visualize")
     parts = {
