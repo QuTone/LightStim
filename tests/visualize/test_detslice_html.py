@@ -276,7 +276,8 @@ def test_view_draws_noiseless_ticks_and_keeps_the_noisy_file_for_download(tmp_pa
 def test_saved_view_and_notebook_embed_preserve_escaped_standalone_document(tmp_path):
     title = 'literal __TITLE__ & </title><img src=x onerror="alert(1)">'
     circuit = stim.Circuit("H 0")
-    view = visualize_detslice(circuit, title=title)
+    view = visualize_detslice(circuit, title=title, show_credit=False)
+    assert "<footer" not in view.html
     document = _Document(view.html)
     output = tmp_path / "nested" / "detector slices.html"
     assert view.save_html(output) == output
@@ -314,8 +315,8 @@ def test_export_rejects_outputs_that_alias_the_source(tmp_path, make_link):
     assert source.read_bytes() == original
 
 
-@pytest.mark.parametrize("namespace", ["visualize", "frontend"])
-def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
+@pytest.mark.parametrize(("namespace", "credit_args"), [("visualize", ["--no-credit"]), ("frontend", [])])
+def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace, credit_args):
     source = tmp_path / "test.stim"
     source.write_bytes(b"# Input from the CLI\r\nH 0\r\n")
     output = tmp_path / "nested" / "detslice.html"
@@ -329,6 +330,7 @@ def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
             str(output),
             "--title",
             "CLI example <1>",
+            *credit_args,
         ],
         check=True,
         capture_output=True,
@@ -336,7 +338,9 @@ def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
         timeout=20,
     )
     assert "RuntimeWarning" not in result.stderr
-    document = _Document(output.read_text(encoding="utf-8"))
+    html = output.read_text(encoding="utf-8")
+    assert ("<footer" in html) == (not credit_args)
+    document = _Document(html)
     payload = document.payload()
     assert "CLI example <1>" in "".join(document.titles)
     assert payload["filename"] == source.name

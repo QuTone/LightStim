@@ -58,6 +58,15 @@
     }
     .context strong { font-weight: 650; color: var(--ink); }
     .context .separator { color: #98a6a3; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0b1215; }
+      .page-head {
+        --ink: #e2e9e6;
+        --muted: #b5c2be;
+        color: var(--ink);
+        border-color: #344348;
+      }
+    }
     h1, h2 { font-family: var(--display); font-weight: 400; letter-spacing: -0.025em; }
     h1 { font-size: clamp(1.875rem, 3.6vw, 3rem); line-height: 1.15; overflow-wrap: anywhere; }
     h2 { font-size: clamp(1.375rem, 2vw, 1.7rem); line-height: 1.25; }
@@ -271,6 +280,7 @@
       .page { padding: 1rem 0.65rem; }
       .canvas { padding: 0.5rem; }
     }
+    __CREDIT_CSS__
   </style>
 </head>
 <body>
@@ -329,6 +339,7 @@
         </section>
       </div>
     </main>
+    __CREDIT_HTML__
   </div>
   <script id="patch-data" type="application/json">__PAYLOAD__</script>
   <script>__VIEWER_JS__</script>
