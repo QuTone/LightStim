@@ -12,6 +12,11 @@ from xml.etree import ElementTree
 import pytest
 import stim
 
+from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
+from lightstim.ir.qec_system import QECSystem
+from lightstim.ir.tracker import SyndromeTracker
+from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock
+from lightstim.qec_code.surface_code.rotated.operation import RotatedSurfaceCodeLogicalOpSet
 from lightstim.visualize import export_detslice_html, visualize_detslice
 from lightstim.visualize.detslice_html import detslice_html
 
@@ -95,6 +100,114 @@ def test_repeated_circuit_contains_stim_operations_detector_regions_and_final_re
     ] == [(0, "0", "z"), (2, "1", "z")]
     assert payload["circuit"] == str(circuit)
     assert stim.Circuit(payload["circuit"]) == circuit
+
+
+@pytest.mark.parametrize("readout", ["data_readout", "staged_data_readout", "apply_staged_data_readout"])
+def test_zoo_builder_boundaries_label_overlapping_reset_and_final_readout(readout):
+    system = QECSystem()
+    system.add_patch(RotatedSurfaceCode(distance=3), name="memory")
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    builder.write_coordinates()
+    basis = {q: "Z" for q in system.data_indices}
+
+    # The Zoo records the number of TICKs before and after each builder call.
+    builder.initialize(basis, n=system.num_qubits)
+    reset_end = builder.circuit.num_ticks
+    builder.apply_syndrome_extraction(RotatedSurfaceCodeExtractionBlock(system).circuit, rounds=1)
+    extraction_end = builder.circuit.num_ticks
+    if readout == "data_readout":
+        builder.apply_data_readout(basis)
+    else:
+        builder.apply_staged_data_readout(basis, (DataReadoutStage(tuple(basis)),))
+    readout_end = builder.circuit.num_ticks
+    bundle = {
+        "metrics": {"ticks": readout_end},
+        "stages": [
+            {"op": "initialize", "targets": ["memory"], "tick_start": 0, "tick_end": reset_end},
+            {"op": "syndrome_extraction", "targets": ["@active"],
+             "tick_start": reset_end, "tick_end": extraction_end},
+            {"op": readout, "targets": ["memory"],
+             "tick_start": extraction_end, "tick_end": readout_end},
+        ],
+    }
+
+    view = visualize_detslice(builder.circuit, operations=bundle)
+    annotated = _Document(view.html).payload()
+    plain = _Document(detslice_html(builder.circuit)).payload()
+    assert not plain.get("operations")
+    assert annotated["frames"] == plain["frames"]
+    assert annotated["circuit"] == plain["circuit"] == str(builder.circuit)
+    assert reset_end == 0
+    assert readout_end == extraction_end + 1
+    assert readout_end == len(annotated["frames"]) - 1
+    assert annotated["operations"] == [
+        {"op": "initialize", "targets": ["memory"], "start": 0, "end": 0},
+        {"op": "syndrome_extraction", "targets": ["@active"], "start": 0, "end": extraction_end},
+        {"op": readout, "targets": ["memory"], "start": readout_end, "end": readout_end},
+    ]
+    final_glyphs = _gate_glyphs(_svg(annotated["frames"][readout_end]))
+    assert final_glyphs == ["M"] * len(system.data_indices)
+
+
+def test_metadata_requires_a_rendered_frame_after_a_trailing_tick():
+    circuit = stim.Circuit("M 0\nTICK")
+    stages = [{"op": "syndrome_extraction", "tick_start": 0, "tick_end": 1}]
+    payload = _Document(detslice_html(circuit, operations=stages)).payload()
+    assert len(payload["frames"]) == 1
+    assert payload["operations"] == [{"op": "syndrome_extraction", "targets": [], "start": 0, "end": 0}]
+
+    with pytest.raises(ValueError, match="no renderable frame"):
+        detslice_html(circuit, operations=[{"op": "data_readout", "tick_start": 0, "tick_end": 1}])
+
+
+@pytest.mark.parametrize(("op", "existing_tick"), [("unitary_block", False), ("logical_op", True)])
+def test_fold_transversal_h_requires_explicit_frames_for_all_layers(op, existing_tick):
+    system = QECSystem()
+    patch = system.add_patch(RotatedSurfaceCode(distance=3), name="memory")
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    builder.write_coordinates()
+    builder.initialize({q: "Z" for q in system.data_indices}, n=system.num_qubits)
+    builder.apply_syndrome_extraction(RotatedSurfaceCodeExtractionBlock(system).circuit)
+    if existing_tick:
+        builder.circuit.append("TICK")
+    start = builder.circuit.num_ticks
+    RotatedSurfaceCodeLogicalOpSet(RotatedSurfaceCodeExtractionBlock).fold_transversal_hadamard(builder, patch)
+    end = builder.circuit.num_ticks
+    with pytest.raises(ValueError, match="frame_start.*frame_end"):
+        detslice_html(builder.circuit, operations=[{"op": op, "tick_start": start, "tick_end": end}])
+
+    first = start if existing_tick else start + 1
+    stages = [{"op": op, "frame_start": first, "frame_end": end}]
+    annotated = _Document(detslice_html(builder.circuit, operations=stages)).payload()
+    plain = _Document(detslice_html(builder.circuit)).payload()
+    assert annotated["frames"] == plain["frames"]
+    assert _gate_glyphs(_svg(annotated["frames"][first])) == ["H"] * len(system.data_indices)
+    assert end == first + 3  # The three SWAP layers complete the d=3 fold.
+    assert annotated["operations"] == [{"op": op, "targets": [], "start": first, "end": end}]
+
+
+@pytest.mark.parametrize(("op", "start", "end"), [("logical_op", 3, 4), ("unitary_block", 4, 5)])
+def test_single_unitary_layer_matches_either_count_boundary_inside_repeat(op, start, end):
+    circuit = stim.Circuit("REPEAT 2 {\nR 0 1\nTICK\nCX 0 1\nTICK\nM 0 1\nTICK\n}")
+    stage = {"op": op, "tick_start": start, "tick_end": end}
+    payload = _Document(detslice_html(circuit, operations=[stage])).payload()
+    assert payload["operations"] == [{"op": op, "targets": [], "start": 4, "end": 4}]
+
+
+def test_counts_without_any_unitary_layer_require_explicit_frames():
+    circuit = stim.Circuit("R 0\nTICK\nM 0")
+    with pytest.raises(ValueError, match="frame_start.*frame_end"):
+        detslice_html(circuit, operations=[{"op": "logical_op", "tick_start": 0, "tick_end": 1}])
+
+
+def test_explicit_frames_follow_the_authors_schedule():
+    circuit = stim.Circuit("H 0\nTICK\nM 0")
+    stage = {"op": "custom readout", "frame_start": 0, "frame_end": 1}
+    payload = _Document(detslice_html(circuit, operations=[stage])).payload()
+    assert payload["operations"] == [{"op": "custom readout", "targets": [], "start": 0, "end": 1}]
+    for invalid in (dict(stage, frame_end=2), dict(stage, tick_start=0, tick_end=1)):
+        with pytest.raises(ValueError):
+            detslice_html(circuit, operations=[invalid])
 
 
 @pytest.mark.parametrize(
@@ -230,3 +343,54 @@ def test_cli_writes_portable_export_with_original_circuit(tmp_path, namespace):
     assert payload["circuit"].encode() == source.read_bytes()
     assert len(payload["frames"]) == 1
     assert all(url.startswith("data:") for url in document.resource_urls)
+
+
+def test_cli_accepts_stage_list_and_preserves_generic_half_open_window(tmp_path):
+    source = tmp_path / "logical.stim"
+    source.write_text("H 0\nTICK\nH 0\nTICK\nM 0\n", encoding="utf-8")
+    stages = [
+        {"op": "prepare", "targets": ["a"], "tick_start": 0, "tick_end": 2},
+        {"op": "mid_data_readout", "targets": ["a"], "tick_start": 1, "tick_end": 2},
+    ]
+    sidecar = tmp_path / "stages.json"
+    sidecar.write_text(json.dumps(stages), encoding="utf-8")
+    output = tmp_path / "viewer.html"
+    subprocess.run(
+        [sys.executable, "-m", "lightstim.visualize.detslice_html", str(source),
+         "--operations", str(sidecar), "--output", str(output)],
+        check=True, capture_output=True, timeout=20,
+    )
+    payload = _Document(output.read_text(encoding="utf-8")).payload()
+    assert payload["operations"] == [
+        {"op": "prepare", "targets": ["a"], "start": 0, "end": 1},
+        {"op": "mid_data_readout", "targets": ["a"], "start": 2, "end": 2},
+    ]
+
+
+@pytest.mark.parametrize(
+    "failure", ["malformed-json", "invalid-bounds", "mismatched-bundle", "alias-circuit", "alias-sidecar"],
+)
+def test_cli_operation_errors_leave_inputs_and_previous_output_intact(tmp_path, failure):
+    source = tmp_path / "input.stim"
+    source.write_bytes(b"# Original circuit\r\nR 0\r\nTICK\r\nM 0\r\n")
+    sidecar = tmp_path / "bundle.json"
+    stage = {"op": "data_readout", "targets": ["a"], "tick_start": 0, "tick_end": 1}
+    bundle = {"stages": [stage]}
+    if failure == "invalid-bounds":
+        stage["tick_end"] = 2
+    if failure == "mismatched-bundle":
+        bundle["metrics"] = {"ticks": 2}
+    sidecar.write_text("{" if failure == "malformed-json" else json.dumps(bundle), encoding="utf-8")
+    output = tmp_path / "previous.html"
+    output.write_bytes(b"Previous viewer")
+    destination = {"alias-circuit": source, "alias-sidecar": sidecar}.get(failure, output)
+    original_bytes = {path: path.read_bytes() for path in (source, sidecar, output)}
+
+    result = subprocess.run(
+        [sys.executable, "-m", "lightstim.visualize.detslice_html", str(source),
+         "--operations", str(sidecar), "--output", str(destination)],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode != 0
+    assert "error:" in result.stderr
+    assert {path: path.read_bytes() for path in original_bytes} == original_bytes
