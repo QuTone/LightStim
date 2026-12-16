@@ -43,6 +43,16 @@ class TestMemory:
         c = self._run(RotatedSurfaceCode(distance=3), RotatedSurfaceCodeExtractionBlock, basis)
         assert_valid_circuit(c); assert_noiseless(c); assert_dem_valid(c)
 
+    @pytest.mark.parametrize("basis", ["X", "Z"])
+    def test_square_octagon_memory_default_extraction(self, basis):
+        from lightstim.qec_code.color_code import ColorCode
+        code = ColorCode(distance=5, lattice_family="488")
+        c = self._run(code, None, basis)
+        assert c.num_detectors == 3 * 16
+        assert_valid_circuit(c)
+        assert_noiseless(c)
+        assert_dem_valid(c)
+
     def test_rotated_surface_code_with_data_defect(self):
         from lightstim.protocols.rotated_surface_defect import (
             RotatedSurfaceDefectMemoryExperiment,

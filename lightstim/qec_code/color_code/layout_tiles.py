@@ -62,6 +62,18 @@ RAW_FACE_XY_OFFSETS = (
 # Row height used only by triangular layout's equilateral embedding.
 HEX_ROW_HEIGHT = math.sqrt(3) / 2
 
+# Unit edges on the square-octagon tiling. A square and the octagon next
+# to it share an edge, so their centers are one sum of apothems apart.
+OCTAGON_APOTHEM = (1 + math.sqrt(2)) / 2
+SQUARE_OCTAGON_PITCH = 0.5 + OCTAGON_APOTHEM
+SQUARE_OFFSETS = ((-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5))
+OCTAGON_OFFSETS = (
+    (-0.5, OCTAGON_APOTHEM), (0.5, OCTAGON_APOTHEM),
+    (OCTAGON_APOTHEM, 0.5), (OCTAGON_APOTHEM, -0.5),
+    (0.5, -OCTAGON_APOTHEM), (-0.5, -OCTAGON_APOTHEM),
+    (-OCTAGON_APOTHEM, -0.5), (-OCTAGON_APOTHEM, 0.5),
+)
+
 
 # Superdense compact-coordinate footprint.  These ARE QECPatch/Stim ``(x, y)``
 # offsets from the X-check measurement coordinate ``(face_x, face_y)``.  This

@@ -8,6 +8,7 @@ measurement schedules from Fig. 2 of the color-code paper.
 import stim
 
 from lightstim.qec_code.color_code.midout_plan import RectangleMiddleOutPlan
+from lightstim.qec_code.generic_css import color_bipartite_edges
 
 
 class _ColorCodeBlockBase:
@@ -22,11 +23,19 @@ class _ColorCodeBlockBase:
             self.measurement_blocks = (self.circuit,)
 
     def _extract_color_code_params(self):
+        active = self.system.active_stabilizer_indices
+        families = {
+            patch.lattice_family for patch, _ in self.system.patches.values()
+            if hasattr(patch, 'lattice_family') and patch._registered_stabilizer_uids & active
+        }
+        if len(families) > 1:
+            raise ValueError("Color-code extraction requires a single active lattice family.")
         for name, (patch, _) in self.system.patches.items():
             if (
                 hasattr(patch, "faces")
                 and hasattr(patch, "tiles")
                 and getattr(patch, "layout", None) in getattr(patch, "SUPPORTED_LAYOUTS", ())
+                and (not families or patch._registered_stabilizer_uids & active)
             ):
                 self._patch = patch
                 self._faces = patch.faces
@@ -144,9 +153,28 @@ class ColorCodeSpaceMultiplexingBlock(_ColorCodeBlockBase):
 
 
 class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
-    """Naive time-multiplexed block from Fig. 2: X check then Z check."""
+    """Measure X, reset the shared ancillas, then measure Z.
+
+    The 6.6.6 schedule follows Fig. 2. For 4.8.8 the Tanner graph sets
+    the CX layers. This bare-ancilla schedule does not protect against hooks.
+    """
 
     ORDER = [5, 0, 1, 4, 3, 2]
+
+    def _layers(self, basis):
+        if self._patch.lattice_family == '488':
+            checks = (self.system.active_stabilizers_x if basis == 'X'
+                      else self.system.active_stabilizers_z)
+            return color_bipartite_edges([
+                (check['syn_idx'], data)
+                for check in checks
+                for data in check['data_indices']
+            ])
+        ancilla = self._x_ancilla if basis == 'X' else self._z_ancilla
+        return [
+            [(ancilla(face), self._tile_neighbor(face, basis, pos)) for face in self._faces]
+            for pos in self.ORDER
+        ]
 
     def _build_circuit(self):
         self._require_layout("triangular")
@@ -156,14 +184,8 @@ class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
         x_cycle = stim.Circuit()
         x_cycle.append("RX", active_x_syn_indices)
         x_cycle.append("TICK", tag="SE_start")
-        for pos in self.ORDER:
-            self._append_cnot_pairs(
-                (
-                    (self._x_ancilla(face), self._x_neighbor(face, pos))
-                    for face in self._faces
-                ),
-                circuit=x_cycle,
-            )
+        for layer in self._layers('X'):
+            self._append_cnot_pairs(layer, circuit=x_cycle)
             x_cycle.append("TICK")
         x_cycle.append("MX", active_x_syn_indices)
 
@@ -171,14 +193,8 @@ class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
         z_cycle.append("TICK")
         z_cycle.append("R", active_z_syn_indices)
         z_cycle.append("TICK", tag="SE_start")
-        for pos in self.ORDER:
-            self._append_cnot_pairs(
-                (
-                    (self._z_neighbor(face, pos), self._z_ancilla(face))
-                    for face in self._faces
-                ),
-                circuit=z_cycle,
-            )
+        for layer in self._layers('Z'):
+            self._append_cnot_pairs(((data, anc) for anc, data in layer), circuit=z_cycle)
             z_cycle.append("TICK")
         z_cycle.append("M", active_z_syn_indices)
 

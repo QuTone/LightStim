@@ -199,13 +199,39 @@ print(f"LER: {stats.logical_error_rate:.3e} ± {stats.ler_error_bar():.3e}")
 | Rotated surface | `RotatedSurfaceCode` | Primary code, most complete |
 | Unrotated surface | `UnrotatedSurfaceCode` | Lattice surgery coupler available |
 | Toric | `ToricCode` | Periodic boundary conditions |
-| Color (6-6-6) | `ColorCode` | Fold-transversal H/S gates |
+| Color (6.6.6 and 4.8.8) | `ColorCode` | Transversal H and S, triangular and specialized layouts |
 | Hypergraph product | `HGPCode` | Binary seed matrices; product-coloration SE |
 | Bivariate bicycle | `BBCode` | [[144,12,12]] gross code etc. |
 | PQRM | `PQRMPatch` | Transversal T gate; CrossLS protocol |
 | Repetition | `RepetitionCode` | Classical benchmark |
 
 All codes are in `lightstim/qec_code/`.
+
+### Choose a color-code lattice and layout
+
+`lattice_family` selects the tiling. `layout` selects the embedding and
+ancilla arrangement. Omitting both keeps the original 6.6.6 superdense patch.
+
+| `lattice_family` | Supported layouts | Default layout | Triangular data sites at d = 5 |
+|---|---|---|---:|
+| `"666"` | `superdense`, `raw`, `triangular`, `rectangle` | `superdense` | 19 |
+| `"488"` | `triangular` | `triangular` | 17 |
+
+```python
+from lightstim.qec_code.color_code import ColorCode
+from lightstim.protocols.memory import MemoryExperiment
+
+patch = ColorCode(distance=5, lattice_family="488", layout="triangular")
+circuit = MemoryExperiment(qec_patch=patch, basis="Z", rounds=5).build()
+```
+
+The 4.8.8 patch supports odd distances starting at 3. At distance 5, seven
+four-body faces and one octagon share eight ancillas between X and Z checks.
+`MemoryExperiment` selects `ColorCodeTimeMultiplexingBlock` for this family.
+It measures X, resets the ancillas, then measures Z. Each basis uses eight CX
+layers at distance 5. The schedule uses bare ancillas and can spread a single
+fault to several data sites. The configured distance describes the code.
+Circuit fault distance depends on the schedule and noise model.
 
 ### Integrate a logical compiler
 

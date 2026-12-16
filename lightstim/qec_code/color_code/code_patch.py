@@ -13,6 +13,9 @@ from lightstim.qec_code.color_code.layout_tiles import (
     Coord,
     ColorCodeTile,
     HEX_ROW_HEIGHT,
+    OCTAGON_OFFSETS,
+    SQUARE_OFFSETS,
+    SQUARE_OCTAGON_PITCH,
     MIDDLE_OUT_FACE_XY_OFFSETS,
     SUPERDENSE_DATA_XY_OFFSETS,
     RAW_FACE_X_BY_Y,
@@ -53,16 +56,18 @@ class ColorCode(QECPatch):
     2D Color Code.
 
     Encodes 1 logical qubit with code distance d.
-    CSS code: each 6-weight or 4-weight face defines both an X-stabilizer
-    and a Z-stabilizer.
-    Code parameter: [[n, k, d]] = [[3/4 * d^2 + 1/4, 1, d]] (without spurs).
+    Each face defines one X and one Z stabilizer. A triangular patch has
+    (3*d**2 + 1)/4 data sites on 6.6.6 and (d**2 + 2*d - 1)/2 on 4.8.8.
 
     Parameters (via **kwargs):
     -------------------------
     distance : int
         Code distance (must be odd, >= 3).
-    layout : str, optional (default: "superdense")
-        One of "superdense", "raw", "triangular", or "rectangle".
+    lattice_family : str, optional
+        "666" (default) or "488" for the square-octagon tiling.
+    layout : str, optional
+        "666" supports "superdense" (default), "raw", "triangular", and
+        "rectangle". "488" supports only "triangular" and defaults to it.
     shift : tuple, optional (default: (0, 0))
         Global coordinate offset.
 
@@ -71,14 +76,20 @@ class ColorCode(QECPatch):
     >>> code = ColorCode(distance=3)   # [[7, 1, 3]]
     >>> code = ColorCode(distance=5)   # [[19, 1, 5]]
     >>> code = ColorCode(distance=7)   # [[37, 1, 7]]
+    >>> code = ColorCode(distance=5, lattice_family="488")  # [[17, 1, 5]]
     """
 
     SUPPORTED_LAYOUTS = frozenset({'superdense', 'raw', 'triangular', 'rectangle'})
+    SUPPORTED_LATTICE_FAMILIES = frozenset({'666', '488'})
 
     def _process_params(self):
         self.distance = self.params.get('distance')
         self.shift = self.params.get('shift', (0, 0))
-        self.layout = self.params.get('layout', 'superdense')
+        self.lattice_family = self.params.get('lattice_family', '666')
+        if self.lattice_family not in self.SUPPORTED_LATTICE_FAMILIES:
+            raise ValueError(f"Unknown lattice_family {self.lattice_family!r}. Use '666' or '488'.")
+        default_layout = 'triangular' if self.lattice_family == '488' else 'superdense'
+        self.layout = self.params.get('layout', default_layout)
 
         if self.distance is None:
             raise ValueError("'distance' must be provided.")
@@ -93,7 +104,11 @@ class ColorCode(QECPatch):
                 f"Unknown color-code layout {self.layout!r}. "
                 f"Supported layouts: {sorted(self.SUPPORTED_LAYOUTS)}"
             )
-        self.L = round(3 * (self.distance - 1) / 2)  # Kept for compatibility/reporting.
+        if self.lattice_family == '488' and self.layout != 'triangular':
+            raise ValueError("lattice_family='488' requires layout='triangular'.")
+        self.L = round(3 * (self.distance - 1) / 2)  # Legacy 6.6.6 grid extent.
+        if self.lattice_family == '488':
+            self.L = self.distance - 1
         self.has_syndrome_qubits = self.layout != 'rectangle'
         self.shared_syndrome_qubit = self.layout in {'raw', 'triangular'}
         self.tiles: List[ColorCodeTile] = []
@@ -142,6 +157,8 @@ class ColorCode(QECPatch):
         return data_coords
 
     def _make_lattice(self) -> ColorCodeLattice:
+        if self.lattice_family == '488':
+            return self._make_square_octagon_lattice()
         if self.layout in {'raw', 'triangular'}:
             return self._make_raw_grid_lattice()
         if self.layout == 'superdense':
@@ -149,6 +166,63 @@ class ColorCode(QECPatch):
         if self.layout == 'rectangle':
             return self._make_middle_out_lattice()
         raise AssertionError(f"Unexpected color-code layout {self.layout!r}")
+
+    @property
+    def default_extraction_block_class(self):
+        if self.lattice_family == '488':
+            from .SE_block import ColorCodeTimeMultiplexingBlock
+            return ColorCodeTimeMultiplexingBlock
+        return None
+
+    def _make_square_octagon_lattice(self) -> ColorCodeLattice:
+        """Grow rows of squares from the apex to a weight-d bottom edge."""
+        t = (self.distance - 1) // 2
+        pitch = SQUARE_OCTAGON_PITCH
+
+        def center(col, row):
+            return ((t + col) * pitch + 0.5, (t - row) * pitch - 0.5)
+
+        # Row r contains r + 1 disjoint squares. Each vertex belongs to
+        # exactly one square of the infinite tiling.
+        data = set()
+        faces = []
+        for row in range(t):
+            for col in range(-row, row + 1, 2):
+                xy = center(col, row)
+                corners = tuple(self.snap_coord(add_coord(xy, v)) for v in SQUARE_OFFSETS)
+                data.update(corners)
+                faces.append(ColorCodeLatticeFace(self.snap_coord(xy), corners, 'g'))
+
+        # Keep the upper edges of the last row of squares, trimming one
+        # outer corner on the side opposite the last boundary octagon.
+        trim_side = 1 if t % 2 == 0 else -1
+        for col in range(-t, t + 1, 2):
+            for dx in (-0.5, 0.5):
+                if col == trim_side * t and dx * trim_side > 0:
+                    continue
+                data.add(self.snap_coord((center(col, t)[0] + dx, 0)))
+
+        # Neighboring rows of octagons have opposite colors. Include the
+        # half octagon on alternating sides, then close the bottom boundary.
+        for row in range(t + 1):
+            cols = list(range(1 - row, row, 2))
+            if row < t:
+                cols.append(row + 1 if row % 2 == 0 else -row - 1)
+            for col in cols:
+                xy = center(col, row)
+                ring = [self.snap_coord(add_coord(xy, v)) for v in OCTAGON_OFFSETS]
+                corners = tuple(q for q in ring if q in data)
+                # Put the shared ancilla inside the retained part of the face.
+                midpoint = self.snap_coord(tuple(sum(axis) / len(corners) for axis in zip(*corners)))
+                faces.append(ColorCodeLatticeFace(midpoint, corners, 'b' if row % 2 == 0 else 'r'))
+
+        centers = {face.center for face in faces}
+        return ColorCodeLattice(
+            positions=tuple(self._sorted_coords(data | centers)),
+            data_coords=tuple(self._sorted_coords(data)),
+            candidate_face_coords=tuple(self._sorted_coords(centers)),
+            faces=tuple(faces),
+        )
 
     def _raw_grid_to_layout_coord(self, x: int, y: int) -> Coord:
         if self.layout == 'raw':
@@ -504,6 +578,7 @@ class ColorCode(QECPatch):
             'L': self.L,
             'num_faces': len(self.faces),
             'n_data': len(self.data_indices),
+            'lattice_family': self.lattice_family,
             'num_x_syndromes': len(self.syndrome_indices_x),
             'num_z_syndromes': len(self.syndrome_indices_z),
             'num_logicals': self.num_logicals,

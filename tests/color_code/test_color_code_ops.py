@@ -13,10 +13,11 @@ from lightstim.qec_code.color_code import ColorCode, ColorCodeExtractionBlock, C
 pytestmark = pytest.mark.smoke
 
 
-def setup_code(distance=3, layout="superdense", basis="Z"):
+def setup_code(distance=3, layout="superdense", basis="Z", lattice_family="666"):
     system = QECSystem()
     other = system.add_patch(HCode(6), name="other", is_active=False)
-    patch = system.add_patch(ColorCode(distance=distance, layout=layout), name="color", offset=(100, 20))
+    code = ColorCode(distance=distance, layout=layout, lattice_family=lattice_family)
+    patch = system.add_patch(code, name="color", offset=(100, 20))
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
     builder.write_coordinates()
     builder.initialize({q: basis for q in system.data_indices}, n=system.num_qubits)
@@ -31,10 +32,13 @@ def pauli(record, n):
 
 
 @pytest.mark.parametrize("distance", [3, 5, 7, 9])
-@pytest.mark.parametrize("layout", ["superdense", "raw", "triangular", "rectangle"])
+@pytest.mark.parametrize("family, layout", [
+    ("666", "superdense"), ("666", "raw"), ("666", "triangular"),
+    ("666", "rectangle"), ("488", "triangular"),
+])
 @pytest.mark.parametrize("gate", ["x", "z", "hadamard", "s", "s_dag"])
-def test_signed_clifford_action_at_all_code_boundaries(distance, layout, gate):
-    builder, patch, other = setup_code(distance, layout)
+def test_signed_clifford_action_at_all_code_boundaries(distance, family, layout, gate):
+    builder, patch, other = setup_code(distance, layout, lattice_family=family)
     start = len(builder.circuit)
     getattr(ColorCodeLogicalOpSet(), f"transversal_{gate}")(builder, patch, noiseless=True)
     c = builder.circuit[start:]
@@ -59,6 +63,13 @@ def test_signed_clifford_action_at_all_code_boundaries(distance, layout, gate):
     targets = [t.value for inst in gates for t in inst.targets_copy()]
     assert len(targets) == len(set(targets)) and set(targets) == patch.data_indices
     assert all(inst.tag == "noiseless" for inst in gates)
+
+
+def test_cnot_rejects_mismatched_seven_site_orderings():
+    builder, patch, _ = setup_code()
+    target = ColorCode(distance=3, lattice_family="488")
+    with pytest.raises(ValueError, match="lattice family"):
+        ColorCodeLogicalOpSet().transversal_cnot(builder, patch, target)
 
 
 def test_d3_uniform_phase_convention_from_original_pr():
