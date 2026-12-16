@@ -326,7 +326,7 @@ class NoiseInjector:
         
         # 3. 2-Qubit Gates
         self.add_rule(DepolarizeAfterGate(
-            target_gates=["CX", "CY", "CZ", "SWAP", "CNOT"],
+            target_gates=["CX", "CY", "CZ", "SWAP", "CNOT", "SQRT_ZZ", "SQRT_ZZ_DAG"],
             param_name="p_2q",
             noise_op="DEPOLARIZE2"
         ))

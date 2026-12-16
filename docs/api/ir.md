@@ -1082,3 +1082,95 @@ See the executed [unrotated deformation notebook](../../notebooks/LogicalOps/unr
 for a configurable 5→3 shrink or 3→5 enlargement, before/after patch metadata,
 and the full `detslice-with-ops-svg` circuit diagram. Set `ROUNDS = 1` to include
 one ordinary target SE round after shrinking.
+
+## 8. Color-code R_Z injection and surgery teleportation
+
+**Modules:** `lightstim.qec_code.color_code.operation`, `lightstim.qec_code.color_code.surgery`
+
+Everything here uses the superdense layout. Extraction is Bell-multiplexed
+(`ColorCodeBellMultiplexingBlock` on one patch, `ColorCodeSurgeryBlock` across
+several), never a generic or bare extraction.
+
+### R_Z injection
+
+```python
+from lightstim.ir.logical_executor import LogicalExecutor
+from lightstim.qec_code.color_code import ColorCodeLogicalOpSet, ColorCodeWithFlag
+
+executor = LogicalExecutor(builder)
+executor.register_op_set(ColorCodeWithFlag, ColorCodeLogicalOpSet())
+plan = executor.apply_logical_operation(
+    "rzz_injection", [patch], rounds=2, flag=True, method="rzz",
+)
+```
+
+`patch` is a superdense `ColorCodeWithFlag` (`ColorCode` when `flag=False`) of
+any odd distance at least 3. The seed sits on one fixed corner face for every
+distance; relative to the corner `r`, the partner `p`, centre `c` and far
+qubit `q` are initialized, entangled by Bell-pair CXs, and the rotation is
+applied by one of two equivalent methods:
+
+* `method="rzz"`: a single R_ZZ(theta) between `c` and `q`.
+* `method="unitary"`: R_Z(theta) on `q` followed by the CX encoder. It prepares
+  the same state but exposes the rotation to single-qubit noise.
+
+Then the optional flag checks run (one ancilla per |+> qubit of the logical X
+along the bottom edge, `d - 2` in total), followed by `rounds` Bell-multiplexed
+growth rounds. Every growth and flag detector is tagged for post-selection
+unless `post_select_coords` selects a subset (an empty set tags none). The
+returned `ColorCodeRZZInjectionPlan` records the seed roles and flag pairs.
+
+The rotation is the Clifford stand-in `SQRT_ZZ` tagged `RZZ_STANDIN` (or `S`
+tagged `RZ_STANDIN`), which prepares the logical Y state and makes the readout
+deterministic. `to_clifft_text(circuit, theta)` swaps in the exact rotation for
+state-level checks with Clifft at any angle. `logical_y_readout` applies a
+noiseless transversal `S_DAG` and reads every data qubit in X.
+
+`lightstim.protocols.ColorRZZInjectionExperiment(distance=3, rounds=2,
+flag=True, injection="rzz", post_select_mode="full_postselection",
+readout="Y")` packages injection and readout. `post_select_mode` is
+`"full_postselection"` (every growth and flag detector), `"flag_only"` or
+`"full_qec"` (none, for decoding).
+
+### Z-Z lattice surgery
+
+```python
+from lightstim.qec_code.color_code import ColorCodeZZSurgeryCoupler, MirroredColorCode
+
+system.add_patch(ColorCodeWithFlag(distance=5), name="magic", offset=(0, 3))
+system.add_patch(MirroredColorCode(distance=5), name="compute")
+system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["compute", "magic"], name="zz")
+```
+
+`MirroredColorCode` reflects a patch through `y -> -y` so its base edge faces
+the other patch. The coupler gauges the logical Z_A Z_B measurement over a
+ladder of `2d - 1` qubits: `d - 1` rail qubits next to each patch and `d` rung
+qubits between them. Gauss-law checks `Z_v Z_rung Z_rail[v-1] Z_rail[v]` run on
+every base qubit of both patches, flux checks on the `d - 1` ladder squares, and
+every X check touching the base edge is extended along the rails.
+
+Initialize the ladder in X after `activate_coupler`, run the merged rounds,
+then split with `apply_mid_data_readout` (X on the ladder) before
+`deactivate_coupler`. Using `apply_data_readout` there drops the merged to
+original X-check transition detectors and leaves a weight-1 logical XX fault.
+The circuit distance of the merged and split rounds is `d` in both bases
+(checked at `d = 3` and `d = 5`).
+
+### S-gate teleportation
+
+`lightstim.protocols.ColorMagicTeleportationExperiment(distance=3,
+injection="rzz", rounds=None, rounds_init=2, rounds_split=2, flag=True,
+post_select_mode="full_postselection", readout="Y")` runs:
+
+1. flagged injection of the magic patch (two growth rounds);
+2. compute patch initialized in |+>, `rounds_init` rounds;
+3. merge Z_A Z_B for `rounds` rounds (default `distance`);
+4. split, then `rounds_split` rounds;
+5. X readout of the magic patch, then the Y readout of the compute patch.
+
+The merge outcome `p` and the magic-patch X outcome `q` leave the compute
+patch in `S Z^(p xor q)|+>`. The correction is a Pauli frame: `p xor q` is
+folded into the logical observable, with no physical feed-forward and no
+Clifford correction. Post-selection applies to the injection stage only.
+Only the S rotation (theta = pi/2 stand-in) is a deterministic readout; other
+angles need the exact-gate check above.

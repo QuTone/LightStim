@@ -69,6 +69,18 @@ class TestMemory:
         c = self._run(ColorCode(distance=3), ColorCodeExtractionBlock)
         assert_valid_circuit(c); assert_noiseless(c); assert_dem_valid(c)
 
+    @pytest.mark.parametrize("distance", [3, 5])
+    def test_color_rzz_injection(self, distance):
+        from lightstim.protocols.color_rzz_injection import ColorRZZInjectionExperiment
+        c = build_quiet(ColorRZZInjectionExperiment(distance=distance).build)
+        assert_valid_circuit(c); assert_noiseless(c); assert_dem_valid(c)
+
+    @pytest.mark.parametrize("injection", ["rzz", "unitary"])
+    def test_color_magic_teleportation(self, injection):
+        from lightstim.protocols.color_magic_teleportation import ColorMagicTeleportationExperiment
+        c = build_quiet(ColorMagicTeleportationExperiment(distance=3, injection=injection).build)
+        assert_valid_circuit(c); assert_noiseless(c); assert_dem_valid(c)
+
     @pytest.mark.parametrize("basis", ["Z", "X"])
     def test_H_six_code(self, basis):
         from lightstim.qec_code.H_code import HSixCode, HSixExtractionBlock
