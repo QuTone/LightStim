@@ -129,7 +129,7 @@ def _prepare_target(builder, patch, target_distance, direction, rounds):
     ox = min(patch.qubit_coords[q][0] for q in patch.data_indices)
     oy = min(patch.qubit_coords[q][1] for q in patch.data_indices)
     # Reconstruct this same concrete family, including subclasses which
-    # uniformly scale transform_vector (the carving layout uses spacing 2).
+    # uniformly scale transform_vector, e.g. by a factor of two.
     # Exact geometry/check matching below rejects unsupported custom layouts.
     reference = type(patch)(distance=patch.distance_x)
     target = type(patch)(distance=target_distance)
