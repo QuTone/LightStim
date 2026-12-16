@@ -108,7 +108,10 @@ class ColorCode(QECPatch):
             raise ValueError("lattice_family='488' requires layout='triangular'.")
         self.L = round(3 * (self.distance - 1) / 2)  # Legacy 6.6.6 grid extent.
         if self.lattice_family == '488':
+            from .SE_block import ColorCodeTimeMultiplexingBlock
+
             self.L = self.distance - 1
+            self.default_extraction_block_class = ColorCodeTimeMultiplexingBlock
         self.has_syndrome_qubits = self.layout != 'rectangle'
         self.shared_syndrome_qubit = self.layout in {'raw', 'triangular'}
         self.tiles: List[ColorCodeTile] = []
@@ -166,13 +169,6 @@ class ColorCode(QECPatch):
         if self.layout == 'rectangle':
             return self._make_middle_out_lattice()
         raise AssertionError(f"Unexpected color-code layout {self.layout!r}")
-
-    @property
-    def default_extraction_block_class(self):
-        if self.lattice_family == '488':
-            from .SE_block import ColorCodeTimeMultiplexingBlock
-            return ColorCodeTimeMultiplexingBlock
-        return None
 
     def _make_square_octagon_lattice(self) -> ColorCodeLattice:
         """Grow rows of squares from the apex to a weight-d bottom edge."""
