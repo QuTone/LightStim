@@ -29,13 +29,6 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
         super().__init__()
         self.name = "ColorCode"
 
-    def transversal_cnot(self, builder, control_patch, target_patch):
-        # Both families have seven data sites at d=3, with different local orderings.
-        if (isinstance(control_patch, ColorCode) and isinstance(target_patch, ColorCode)
-                and control_patch.lattice_family != target_patch.lattice_family):
-            raise ValueError("Transversal CNOT requires the same color-code lattice family.")
-        super().transversal_cnot(builder, control_patch, target_patch)
-
     def _supports(self, builder, patch):
         require_global_patch(builder, patch)
         if not isinstance(patch, ColorCode) or patch.num_logicals != 1:

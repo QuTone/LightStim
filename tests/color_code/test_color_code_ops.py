@@ -5,6 +5,7 @@ import stim
 
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.logical_executor import LogicalExecutor
+from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.qec_code.H_code import HCode
@@ -65,11 +66,32 @@ def test_signed_clifford_action_at_all_code_boundaries(distance, family, layout,
     assert all(inst.tag == "noiseless" for inst in gates)
 
 
-def test_cnot_rejects_mismatched_seven_site_orderings():
-    builder, patch, _ = setup_code()
-    target = ColorCode(distance=3, lattice_family="488")
+@pytest.mark.parametrize("ops", [CSSLogicalOpSet, ColorCodeLogicalOpSet])
+def test_cnot_rejects_mismatched_seven_site_orderings(ops):
+    system = QECSystem()
+    control = system.add_patch(ColorCode(distance=3), name="control")
+    target = system.add_patch(ColorCode(distance=3, lattice_family="488"),
+                              name="target", offset=(20, 0))
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
     with pytest.raises(ValueError, match="lattice family"):
-        ColorCodeLogicalOpSet().transversal_cnot(builder, patch, target)
+        ops().transversal_cnot(builder, control, target)
+    assert not len(builder.circuit)
+
+
+@pytest.mark.parametrize("layout", ["triangular", "rectangle"])
+def test_488_cnot_preserves_logical_pair(layout):
+    system = QECSystem()
+    code = ColorCode(distance=5, lattice_family="488", layout=layout)
+    a = system.add_patch(code, name="control")
+    b = system.add_patch(code, name="target", offset=(20, 0))
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    builder.write_coordinates()
+    ColorCodeLogicalOpSet().transversal_cnot(builder, a, b)
+    xa, za, xb, zb = [pauli(op, system.num_qubits) for patch in (a, b) for op in patch.logical_ops]
+    assert xa.after(builder.circuit) == xa * xb
+    assert zb.after(builder.circuit) == za * zb
+    assert xb.after(builder.circuit) == xb
+    assert za.after(builder.circuit) == za
 
 
 def test_d3_uniform_phase_convention_from_original_pr():

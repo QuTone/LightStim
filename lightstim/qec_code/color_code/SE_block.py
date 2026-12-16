@@ -6,6 +6,8 @@ Gidney and Jones (arXiv:2312.08813). The 4.8.8 middle-out memory follows
 the Clorco circuit benchmarked in Fig. 13.
 """
 
+from numbers import Integral
+
 import stim
 
 from lightstim.qec_code.color_code.midout_plan import RectangleMiddleOutPlan
@@ -353,6 +355,15 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
 
     def _build_circuit(self):
         self._require_layout("rectangle")
+        is_488 = self._patch.lattice_family == "488"
+        if is_488:
+            # The fixed fold measures the whole patch. Rebasing it against
+            # a different set of checks can silently change the logical count.
+            expected = self._patch._registered_stabilizer_uids
+            sites = {self._g(q) for q in self._patch.data_indices}
+            if (self.system.active_stabilizer_indices != expected
+                    or sites & self.system.disabled_data_qubit_indices):
+                raise ValueError("4.8.8 middle-out requires one complete active patch.")
         plan = RectangleMiddleOutPlan.from_patch(self._patch)
         layers = [
             [(self._g(a), self._g(b)) for a, b in layer]
@@ -377,7 +388,9 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
         layer_b.append("TICK")
         layer_b.append("RX", x_measure)
         layer_b.append("R", z_measure)
-        layer_b.append("TICK")
+        # Tagged noise follows the public round count. In 4.8.8 each
+        # measurement layer counts, including B when it precedes the tail.
+        layer_b.append("TICK", tag="SE_start" if is_488 else "")
         for layer in reversed(layers):
             self._append_cnot_pairs(layer, circuit=layer_b)
             layer_b.append("TICK")
@@ -386,21 +399,19 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
         layer_b.append("M", x_measure)
 
         self._set_measurement_blocks(layer_a, layer_b)
-        if self._patch.lattice_family == "488":
+        if is_488:
             self._layers = layers
             self._x_measure = x_measure
             self._z_measure = z_measure
+            self.validate_memory = self._validate_488_memory
             self.apply_memory_rounds = self._apply_488_memory_rounds
 
-    def _apply_488_memory_rounds(self, builder, *, rounds, data_basis):
-        """Return the final basis map after the Clorco memory schedule.
-
-        The last fold measures every site at once. Measuring representatives
-        separately first would add an extra measurement and reset boundary.
-        """
+    def _validate_488_memory(self, *, rounds, data_basis):
+        if not isinstance(rounds, Integral):
+            raise ValueError("4.8.8 middle-out rounds must be an integer.")
         if rounds < 2:
             raise ValueError("4.8.8 middle-out memory requires at least 2 rounds.")
-        if set(data_basis) != {self._g(q) for q in self._patch.data_indices}:
+        if len(self.system.patches) != 1 or set(data_basis) != {self._g(q) for q in self._patch.data_indices}:
             raise ValueError("4.8.8 middle-out memory requires a single patch.")
         passive = set(data_basis) - self.data_qubits_initialized_by_block
         bases = {data_basis[q] for q in passive}
@@ -409,9 +420,15 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
                 or any(data_basis[q] != "X" for q in self._z_measure)):
             raise ValueError("Expected a 4.8.8 middle-out X or Z memory basis map.")
 
+    def _apply_488_memory_rounds(self, builder, *, rounds, data_basis):
+        """Return the final basis map after the Clorco memory schedule.
+
+        The last fold measures every site at once. Measuring representatives
+        separately first would add an extra measurement and reset boundary.
+        """
         # Clorco uses rounds - 1 partial measurements. Keep the AB pairs
         # together so Builder can compress the steady state into a REPEAT.
-        pairs, extra_a = divmod(rounds - 1, 2)
+        pairs, extra_a = divmod(int(rounds) - 1, 2)
         if pairs:
             builder.apply_syndrome_extraction(
                 self.circuit, rounds=pairs, measurement_blocks=self.measurement_blocks,

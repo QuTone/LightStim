@@ -387,7 +387,10 @@ a cycle. The 4.8.8 memory interface follows the
 [Clorco round convention](https://github.com/quantumlib/chromobius/blob/30fd419025e7e61aa75a54708ec1dc9d8c3e0863/src/clorco/color_code/_midout_planar_color_code_circuits.py).
 For `rounds=r` it performs `r - 1` intermediate measurements and ends with
 one joint readout. At width 5 this yields `10 * (r - 1) + 21` records.
-The existing 6.6.6 memory interface continues to count complete cycles.
+The 4.8.8 schedule requires one complete active patch. It marks each
+measurement layer with `TICK[SE_start]` after reset, so tag-based noise
+adds one data-noise channel per layer when `p_idle` is set. The existing
+6.6.6 memory interface continues to count and tag complete cycles.
 
 A block with a special terminal schedule can implement
 `apply_memory_rounds(builder, *, rounds, data_basis)`. It emits operations

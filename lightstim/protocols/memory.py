@@ -90,7 +90,11 @@ class MemoryExperiment:
             # An existing system with a caller-selected, nondefault block
             # retains its original initialization and validation behavior.
             default_block = getattr(patch, "default_extraction_block_class", None)
-            if qec_patch is not None or default_block is self.block_class:
+            uses_default = (
+                isinstance(default_block, type) and isinstance(self.block_class, type)
+                and issubclass(self.block_class, default_block)
+            )
+            if qec_patch is not None or uses_default:
                 local_to_global = qec_system.local_to_global_map[name]
                 data_basis_map = {
                     local_to_global[q]: b for q, b in basis_map_factory(patch, self.basis).items()
@@ -179,6 +183,10 @@ class MemoryExperiment:
             for qubit, qubit_basis in data_basis.items()
             if qubit not in block_initialized_data
         }
+        # Check block-specific boundaries before activating the caller's sites.
+        validate_memory = getattr(se_block, "validate_memory", None)
+        if validate_memory is not None:
+            validate_memory(rounds=self.rounds, data_basis=data_basis)
         self.builder.initialize(init_dict=init_dict, n=num_qubits)
         self.system.active_qubit_indices.update(data_indices)
 

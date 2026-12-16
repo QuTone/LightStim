@@ -3,12 +3,14 @@
 from hashlib import sha256
 from pathlib import Path
 
+import numpy as np
 import pytest
 import stim
 
+from lightstim.ir.qec_system import QECSystem
 from lightstim.noise.config import NoiseConfig
 from lightstim.protocols.memory import MemoryExperiment
-from lightstim.qec_code.color_code import ColorCode
+from lightstim.qec_code.color_code import ColorCode, ColorCodeMiddleOutBlock
 
 
 def _logical_remainder(observable, detectors):
@@ -130,3 +132,78 @@ def test_midout_488_two_reset_faults_escape_detection():
             assert det.any()
         else:
             assert not det.any() and obs[0, 0]
+
+
+@pytest.mark.parametrize("rounds", [2, 3, 4, 5, 10, 11])
+@pytest.mark.parametrize("model", ["code_capacity", "phenomenological", "circuit_level", "XZ_biased"])
+def test_488_idle_channel_per_measurement_layer(rounds, model):
+    circuit = MemoryExperiment(
+        qec_patch=ColorCode(distance=5, lattice_family="488", layout="rectangle"),
+        rounds=rounds, noise_model=model, noise_params=NoiseConfig(p_idle=0.01),
+    ).build()
+    tick = 0
+    idle_ticks = []
+    for op in circuit.flattened():
+        if op.name == "TICK":
+            tick += 1
+        if op.name == "DEPOLARIZE1":
+            assert sorted(q.value for q in op.targets_copy()) == list(range(21))
+            idle_ticks.append(tick)
+    # Each layer starts with a reset, then six CX ticks and one measurement.
+    assert idle_ticks == list(range(1, 8 * rounds, 8))
+
+
+def test_666_idle_channel_still_counts_full_cycles():
+    circuit = MemoryExperiment(
+        qec_patch=ColorCode(distance=5, layout="rectangle"),
+        extraction_block_class=ColorCodeMiddleOutBlock,
+        rounds=4, noise_model="code_capacity", noise_params=NoiseConfig(p_idle=0.01),
+    ).build()
+    assert sum(op.name == "DEPOLARIZE1" for op in circuit.flattened()) == 4
+
+
+@pytest.mark.parametrize("invalid", ["two_patches", "masked_check", "disabled_site", "inactive"])
+def test_488_block_requires_one_complete_active_patch(invalid):
+    patch = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+    system = QECSystem()
+    system.add_patch(patch, name="first", is_active=invalid != "inactive")
+    if invalid == "two_patches":
+        system.add_patch(patch, name="second", offset=(10, 0))
+    elif invalid == "masked_check":
+        system.active_stabilizer_indices.remove(0)
+    elif invalid == "disabled_site":
+        system.disable_data_qubits({0})
+    with pytest.raises(ValueError, match="one complete active"):
+        ColorCodeMiddleOutBlock(system)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"rounds": 1}, {"rounds": 3.1}, {"rounds": 7.5},
+    {"data_basis_map": dict.fromkeys(range(21), "Z")},
+])
+def test_invalid_488_memory_does_not_activate_sites(kwargs):
+    system = QECSystem()
+    system.add_patch(ColorCode(distance=5, lattice_family="488", layout="rectangle"), name="p")
+    with pytest.raises(ValueError):
+        MemoryExperiment(qec_system=system, **kwargs).build()
+    assert not system.active_qubit_indices
+
+
+def test_488_inherited_basis_map_matches_one_patch_system():
+    class DerivedBlock(ColorCodeMiddleOutBlock):
+        pass
+
+    patch = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+    system = QECSystem()
+    system.add_patch(patch, name="memory")
+    options = dict(extraction_block_class=DerivedBlock, basis="X", rounds=3)
+    assert MemoryExperiment(qec_patch=patch, **options).build() == MemoryExperiment(
+        qec_system=system, **options,
+    ).build()
+
+
+def test_488_unsigned_round_count():
+    patch = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+    assert MemoryExperiment(qec_patch=patch, rounds=np.uint64(11)).build() == MemoryExperiment(
+        qec_patch=patch, rounds=11,
+    ).build()
