@@ -34,7 +34,7 @@ def pauli(record, n):
 @pytest.mark.parametrize("distance", [3, 5, 7, 9])
 @pytest.mark.parametrize("family, layout", [
     ("666", "superdense"), ("666", "raw"), ("666", "triangular"),
-    ("666", "rectangle"), ("488", "triangular"),
+    ("666", "rectangle"), ("488", "triangular"), ("488", "rectangle"),
 ])
 @pytest.mark.parametrize("gate", ["x", "z", "hadamard", "s", "s_dag"])
 def test_signed_clifford_action_at_all_code_boundaries(distance, family, layout, gate):

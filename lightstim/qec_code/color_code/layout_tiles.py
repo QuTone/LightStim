@@ -118,6 +118,13 @@ MIDDLE_OUT_FACE_XY_OFFSETS = (
 # 3(x,y+2) - 2(x+1,y+2)
 
 
+def two_column_footprint(x: int, y: int, height: int) -> Tuple[Coord, ...]:
+    """Trace a rectangular 4.8.8 face clockwise from its upper right."""
+    return tuple((x + 1, y + i) for i in range(height)) + tuple(
+        (x, y + i) for i in reversed(range(height))
+    )
+
+
 def add_coord(coord: Coord, offset: Coord) -> Coord:
     return (coord[0] + offset[0], coord[1] + offset[1])
 

@@ -215,23 +215,35 @@ ancilla arrangement. Omitting both keeps the original 6.6.6 superdense patch.
 | `lattice_family` | Supported layouts | Default layout | Triangular data sites at d = 5 |
 |---|---|---|---:|
 | `"666"` | `superdense`, `raw`, `triangular`, `rectangle` | `superdense` | 19 |
-| `"488"` | `triangular` | `triangular` | 17 |
+| `"488"` | `triangular`, `rectangle` | `triangular` | 17 |
 
 ```python
 from lightstim.qec_code.color_code import ColorCode
 from lightstim.protocols.memory import MemoryExperiment
 
-patch = ColorCode(distance=5, lattice_family="488", layout="triangular")
-circuit = MemoryExperiment(qec_patch=patch, basis="Z", rounds=5).build()
+# Standard 17-site triangular patch for inspecting checks and logicals.
+patch = ColorCode(distance=5, lattice_family="488")
+assert patch.num_qubits == 17
+
+# The middle-out circuit uses a different boundary with 21 physical sites.
+memory = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+circuit = MemoryExperiment(qec_patch=memory, basis="Z", rounds=5).build()
+assert circuit.num_qubits == 21 and circuit.num_measurements == 61
 ```
 
-The 4.8.8 patch supports odd distances starting at 3. At distance 5, seven
-four-body faces and one octagon share eight ancillas between X and Z checks.
-`MemoryExperiment` selects `ColorCodeTimeMultiplexingBlock` for this family.
-It measures X, resets the ancillas, then measures Z. Each basis uses eight CX
-layers at distance 5. The schedule uses bare ancillas and can spread a single
-fault to several data sites. The configured distance describes the code.
-Circuit fault distance depends on the schedule and noise model.
+The triangular 4.8.8 patch supports odd distances starting at 3 and has
+no built-in syndrome extraction. For X or Z memory, the rectangular layout
+selects `ColorCodeMiddleOutBlock` and follows the CX schedule of
+[Gidney and Jones, Fig. 13](https://arxiv.org/pdf/2312.08813#page=16).
+At width 5, two extra boundary pairs enable nearest-neighbor folding.
+Ten sites are measured and reset in place, alternating their X and Z roles.
+
+For this 4.8.8 memory, `rounds` counts measurement layers as in
+[Clorco](https://github.com/quantumlib/chromobius/blob/30fd419025e7e61aa75a54708ec1dc9d8c3e0863/src/clorco/color_code/_midout_planar_color_code_circuits.py).
+The last layer reads all sites together. The minimum is two layers.
+The distance labels the unfolded code. At width 5 the original schedule has
+an undetected two-fault logical error, also covered by the
+[reference tests](tests/color_code/data/README.md#488-middle-out).
 
 ### Integrate a logical compiler
 

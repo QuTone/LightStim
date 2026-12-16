@@ -23,6 +23,7 @@ from lightstim.qec_code.color_code.layout_tiles import (
     add_coord,
     make_xz_tiles,
     sorted_tiles,
+    two_column_footprint,
 )
 
 
@@ -67,7 +68,10 @@ class ColorCode(QECPatch):
         "666" (default) or "488" for the square-octagon tiling.
     layout : str, optional
         "666" supports "superdense" (default), "raw", "triangular", and
-        "rectangle". "488" supports only "triangular" and defaults to it.
+        "rectangle". "488" supports a "triangular" data-only patch (default)
+        and a "rectangle" middle-out patch with d - 1 extra boundary sites.
+        The code distance describes the unfolded code. A particular extraction
+        circuit can have a shorter undetected logical fault.
     shift : tuple, optional (default: (0, 0))
         Global coordinate offset.
 
@@ -77,6 +81,9 @@ class ColorCode(QECPatch):
     >>> code = ColorCode(distance=5)   # [[19, 1, 5]]
     >>> code = ColorCode(distance=7)   # [[37, 1, 7]]
     >>> code = ColorCode(distance=5, lattice_family="488")  # [[17, 1, 5]]
+    >>> code = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+    >>> code.num_qubits
+    21
     """
 
     SUPPORTED_LAYOUTS = frozenset({'superdense', 'raw', 'triangular', 'rectangle'})
@@ -104,16 +111,18 @@ class ColorCode(QECPatch):
                 f"Unknown color-code layout {self.layout!r}. "
                 f"Supported layouts: {sorted(self.SUPPORTED_LAYOUTS)}"
             )
-        if self.lattice_family == '488' and self.layout != 'triangular':
-            raise ValueError("lattice_family='488' requires layout='triangular'.")
-        self.L = round(3 * (self.distance - 1) / 2)  # Legacy 6.6.6 grid extent.
         if self.lattice_family == '488':
-            from .SE_block import ColorCodeTimeMultiplexingBlock
-
+            if self.layout not in {'triangular', 'rectangle'}:
+                raise ValueError("lattice_family='488' requires layout='triangular' or 'rectangle'.")
             self.L = self.distance - 1
-            self.default_extraction_block_class = ColorCodeTimeMultiplexingBlock
-        self.has_syndrome_qubits = self.layout != 'rectangle'
-        self.shared_syndrome_qubit = self.layout in {'raw', 'triangular'}
+            if self.layout == 'rectangle':
+                from .SE_block import ColorCodeMiddleOutBlock
+
+                self.default_extraction_block_class = ColorCodeMiddleOutBlock
+        else:
+            self.L = round(3 * (self.distance - 1) / 2)  # Legacy 6.6.6 grid extent.
+        self.has_syndrome_qubits = self.lattice_family == '666' and self.layout != 'rectangle'
+        self.shared_syndrome_qubit = self.has_syndrome_qubits and self.layout in {'raw', 'triangular'}
         self.tiles: List[ColorCodeTile] = []
         self.lattice = None
 
@@ -161,6 +170,8 @@ class ColorCode(QECPatch):
 
     def _make_lattice(self) -> ColorCodeLattice:
         if self.lattice_family == '488':
+            if self.layout == 'rectangle':
+                return self._make_square_octagon_middle_out_lattice()
             return self._make_square_octagon_lattice()
         if self.layout in {'raw', 'triangular'}:
             return self._make_raw_grid_lattice()
@@ -208,15 +219,64 @@ class ColorCode(QECPatch):
                 xy = center(col, row)
                 ring = [self.snap_coord(add_coord(xy, v)) for v in OCTAGON_OFFSETS]
                 corners = tuple(q for q in ring if q in data)
-                # Put the shared ancilla inside the retained part of the face.
+                # Position the face label inside the retained part of the face.
                 midpoint = self.snap_coord(tuple(sum(axis) / len(corners) for axis in zip(*corners)))
                 faces.append(ColorCodeLatticeFace(midpoint, corners, 'b' if row % 2 == 0 else 'r'))
 
         centers = {face.center for face in faces}
         return ColorCodeLattice(
-            positions=tuple(self._sorted_coords(data | centers)),
+            positions=tuple(self._sorted_coords(data)),
             data_coords=tuple(self._sorted_coords(data)),
             candidate_face_coords=tuple(self._sorted_coords(centers)),
+            faces=tuple(faces),
+        )
+
+    def _make_square_octagon_middle_out_lattice(self) -> ColorCodeLattice:
+        """Build the 4.8.8 middle-out rectangle of Gidney and Jones, Fig. 13.
+
+        Reference: quantumlib/chromobius at 30fd419, Clorco's
+        make_color_code_layout_488 with spurs="midout", coord_style="rect".
+        Each face center identifies its inline measurement representative.
+        """
+        faces = []
+        for x in range(1, self.distance, 2):
+            faces.append(ColorCodeLatticeFace(
+                (x + 1, 0), two_column_footprint(x, 0, 2), 'b',
+            ))
+
+        # Descending bands alternate between green and blue octagons.
+        # Each band has a red square between adjacent octagons and a
+        # boundary spur on the left (green) or right (blue).
+        for row in range(self.distance // 2):
+            y = 2 * row
+            left, right = row, self.distance - 1 - row
+            side = row % 2
+            color = 'b' if side else 'g'
+            for x in range(left + 1, right, 2):
+                faces.append(ColorCodeLatticeFace(
+                    (x + 1 - side, y + 2 - side), two_column_footprint(x, y + 1, 2), 'r',
+                ))
+            for x in range(left + 2, right, 2):
+                faces.append(ColorCodeLatticeFace(
+                    (x + side, y + 1 + side), two_column_footprint(x, y, 4), color,
+                ))
+
+            # The two extra sites in the truncated octagon form a weight-2
+            # face. Its XX and ZZ checks fix a Bell pair at the code boundary.
+            x = right if side else left
+            edge = x + side
+            faces.append(ColorCodeLatticeFace(
+                (edge, y + 1 + side), two_column_footprint(x, y, 3), color,
+            ))
+            faces.append(ColorCodeLatticeFace(
+                (edge, y + 2 - side), ((edge, y + 1), (edge, y + 2)), 'r',
+            ))
+
+        data = tuple(self._sorted_coords({q for face in faces for q in face.data_coords}))
+        return ColorCodeLattice(
+            positions=data,
+            data_coords=data,
+            candidate_face_coords=tuple(self._sorted_coords(face.center for face in faces)),
             faces=tuple(faces),
         )
 
@@ -443,7 +503,7 @@ class ColorCode(QECPatch):
     def _make_tiles(self, lattice: ColorCodeLattice):
         tiles = []
         for face in lattice.faces:
-            if self.layout == 'rectangle':
+            if not self.has_syndrome_qubits:
                 tiles.append(
                     ColorCodeTile(
                         basis=None,
@@ -488,14 +548,11 @@ class ColorCode(QECPatch):
                         type=basis,
                     )
 
-            self.create_stim_logical(
-                {coord: 'X' for coord in data_coords},
-                'X',
-            )
-            self.create_stim_logical(
-                {coord: 'Z' for coord in data_coords},
-                'Z',
-            )
+            logical = data_coords if self.layout == 'rectangle' else [
+                coord for coord in data_coords if coord[1] == 0
+            ]
+            for basis in ('X', 'Z'):
+                self.create_stim_logical({coord: basis for coord in logical}, basis)
             self.num_logicals = 1
             return
 

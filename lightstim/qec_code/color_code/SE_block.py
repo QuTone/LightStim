@@ -1,14 +1,14 @@
 """Syndrome extraction blocks for color-code measurement layouts.
 
 The :class:`ColorCodeSpaceMultiplexingBlock` is the original two-ancilla circuit
-on the superdense layout. The remaining blocks reproduce the alternative
-measurement schedules from Fig. 2 of the color-code paper.
+on the superdense layout. The hexagonal checks use schedules from Fig. 2 of
+Gidney and Jones (arXiv:2312.08813). The 4.8.8 middle-out memory follows
+the Clorco circuit benchmarked in Fig. 13.
 """
 
 import stim
 
 from lightstim.qec_code.color_code.midout_plan import RectangleMiddleOutPlan
-from lightstim.qec_code.generic_css import color_bipartite_edges
 
 
 class _ColorCodeBlockBase:
@@ -153,39 +153,29 @@ class ColorCodeSpaceMultiplexingBlock(_ColorCodeBlockBase):
 
 
 class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
-    """Measure X, reset the shared ancillas, then measure Z.
-
-    The 6.6.6 schedule follows Fig. 2. For 4.8.8 the Tanner graph sets
-    the CX layers. This bare-ancilla schedule does not protect against hooks.
-    """
+    """Naive time-multiplexed block from Fig. 2: X check then Z check."""
 
     ORDER = [5, 0, 1, 4, 3, 2]
 
-    def _layers(self, basis):
-        if self._patch.lattice_family == '488':
-            checks = (self.system.active_stabilizers_x if basis == 'X'
-                      else self.system.active_stabilizers_z)
-            return color_bipartite_edges([
-                (check['syn_idx'], data)
-                for check in checks
-                for data in check['data_indices']
-            ])
-        ancilla = self._x_ancilla if basis == 'X' else self._z_ancilla
-        return [
-            [(ancilla(face), self._tile_neighbor(face, basis, pos)) for face in self._faces]
-            for pos in self.ORDER
-        ]
-
     def _build_circuit(self):
         self._require_layout("triangular")
+        if self._patch.lattice_family == "488":
+            raise ValueError("Triangular 4.8.8 has no extraction ancillas. "
+                             "Use layout='rectangle' for middle-out memory.")
         active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
         active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
 
         x_cycle = stim.Circuit()
         x_cycle.append("RX", active_x_syn_indices)
         x_cycle.append("TICK", tag="SE_start")
-        for layer in self._layers('X'):
-            self._append_cnot_pairs(layer, circuit=x_cycle)
+        for pos in self.ORDER:
+            self._append_cnot_pairs(
+                (
+                    (self._x_ancilla(face), self._x_neighbor(face, pos))
+                    for face in self._faces
+                ),
+                circuit=x_cycle,
+            )
             x_cycle.append("TICK")
         x_cycle.append("MX", active_x_syn_indices)
 
@@ -193,8 +183,14 @@ class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
         z_cycle.append("TICK")
         z_cycle.append("R", active_z_syn_indices)
         z_cycle.append("TICK", tag="SE_start")
-        for layer in self._layers('Z'):
-            self._append_cnot_pairs(((data, anc) for anc, data in layer), circuit=z_cycle)
+        for pos in self.ORDER:
+            self._append_cnot_pairs(
+                (
+                    (self._z_neighbor(face, pos), self._z_ancilla(face))
+                    for face in self._faces
+                ),
+                circuit=z_cycle,
+            )
             z_cycle.append("TICK")
         z_cycle.append("M", active_z_syn_indices)
 
@@ -334,13 +330,17 @@ class ColorCodeBellFlaggingBlock(_ColorCodeBlockBase):
 
 
 class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
-    """Inline-folding ("middle-out") circuit from Fig. 2/4.
+    """Inline-folding ("middle-out") circuit for rectangular color codes.
 
     One SE round contains two alternating measurement layers.  Layer A and
     layer B each end in one contiguous MX/M readout layer; together they form
     the complete physical round.  Between the readouts, the CNOT schedule
     passes through the color-code frame and exchanges which representatives
     carry the X- and Z-basis measurements.
+
+    The 4.8.8 memory interface counts individual measurement layers,
+    including the last destructive layer, as in Clorco. The reusable SE
+    block itself always contains both halves of a complete cycle.
     """
 
     @staticmethod
@@ -386,6 +386,75 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
         layer_b.append("M", x_measure)
 
         self._set_measurement_blocks(layer_a, layer_b)
+        if self._patch.lattice_family == "488":
+            self._layers = layers
+            self._x_measure = x_measure
+            self._z_measure = z_measure
+            self.apply_memory_rounds = self._apply_488_memory_rounds
+
+    def _apply_488_memory_rounds(self, builder, *, rounds, data_basis):
+        """Return the final basis map after the Clorco memory schedule.
+
+        The last fold measures every site at once. Measuring representatives
+        separately first would add an extra measurement and reset boundary.
+        """
+        if rounds < 2:
+            raise ValueError("4.8.8 middle-out memory requires at least 2 rounds.")
+        if set(data_basis) != {self._g(q) for q in self._patch.data_indices}:
+            raise ValueError("4.8.8 middle-out memory requires a single patch.")
+        passive = set(data_basis) - self.data_qubits_initialized_by_block
+        bases = {data_basis[q] for q in passive}
+        if (bases not in ({"X"}, {"Z"})
+                or any(data_basis[q] != "Z" for q in self._x_measure)
+                or any(data_basis[q] != "X" for q in self._z_measure)):
+            raise ValueError("Expected a 4.8.8 middle-out X or Z memory basis map.")
+
+        # Clorco uses rounds - 1 partial measurements. Keep the AB pairs
+        # together so Builder can compress the steady state into a REPEAT.
+        pairs, extra_a = divmod(rounds - 1, 2)
+        if pairs:
+            builder.apply_syndrome_extraction(
+                self.circuit, rounds=pairs, measurement_blocks=self.measurement_blocks,
+            )
+        if extra_a:
+            if pairs:
+                builder.circuit.append("TICK")
+            builder.apply_syndrome_extraction(self.measurement_blocks[0])
+
+        # After A, reset its X/Z representatives in the same bases and
+        # perform B. After B the roles reverse and the last layer is A.
+        reset_x, reset_z = self._x_measure, self._z_measure
+        layers = self._layers
+        if extra_a:
+            layers = layers[::-1]
+        else:
+            reset_x, reset_z = reset_z, reset_x
+
+        builder.circuit.append("TICK")
+        builder.circuit.append("RX", reset_x)
+        builder.circuit.append("R", reset_z)
+        builder.circuit.append("TICK", tag="SE_start")
+        if builder.if_detector:
+            builder.tracker.process_resets(builder._get_initialization_tableau(
+                reset_x, [], reset_z, builder.tracker.num_qubits,
+            ))
+
+        # The declared checks are present halfway through the six CX
+        # layers. Rebase their tracked record parities without new gates.
+        for start in (0, 3):
+            part = stim.Circuit()
+            for layer in layers[start:start + 3]:
+                if len(part):
+                    part.append("TICK")
+                self._append_cnot_pairs(layer, circuit=part)
+            builder.apply_unitary_block(part)
+            if start == 0 and builder.if_detector:
+                builder.tracker.rebase_stabilizers_onto_code_basis(self.system)
+
+        final_basis = dict(data_basis)
+        final_basis.update(dict.fromkeys(reset_x, "Z"))
+        final_basis.update(dict.fromkeys(reset_z, "X"))
+        return final_basis
 
 
 # Backwards-compatible name used by existing callers.
