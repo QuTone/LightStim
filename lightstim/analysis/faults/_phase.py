@@ -1,5 +1,4 @@
-"""Bounded Born-branch propagation, adapted from Magic-State-Carving's
-`magic_state_carving.evaluation.quantum` fixed-fault evaluator.
+"""Bounded Born-branch propagation for fixed physical fault configurations.
 
 This module evaluates *joint* physical fault configurations.  The caller removes
 stochastic noise and inserts the selected Pauli gates before calling it.  It
