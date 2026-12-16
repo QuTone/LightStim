@@ -29,12 +29,18 @@ class RectangleMiddleOutPlan:
 
     @classmethod
     def from_patch(cls, patch: Any) -> "RectangleMiddleOutPlan":
-        x_measure_indices = cls._x_measure_indices(patch)
-        z_measure_indices = cls._z_measure_indices(patch)
+        if patch.layout != 'rectangle':
+            raise ValueError("Middle-out extraction requires layout='rectangle'.")
+        if patch.lattice_family == '488':
+            layers, x_measure_indices, z_measure_indices = cls._square_octagon_plan(patch)
+        else:
+            layers = cls._cnot_layers(patch)
+            x_measure_indices = cls._x_measure_indices(patch)
+            z_measure_indices = cls._z_measure_indices(patch)
         initial_z_indices = list(x_measure_indices)
         initial_x_indices = sorted(patch.data_indices - set(initial_z_indices))
         return cls(
-            cnot_layers=cls._cnot_layers(patch),
+            cnot_layers=layers,
             x_measure_indices=x_measure_indices,
             z_measure_indices=z_measure_indices,
             initial_z_indices=initial_z_indices,
@@ -69,6 +75,44 @@ class RectangleMiddleOutPlan:
         for idx in self.initial_z_indices:
             result[local_to_global_map.get(idx, idx)] = 'Z'
         return result
+
+    @staticmethod
+    def _square_octagon_plan(patch: Any):
+        """4.8.8 schedule for Gidney and Jones, arXiv:2312.08813, Fig. 13.
+
+        Reference: quantumlib/chromobius at 30fd419, Clorco's
+        _midout_planar_color_code_circuits.py with use_488=True.
+        """
+        # Use the canonical grid for parity tests, even after canvas shifts
+        # or rotations. Data IDs follow the lattice's sorted coordinates.
+        mapping = getattr(patch, '_local_to_global_map', {})
+        grid = {
+            coord: mapping.get(i, i)
+            for i, coord in enumerate(patch.lattice.data_coords)
+        }
+        mx, mz = [], []
+        for face in patch.lattice.faces:
+            reps = mx if face.center[1] % 2 else mz
+            reps.append(grid[face.center])
+
+        # Unfold along horizontal bonds, then two vertical matchings.
+        # On rows 0 mod 4 the second vertical matching points down.
+        horizontal, odd, even = [], [], []
+        for (x, y), q in grid.items():
+            if (x + y) % 2 and (x + 1, y) in grid:
+                horizontal.append((grid[x + 1, y], q))
+            if (x, y + 1) in grid:
+                below = grid[x, y + 1]
+                if y % 2:
+                    odd.append((below, q))
+                else:
+                    even.append((below, q) if y % 4 else (q, below))
+
+        # Fold into the opposite measurement frame by reversing both
+        # layer order and CNOT direction. The next half reverses the layers.
+        unfold = [horizontal, odd, even]
+        fold = [[(b, a) for a, b in layer] for layer in reversed(unfold)]
+        return unfold + fold, sorted(mx), sorted(mz)
 
     @staticmethod
     def _cnot_layers(patch: Any) -> List[List[Tuple[int, int]]]:

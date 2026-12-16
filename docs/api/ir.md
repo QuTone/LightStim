@@ -378,6 +378,33 @@ while preserving record parities, and maps the state back. Repeated rounds
 use `REPEAT` only after both detector records and the tableau transition are
 verified to repeat; otherwise Builder executes them explicitly.
 
+#### 4.8.8 middle-out memory
+
+Use `ColorCode(distance=5, lattice_family="488", layout="rectangle")`
+with `MemoryExperiment` in the X or Z basis. The reusable
+`ColorCodeMiddleOutBlock` groups two alternating measurement layers into
+a cycle. The 4.8.8 memory interface follows the
+[Clorco round convention](https://github.com/quantumlib/chromobius/blob/30fd419025e7e61aa75a54708ec1dc9d8c3e0863/src/clorco/color_code/_midout_planar_color_code_circuits.py).
+For `rounds=r` it performs `r - 1` intermediate measurements and ends with
+one joint readout. At width 5 this yields `10 * (r - 1) + 21` records.
+The 4.8.8 schedule requires one complete active patch. It marks each
+measurement layer with `TICK[SE_start]` after reset, so tag-based noise
+adds one data-noise channel per layer when `p_idle` is set. The existing
+6.6.6 memory interface continues to count and tag complete cycles.
+
+A block with a special terminal schedule can implement
+`apply_memory_rounds(builder, *, rounds, data_basis)`. It emits operations
+through the last fold and returns the final per-site basis map.
+`MemoryExperiment` then performs the joint readout and applies the selected
+noise model. The final rebase in the 4.8.8 block expresses known checks in
+the unfolded code basis without inserting additional measurements.
+
+The tracker derives detector and logical parities. The
+[reference comparison](../../tests/color_code/data/README.md#488-middle-out)
+aligns measurement records and checks the logical observable modulo detector
+parities. Reusing an external decoder may require a logical frame conversion
+and decoder-specific color coordinates.
+
 ### D. Unitary Blocks (gates between SE rounds)
 
 ```python

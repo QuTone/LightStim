@@ -5,6 +5,7 @@ import stim
 
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.logical_executor import LogicalExecutor
+from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.qec_code.H_code import HCode
@@ -13,10 +14,11 @@ from lightstim.qec_code.color_code import ColorCode, ColorCodeExtractionBlock, C
 pytestmark = pytest.mark.smoke
 
 
-def setup_code(distance=3, layout="superdense", basis="Z"):
+def setup_code(distance=3, layout="superdense", basis="Z", lattice_family="666"):
     system = QECSystem()
     other = system.add_patch(HCode(6), name="other", is_active=False)
-    patch = system.add_patch(ColorCode(distance=distance, layout=layout), name="color", offset=(100, 20))
+    code = ColorCode(distance=distance, layout=layout, lattice_family=lattice_family)
+    patch = system.add_patch(code, name="color", offset=(100, 20))
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
     builder.write_coordinates()
     builder.initialize({q: basis for q in system.data_indices}, n=system.num_qubits)
@@ -31,10 +33,13 @@ def pauli(record, n):
 
 
 @pytest.mark.parametrize("distance", [3, 5, 7, 9])
-@pytest.mark.parametrize("layout", ["superdense", "raw", "triangular", "rectangle"])
+@pytest.mark.parametrize("family, layout", [
+    ("666", "superdense"), ("666", "raw"), ("666", "triangular"),
+    ("666", "rectangle"), ("488", "triangular"), ("488", "rectangle"),
+])
 @pytest.mark.parametrize("gate", ["x", "z", "hadamard", "s", "s_dag"])
-def test_signed_clifford_action_at_all_code_boundaries(distance, layout, gate):
-    builder, patch, other = setup_code(distance, layout)
+def test_signed_clifford_action_at_all_code_boundaries(distance, family, layout, gate):
+    builder, patch, other = setup_code(distance, layout, lattice_family=family)
     start = len(builder.circuit)
     getattr(ColorCodeLogicalOpSet(), f"transversal_{gate}")(builder, patch, noiseless=True)
     c = builder.circuit[start:]
@@ -59,6 +64,34 @@ def test_signed_clifford_action_at_all_code_boundaries(distance, layout, gate):
     targets = [t.value for inst in gates for t in inst.targets_copy()]
     assert len(targets) == len(set(targets)) and set(targets) == patch.data_indices
     assert all(inst.tag == "noiseless" for inst in gates)
+
+
+@pytest.mark.parametrize("ops", [CSSLogicalOpSet, ColorCodeLogicalOpSet])
+def test_cnot_rejects_mismatched_seven_site_orderings(ops):
+    system = QECSystem()
+    control = system.add_patch(ColorCode(distance=3), name="control")
+    target = system.add_patch(ColorCode(distance=3, lattice_family="488"),
+                              name="target", offset=(20, 0))
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    with pytest.raises(ValueError, match="lattice family"):
+        ops().transversal_cnot(builder, control, target)
+    assert not len(builder.circuit)
+
+
+@pytest.mark.parametrize("layout", ["triangular", "rectangle"])
+def test_488_cnot_preserves_logical_pair(layout):
+    system = QECSystem()
+    code = ColorCode(distance=5, lattice_family="488", layout=layout)
+    a = system.add_patch(code, name="control")
+    b = system.add_patch(code, name="target", offset=(20, 0))
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    builder.write_coordinates()
+    ColorCodeLogicalOpSet().transversal_cnot(builder, a, b)
+    xa, za, xb, zb = [pauli(op, system.num_qubits) for patch in (a, b) for op in patch.logical_ops]
+    assert xa.after(builder.circuit) == xa * xb
+    assert zb.after(builder.circuit) == za * zb
+    assert xb.after(builder.circuit) == xb
+    assert za.after(builder.circuit) == za
 
 
 def test_d3_uniform_phase_convention_from_original_pr():

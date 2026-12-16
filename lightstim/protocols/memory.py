@@ -40,7 +40,8 @@ class MemoryExperiment:
             extraction_block_class: The class used to generate the SE circuit chunk.
                 If omitted, a patch-provided default is used when present,
                 otherwise GenericCSSColorationExtractionBlock is used.
-            rounds: Number of QEC rounds (d).
+            rounds: Number of QEC rounds. For 4.8.8 middle-out memory this
+                counts Clorco measurement layers, including final readout (>= 2).
             noise_params: Parameters for noise injection.
             noise_model: Strategy string ('code_capacity', 'phenomenological', etc.)
             basis: Memory basis to preserve ('X', 'Y', or 'Z'). Ignored when data_basis_map
@@ -56,9 +57,10 @@ class MemoryExperiment:
                 system's data qubit indices, so generate it AFTER system.add_patch()
                 (e.g. xzzx_memory_basis(system, basis) for the XZZX surface code,
                 whose mixed X/Z checks need a checkerboard of bases to be
-                deterministic). The same map is used for initialization and final
-                readout. When None, all data qubits use the uniform `basis`.
-                Incompatible with z_only=True.
+                deterministic). By default readout uses this map too. A folded
+                memory can adjust the representative bases at the last layer.
+                If omitted, use the block's memory basis map when available,
+                otherwise the uniform `basis`. Incompatible with z_only=True.
         """
         self._log = logging.getLogger(__name__)
         if (qec_system is None) == (qec_patch is None):
@@ -81,20 +83,22 @@ class MemoryExperiment:
             extraction_block_class or self._infer_extraction_block_class()
         )
 
-        if qec_patch is not None:
-            if data_basis_map is None:
-                basis_map_factory = getattr(
-                    self.block_class,
-                    'memory_data_basis_map',
-                    None,
-                )
-                if basis_map_factory is not None:
-                    local_basis_map = basis_map_factory(self.patch, self.basis)
-                    local_to_global = qec_system.local_to_global_map[patch_name]
-                    data_basis_map = {
-                        local_to_global[local_idx]: qubit_basis
-                        for local_idx, qubit_basis in local_basis_map.items()
-                    }
+        # Use the same mixed-basis preparation for either one-patch entry point.
+        basis_map_factory = getattr(self.block_class, "memory_data_basis_map", None)
+        if data_basis_map is None and basis_map_factory is not None and len(qec_system.patches) == 1:
+            name, (patch, _) = next(iter(qec_system.patches.items()))
+            # An existing system with a caller-selected, nondefault block
+            # retains its original initialization and validation behavior.
+            default_block = getattr(patch, "default_extraction_block_class", None)
+            uses_default = (
+                isinstance(default_block, type) and isinstance(self.block_class, type)
+                and issubclass(self.block_class, default_block)
+            )
+            if qec_patch is not None or uses_default:
+                local_to_global = qec_system.local_to_global_map[name]
+                data_basis_map = {
+                    local_to_global[q]: b for q, b in basis_map_factory(patch, self.basis).items()
+                }
 
         if data_basis_map is not None:
             if z_only:
@@ -179,26 +183,34 @@ class MemoryExperiment:
             for qubit, qubit_basis in data_basis.items()
             if qubit not in block_initialized_data
         }
+        # Check block-specific boundaries before activating the caller's sites.
+        validate_memory = getattr(se_block, "validate_memory", None)
+        if validate_memory is not None:
+            validate_memory(rounds=self.rounds, data_basis=data_basis)
         self.builder.initialize(init_dict=init_dict, n=num_qubits)
         self.system.active_qubit_indices.update(data_indices)
 
         # 5. Syndrome Extraction Loop
         # ----------------------------------------------------------------------
         self._log.debug("Building syndrome extraction rounds...")
-        self.builder.apply_syndrome_extraction(
-            circuit_chunk=se_block.circuit,
-            rounds=self.rounds,
-            z_only=self.z_only,
-            measurement_blocks=getattr(se_block, "measurement_blocks", None),
-        )
+        # A block with a folded terminal layer can end its schedule at
+        # the joint data readout and supply the corresponding basis map.
+        apply_memory_rounds = getattr(se_block, "apply_memory_rounds", None)
+        if apply_memory_rounds is not None:
+            measurements = apply_memory_rounds(
+                self.builder, rounds=self.rounds, data_basis=data_basis,
+            )
+        else:
+            self.builder.apply_syndrome_extraction(
+                circuit_chunk=se_block.circuit,
+                rounds=self.rounds,
+                z_only=self.z_only,
+                measurement_blocks=getattr(se_block, "measurement_blocks", None),
+            )
+            measurements = dict(data_basis)
 
         # 6. Final Readout
-        # ----------------------------------------------------------------------
-        # Measure data qubits in the memory basis. Construct detectors and logical observables.
-        # Same per-qubit map as initialization: both time boundaries must agree for the
-        # final stabilizer reconstruction (detectors + observable) to be deterministic.
         self._log.debug("Measuring data qubits...")
-        measurements = dict(data_basis)
         self.builder.apply_data_readout(final_measurements=measurements, z_only=self.z_only)
 
         # 7. Noise Injection
