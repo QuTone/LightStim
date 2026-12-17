@@ -17,11 +17,25 @@ from lightstim.qec_code.surface_code.unrotated import (
     UnrotatedSurfaceCodeExtractionBlock,
 )
 from lightstim.simulation.decoder_backend import SimulationPipeline
+from lightstim.simulation.decoder_backend._sampling import _clifft_lines
 
 from .test_clifft_backend import clifft_python
 
 
 pytestmark = pytest.mark.smoke
+
+
+def test_clifft_transfer_preserves_noise_precision_inside_repeats():
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            X_ERROR[phase(1)](0.12345671) 0
+            PAULI_CHANNEL_1(0.12345672,0.012345678,1e-8) 0
+            REPEAT 3 {
+                MPP(0.9999999) Z0*Z1
+            }
+        }
+    """)
+    assert stim.Circuit("\n".join(_clifft_lines(circuit))) == circuit
 
 
 def _pipeline(num_workers=1):
@@ -78,6 +92,7 @@ def _memory_experiment():
         extraction_block_class=RotatedSurfaceCodeExtractionBlock,
         rounds=3,
         basis="X",
+        live_boundary=True,
     )
 
 

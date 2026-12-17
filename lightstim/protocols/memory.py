@@ -29,7 +29,9 @@ class MemoryExperiment:
                  z_only: bool = False,
                  data_basis_map: Optional[Dict[int, str]] = None,
                  qec_patch: Optional[Any] = None,
-                 patch_name: str = 'memory'):
+                 patch_name: str = 'memory',
+                 *,
+                 live_boundary: bool = False):
         """
         Args:
             qec_system: An existing system configuration. Mutually exclusive with
@@ -37,6 +39,8 @@ class MemoryExperiment:
             qec_patch: A single patch to place into a new QECSystem. This is the
                 concise interface for one-patch memory experiments.
             patch_name: Name used when placing `qec_patch` into the new system.
+            live_boundary: Mark the TICK before final data readout for a
+                postselection audit. The default preserves the original circuit.
             extraction_block_class: The class used to generate the SE circuit chunk.
                 If omitted, a patch-provided default is used when present,
                 otherwise GenericCSSColorationExtractionBlock is used.
@@ -113,6 +117,7 @@ class MemoryExperiment:
                 raise ValueError(f"data_basis_map values must be 'X', 'Y' or 'Z'; got {bad}")
         self.data_basis_map = data_basis_map
         self.rounds = rounds
+        self.live_boundary = live_boundary
         self.noise_params = noise_params
         self.noise_model = noise_model
         self.se_block_kwargs = se_block_kwargs or {}
@@ -211,7 +216,9 @@ class MemoryExperiment:
 
         # 6. Final Readout
         self._log.debug("Measuring data qubits...")
-        self.builder.apply_data_readout(final_measurements=measurements, z_only=self.z_only)
+        self.builder.apply_data_readout(
+            final_measurements=measurements, z_only=self.z_only, live_boundary=self.live_boundary,
+        )
 
         # 7. Noise Injection
         # ----------------------------------------------------------------------

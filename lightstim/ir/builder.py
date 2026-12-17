@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 _log = logging.getLogger(__name__)
 
+from ..ir import LIVE_BOUNDARY_TAG
 from ..ir.tracker import SyndromeTracker, _append_detector
 from ..noise.config import NoiseConfig
 from ..noise.injector import NoiseInjector
@@ -1427,10 +1428,32 @@ class CircuitBuilder:
         active = active[independent_row_indices(active)]
         return {"active_stabilizers": active}
 
-    def _append_data_readout_layer(self, final_measurements, *, noiseless=False):
+    def mark_live_boundary(self) -> None:
+        """Tag the trailing TICK without adding a moment or changing the tracker.
+
+        Use apply_data_readout(live_boundary=True) to mark its leading separator.
+        If a separator already has another purpose, keep the circuit unchanged
+        and supply available_measurements when evaluating it.
+        """
+        if len(self.circuit) == 0 or self.circuit[-1].name != "TICK":
+            raise ValueError("A live boundary requires an existing trailing TICK")
+        tick = self.circuit[-1]
+        if tick.tag == LIVE_BOUNDARY_TAG:
+            return
+        if tick.tag:
+            raise ValueError(
+                f"Cannot replace TICK[{tick.tag}] with a live boundary. "
+                "Preserve the tag and supply available_measurements instead."
+            )
+        self.circuit.pop()
+        self.circuit.append("TICK", tag=LIVE_BOUNDARY_TAG)
+
+    def _append_data_readout_layer(self, final_measurements, *, noiseless=False, live_boundary=False):
         """Emit the original one-call XYZ layer and return its physical order."""
         if len(self.circuit) > 0 and self.circuit[-1].name != "TICK":
             self.circuit.append("TICK")
+        if live_boundary:
+            self.mark_live_boundary()
         n = self.tracker.num_qubits
         sorted_indices = []
         tag = "noiseless" if noiseless else ""
@@ -1514,7 +1537,8 @@ class CircuitBuilder:
             self.system.active_qubit_indices.difference_update(stage.qubits)
 
     def apply_data_readout(self, final_measurements: Dict[int, str] = None, noiseless: bool = False,
-                           z_only: bool = False, resolve_absorbed: bool = True):
+                           z_only: bool = False, resolve_absorbed: bool = True, *,
+                           live_boundary: bool = False):
         """
         Applies destructive measurement on data qubits and calls Tracker to
         resolve remaining stabilizers into Detectors/Observables.
@@ -1526,6 +1550,8 @@ class CircuitBuilder:
             z_only: If True, bypass tracker.process_data_measurement and construct
                 DETECTOR / OBSERVABLE_INCLUDE manually from Z-stabilizers and Z-logicals.
                 Requires apply_syndrome_extraction to have been called with z_only=True.
+            live_boundary: Tag the readout separator as TICK[live-boundary].
+                This does not add a layer or select detectors for postselection.
         """
         if final_measurements is None:
             final_measurements = {q: 'Z' for q in self.system.data_indices}
@@ -1542,7 +1568,7 @@ class CircuitBuilder:
             self._classify_subsystem_roles(self.tracker)
 
         sorted_indices, final_paulis = self._append_data_readout_layer(
-            final_measurements, noiseless=noiseless)
+            final_measurements, noiseless=noiseless, live_boundary=live_boundary)
 
         # Call Tracker — or, for z_only, build DETECTORs/OBSERVABLEs manually
         if self.if_detector:
