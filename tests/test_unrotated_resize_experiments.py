@@ -1,13 +1,25 @@
 """End-to-end unrotated resizing, including the sign of the readout."""
 
+from inspect import signature
+
 import pytest
 import stim
 
 from lightstim.noise.config import NoiseConfig
 from lightstim.protocols import (
+    RotatedSurfaceEnlargeExperiment,
+    RotatedSurfaceShrinkExperiment,
     UnrotatedSurfaceEnlargeExperiment,
     UnrotatedSurfaceShrinkExperiment,
 )
+
+
+@pytest.mark.parametrize(("rotated", "unrotated"), [
+    (RotatedSurfaceEnlargeExperiment, UnrotatedSurfaceEnlargeExperiment),
+    (RotatedSurfaceShrinkExperiment, UnrotatedSurfaceShrinkExperiment),
+])
+def test_surface_resize_constructor_parity(rotated, unrotated):
+    assert signature(unrotated) == signature(rotated)
 
 
 @pytest.mark.parametrize("basis", ["X", "Z"])
@@ -16,8 +28,10 @@ from lightstim.protocols import (
     [
         (UnrotatedSurfaceEnlargeExperiment, 3, 5, 1),
         (UnrotatedSurfaceEnlargeExperiment, 3, 7, 2),
+        (UnrotatedSurfaceEnlargeExperiment, 5, 7, 1),
         (UnrotatedSurfaceShrinkExperiment, 5, 3, 0),
         (UnrotatedSurfaceShrinkExperiment, 7, 3, 2),
+        (UnrotatedSurfaceShrinkExperiment, 7, 5, 1),
     ],
 )
 def test_unrotated_resize_readout(experiment_class, distance, target, rounds, basis):
