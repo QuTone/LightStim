@@ -1007,9 +1007,44 @@ for configuration and the full `detslice-with-ops-svg` diagram.
 
 ## 7. Unrotated surface-code deformation
 
-**Module:** `lightstim.qec_code.surface_code.unrotated.operation`
+### Complete experiments
+
+Each experiment prepares an unrotated patch in the X or Z basis, runs
+syndrome extraction (SE), changes the distance, and reads out the logical
+state in the preparation basis. These examples build two independent circuits.
+
+```python
+from lightstim.protocols import (
+    UnrotatedSurfaceEnlargeExperiment,
+    UnrotatedSurfaceShrinkExperiment,
+)
+
+growth = UnrotatedSurfaceEnlargeExperiment(
+    distance=3, target_distance=5, basis="Z", source_rounds=1, rounds=1,
+)
+shrink = UnrotatedSurfaceShrinkExperiment(
+    distance=5, target_distance=3, basis="Z", source_rounds=1, rounds=0,
+)
+growth_circuit = growth.build()
+shrink_circuit = shrink.build()
+shrink_circuit.diagram("detslice-with-ops-svg")
+```
+
+Both distances must be odd and at least 3. Each SE round uses four CNOT
+layers. Set `source_rounds` to at least one. For growth, `rounds` includes
+the first target projection and must be at least one. For shrinking, it
+counts SE rounds after measuring the removed data and defaults to zero.
+The final observable incorporates the logical Pauli frame from those
+measurements. After `build()`, inspect `source_patch` for the input geometry
+and `output_patch` for the resized patch.
+
+The circuits are noiseless by default. Pass a `NoiseConfig` via
+`noise_params` to apply the selected `noise_model` (default
+`"circuit_level"`) to the full experiment. Neither experiment postselects.
 
 ### Enlargement
+
+**Module:** `lightstim.qec_code.surface_code.unrotated.operation`
 
 The unrotated operation set uses the same executor interface:
 
