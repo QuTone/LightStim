@@ -1,0 +1,256 @@
+"""Verification and fixed-shot evaluation of record-annotated Stim circuits."""
+
+from __future__ import annotations
+
+import hashlib
+import warnings
+from collections.abc import Sequence
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from pathlib import Path
+from reprlib import repr as short_repr
+from typing import Literal
+
+import numpy as np
+import stim
+
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
+from lightstim.simulation.decoder_backend._accounting import count_batch
+from lightstim.simulation.decoder_backend._sampling import _compile_sampler
+
+from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
+
+
+def _circuit_digest(circuit: stim.Circuit) -> str:
+    # Stim text rounds floating-point arguments. Include their full values for
+    # in-memory inputs so nearby physical error rates have distinct digests.
+    digest = hashlib.sha256(str(circuit).encode())
+
+    def add_arguments(block):
+        for op in block:
+            if isinstance(op, stim.CircuitRepeatBlock):
+                add_arguments(op.body_copy())
+            elif args := op.gate_args_copy():
+                digest.update(repr(args).encode())
+
+    add_arguments(circuit)
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class VerificationReport:
+    """Resolved settings and reference parities for a deterministic circuit."""
+
+    source_sha256: str
+    stim_version: str
+    num_measurements: int
+    num_detectors: int
+    observable_references: dict[int, bool]
+    tagged_detectors: tuple[int, ...]
+    postselect_source: Literal["tagged", "all", "explicit"]
+    postselect_detectors: tuple[int, ...]
+    overrides_tags: bool
+    postselect_observables: tuple[int, ...]
+    target_observables: tuple[int, ...]
+    observable_failure_mode: str
+    live_boundary: int | None
+    available_measurements: int | None
+    direct_postselection: AcceptanceAudit
+
+
+@dataclass(frozen=True)
+class EvaluationMetrics:
+    """Final retained-shot counts, including the decoder's failure policy."""
+
+    shots: int
+    accepted: int
+    errors: int
+
+    @property
+    def acceptance_rate(self) -> float:
+        return self.accepted / self.shots
+
+    @property
+    def logical_error_rate(self) -> float | None:
+        return self.errors / self.accepted if self.accepted else None
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    verification: VerificationReport
+    sampler: str
+    decoder: DecoderConfig | None
+    seed: int
+    batch_size: int
+    metrics: EvaluationMetrics
+
+
+class Evaluation:
+    """Take a snapshot of a Stim circuit and resolve raw postselection once.
+
+    A string or Path names a local file. For in-memory text use stim.Circuit(text).
+    Detector selection defaults to 'post-select' tags. An explicit sequence
+    replaces them, including an empty sequence. 'all' selects every detector.
+    A TICK[live-boundary] marks the records available for hard postselection.
+    For unmarked circuits, available_measurements supplies the count starting
+    with record zero. The audit does not restrict decoding.
+    """
+
+    def __init__(
+        self,
+        source: stim.Circuit | str | Path,
+        *,
+        postselect_detectors: Literal["tagged", "all"] | Sequence[int] = "tagged",
+        postselect_observables: Sequence[int] = (),
+        target_observables: Sequence[int] | None = None,
+        observable_failure_mode: Literal["any", "parity"] = "any",
+        available_measurements: int | None = None,
+    ):
+        if isinstance(source, stim.Circuit):
+            self._circuit = source.copy()
+            self._sha256 = _circuit_digest(self._circuit)
+        else:
+            content = Path(source).read_bytes()
+            self._circuit = stim.Circuit(content.decode("utf-8"))
+            self._sha256 = hashlib.sha256(content).hexdigest()
+        if self._circuit.num_sweep_bits:
+            raise ValueError("Evaluation requires a circuit with resolved sweep bits")
+        if observable_failure_mode not in ("any", "parity"):
+            raise ValueError("observable_failure_mode must be 'any' or 'parity'")
+
+        index = analyze_records(self._circuit)
+        self._index = index
+        detectors = range(len(index.detector_records))
+        self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
+        if isinstance(postselect_detectors, str):
+            self._selection_source = postselect_detectors
+            if postselect_detectors == "tagged":
+                postselect_detectors = index.tagged_detectors
+            elif postselect_detectors == "all":
+                postselect_detectors = detectors
+            else:
+                raise ValueError("postselect_detectors must be 'tagged', 'all' or detector indices")
+        self._detectors = validate_indices("postselect_detectors", postselect_detectors, detectors)
+        self._observables = validate_indices(
+            "postselect_observables", postselect_observables, index.observable_records
+        )
+        if target_observables is None:
+            target_observables = sorted(index.observable_records)
+        self._targets = validate_indices(
+            "target_observables", target_observables, index.observable_records
+        )
+        self._failure_mode = observable_failure_mode
+        self._available = index.live_boundary if available_measurements is None else available_measurements
+        self._audit = index.audit(
+            detector_indices=self._detectors, observable_indices=self._observables,
+            available_measurements=available_measurements,
+        )
+
+    @classmethod
+    def from_stim(cls, source: stim.Circuit | str | Path, **settings) -> Evaluation:
+        """Load a circuit or local file using the same settings as Evaluation()."""
+        return cls(source, **settings)
+
+    @property
+    def circuit(self) -> stim.Circuit:
+        """Return a copy for visualization or other Stim tools."""
+        return self._circuit.copy()
+
+    def inspect(self) -> RecordIndex:
+        """Return the absolute measurement indices behind each parity."""
+        return replace(self._index, observable_records=self._index.observable_records.copy())
+
+    def audit_acceptance(self) -> AcceptanceAudit:
+        """Check direct record availability without sampling or decoding."""
+        return self._audit
+
+    def verify(self) -> VerificationReport:
+        """Require deterministic ideal annotations and warn about late records.
+
+        Stim raises ValueError for a nondeterministic detector or observable.
+        A deterministic reference parity may be either zero or one.
+        """
+        self._circuit.without_noise().detector_error_model(allow_gauge_detectors=False)
+        _, references = self._circuit.reference_detector_and_observable_signs()
+        audit = self.audit_acceptance()
+        tagged = self._index.tagged_detectors
+        overrides_tags = bool(tagged) and self._selection_source != "tagged" and set(tagged) != set(self._detectors)
+        if overrides_tags:
+            warnings.warn(
+                f"Detector selection ({self._selection_source}) overrides circuit tags. "
+                f"Tagged IDs {short_repr(tagged)}, selected IDs {short_repr(self._detectors)}.",
+                UserWarning, stacklevel=2,
+            )
+        if audit.violations:
+            warnings.warn(
+                f"Hard postselection on {audit.violations[0]} "
+                f"before it is available (available_measurements={self._available}). "
+                "The retention rate does not establish live acceptance.",
+                UserWarning, stacklevel=2,
+            )
+        return VerificationReport(
+            source_sha256=self._sha256, stim_version=stim.__version__,
+            num_measurements=self._index.num_measurements,
+            num_detectors=len(self._index.detector_records),
+            observable_references={i: bool(references[i]) for i in self._index.observable_records},
+            tagged_detectors=tagged, postselect_source=self._selection_source,
+            overrides_tags=overrides_tags, live_boundary=self._index.live_boundary,
+            postselect_detectors=self._detectors, postselect_observables=self._observables,
+            target_observables=self._targets, observable_failure_mode=self._failure_mode,
+            available_measurements=self._available, direct_postselection=audit,
+        )
+
+    def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
+        """Score reference-relative flips using identity recovery."""
+        accepted = errors = 0
+        with _compile_sampler(self._circuit, backend=sampler, seed=seed) as sample:
+            for start in range(0, shots, batch_size):
+                det, obs = sample(min(batch_size, shots - start))
+                _, kept = apply_post_selection(det, obs, list(self._detectors), list(self._observables))
+                # Use the decoder pipeline's scoring rules with a zero prediction.
+                count, failed = count_batch(
+                    obs_filtered=kept,
+                    pred_packed=np.zeros((len(kept), (obs.shape[1] + 7) // 8), dtype=np.uint8),
+                    post_select_corrected_observable_indices=None,
+                    target_observable_indices=list(self._targets),
+                    observable_failure_mode=self._failure_mode,
+                )
+                accepted += count
+                errors += failed
+        return EvaluationMetrics(shots, accepted, errors)
+
+    def run(
+        self, *, shots: int, sampler: Literal["stim", "clifft"] = "stim",
+        decoder: str | DecoderConfig | None = "pymatching",
+        seed: int = 0, batch_size: int = 10_000,
+    ) -> EvaluationResult:
+        """Verify and run a fixed number of attempts with one worker.
+
+        Use decoder=None to score raw flips after hard postselection.
+        The source circuit's noise model is used unchanged.
+        """
+        if any(type(v) is not int or v < 1 for v in (shots, batch_size)):
+            raise ValueError("shots and batch_size must be positive integers")
+        if type(seed) is not int or not 0 <= seed < 2**64:
+            raise ValueError("seed must be an unsigned 64-bit integer")
+        if not self._targets:
+            raise ValueError("Scoring requires at least one target observable")
+        verification = self.verify()
+        if decoder is None:
+            metrics = self._sample_raw(shots, sampler, seed, batch_size)
+        else:
+            if isinstance(decoder, str):
+                decoder = DecoderConfig(decoder)
+            if not isinstance(decoder, DecoderConfig):
+                raise TypeError("decoder must be a name, DecoderConfig or None")
+            decoder = deepcopy(decoder)
+            pipeline = SimulationPipeline(
+                max_shots=shots, max_errors=shots, batch_size=batch_size, num_workers=1, seed=seed,
+                target_observable_indices=list(self._targets), observable_failure_mode=self._failure_mode,
+                sampler_backend=sampler, decoder_config=decoder, print_progress=False,
+                post_select_detector_indices=list(self._detectors),
+                post_select_observable_indices=list(self._observables),
+            )
+            stats = pipeline.run(self._circuit)
+            metrics = EvaluationMetrics(stats.shots, stats.post_selected_shots, stats.errors)
+        return EvaluationResult(verification, sampler, decoder, seed, batch_size, metrics)
