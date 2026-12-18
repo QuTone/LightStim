@@ -22,6 +22,7 @@ from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
+from ._resources import ResourceEstimate, estimate_resources
 
 if TYPE_CHECKING:
     from lightstim.ir.experiment import QECExperiment
@@ -176,6 +177,35 @@ class Evaluation:
     def inspect(self) -> RecordIndex:
         """Return the absolute measurement indices behind each parity."""
         return replace(self._index, observable_records=self._index.observable_records.copy())
+
+    def estimate_resources(
+        self, *, until: Literal["end", "live_boundary"] = "end",
+        active_qubits: int | Sequence[int] | None = None,
+        seconds_per_tick: float | Sequence[float] | None = None,
+        acceptance_rate: float | None = None,
+        stage_acceptance: Sequence[tuple[int, float]] | None = None,
+    ) -> ResourceEstimate:
+        """Estimate time and space-time volume without sampling.
+
+        Each TICK closes a moment, including idle waits. A final physical
+        layer without a trailing TICK also costs one tick. An explicit
+        TICK[live-boundary] can end the accounting before diagnostic readout.
+
+        Supply occupied qubit counts (including idle allocations) and tick
+        durations as constants or one value per counted moment. Omitting
+        either leaves the corresponding quantities unknown.
+
+        Use acceptance_rate for selection after a full run. For early stops,
+        supply (cumulative ticks, conditional pass probability) pairs through
+        the last counted moment. A rejection restarts the whole attempt.
+        The caller defines success, e.g. a retained shot or a live delivery.
+        Missing or zero success probability leaves per_output undefined.
+        """
+        return estimate_resources(
+            self._circuit, until=until, active_qubits=active_qubits,
+            seconds_per_tick=seconds_per_tick, acceptance_rate=acceptance_rate,
+            stage_acceptance=stage_acceptance,
+        )
 
     def audit_acceptance(self) -> AcceptanceAudit:
         """Check direct record availability without sampling or decoding."""

@@ -5,9 +5,11 @@ from ._completeness import CompletenessReport, MissingParity, ParityRelation
 from ._evaluation import Evaluation, EvaluationMetrics, EvaluationResult, VerificationReport
 from ._spaces import EquivalenceReport, SpaceComparison, SpaceWitness
 from ._records import AcceptanceAudit, RecordIndex, RecordViolation
+from ._resources import ResourceCost, ResourceEstimate
 
 __all__ = [
     "Evaluation", "EvaluationMetrics", "EvaluationResult", "VerificationReport",
+    "ResourceCost", "ResourceEstimate",
     "AcceptanceAudit", "RecordIndex", "RecordViolation",
     "CompletenessReport", "MissingParity", "ParityRelation",
     "ClassificationReport", "ClassificationViolation", "RoleCoverage",
