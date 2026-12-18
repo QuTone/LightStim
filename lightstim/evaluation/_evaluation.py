@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from reprlib import repr as short_repr
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import stim
@@ -18,8 +18,13 @@ from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeli
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.decoder_backend._sampling import _compile_sampler
 
+from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
+
+if TYPE_CHECKING:
+    from lightstim.ir.experiment import QECExperiment
+    from lightstim.protocols.memory import MemoryExperiment
 
 
 def _circuit_digest(circuit: stim.Circuit) -> str:
@@ -209,6 +214,19 @@ class Evaluation:
         assigning them to detectors or logical observables.
         """
         return check_completeness(self._circuit, self._index)
+
+    def verify_classification(self, experiment: MemoryExperiment | QECExperiment) -> ClassificationReport:
+        """Compare annotation roles with a trusted, rebuildable experiment.
+
+        Detectors must lie in the reference detector space. Each observable
+        must carry a nonzero logical class modulo that space. Check coverage
+        separately, allowing redundant rows, basis changes and renumbering.
+        The experiment must rebuild an unmodified tracker-generated builder
+        buffer. It may filter annotations on a separate returned copy.
+        Shared tracker errors and the caller's intended logical targets
+        cannot be inferred from this comparison.
+        """
+        return check_classification(self._circuit, self._index, experiment)
 
     def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""

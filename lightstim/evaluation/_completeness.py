@@ -82,6 +82,11 @@ class _Basis:
     def __len__(self):
         return len(self.pivots)
 
+    def copy(self) -> _Basis:
+        result = _Basis()
+        result.pivots = self.pivots.copy()
+        return result
+
     def reduce(self, row: int, companion: int = 0) -> tuple[int, int]:
         while row:
             pivot = row.bit_length() - 1
