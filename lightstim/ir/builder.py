@@ -8,7 +8,8 @@ from dataclasses import dataclass
 _log = logging.getLogger(__name__)
 
 from ..ir import LIVE_BOUNDARY_TAG
-from ..ir.tracker import SyndromeTracker, _append_detector
+from ..ir.tracker import POST_SELECT_TAG, SyndromeTracker, _append_detector
+from ..ir.tracker_readout import _contains_parity, _insert_parity, _parity_mask
 from ..noise.config import NoiseConfig
 from ..noise.injector import NoiseInjector
 
@@ -331,10 +332,12 @@ class CircuitBuilder:
         first_round_logical_components = set(
             self.tracker.stabilizer_with_logical_components
         )
-        steady_round_body = stim.Circuit()
-        steady_round_body.append("TICK")
+        # A selected product can close against a detector from an earlier
+        # round. Give the tracker the prefix before compressing equal bodies.
+        steady_start = len(self.circuit)
+        self.circuit.append("TICK")
         self._process_measurement_blocks(
-            output_circuit=steady_round_body,
+            output_circuit=self.circuit,
             analyses=analyses,
             shift_round=True,
         )
@@ -342,7 +345,6 @@ class CircuitBuilder:
             self.tracker.stabilizer_with_logical_components.update(
                 first_round_logical_components
             )
-        self.circuit += steady_round_body
 
         if rounds <= 2:
             return
@@ -367,16 +369,23 @@ class CircuitBuilder:
             persistent_logical_components = set(
                 self.tracker.stabilizer_with_logical_components
             )
-            explicit_round_bodies = []
+            explicit_start = len(self.circuit)
+            first_body = None
+            can_repeat = not getattr(self.system, "active_gauges", ())
             for _ in range(rounds - 2):
-                explicit_round_body = stim.Circuit()
-                explicit_round_body.append("TICK")
+                start = len(self.circuit)
+                self.circuit.append("TICK")
                 self._process_measurement_blocks(
-                    output_circuit=explicit_round_body,
+                    output_circuit=self.circuit,
                     analyses=analyses,
                     shift_round=True,
                 )
-                explicit_round_bodies.append(explicit_round_body)
+                if can_repeat:
+                    body = self.circuit[start:]
+                    if first_body is None:
+                        first_body = body
+                    elif body != first_body:
+                        can_repeat = False
                 if self.tracker.logical_tracking != "slabs":
                     self.tracker.stabilizer_with_logical_components.update(
                         persistent_logical_components
@@ -387,19 +396,14 @@ class CircuitBuilder:
             # All state updates above really occurred. Compact only byte-equal
             # emitted bodies; this does not extrapolate an unverified tracker
             # transition or omit accumulated logical-frame records.
-            first_body = explicit_round_bodies[0]
-            if (not getattr(self.system, "active_gauges", ())
-                    and all(body == first_body for body in explicit_round_bodies[1:])):
-                self.circuit.append(stim.CircuitRepeatBlock(
-                    len(explicit_round_bodies), first_body))
-            else:
-                for body in explicit_round_bodies:
-                    self.circuit += body
+            if can_repeat:
+                self.circuit = self.circuit[:explicit_start]
+                self.circuit.append(stim.CircuitRepeatBlock(rounds - 2, first_body))
             return
 
         self.circuit.append(stim.CircuitRepeatBlock(
             rounds - 2,
-            steady_round_body,
+            self.circuit[steady_start:],
         ))
 
         persistent_logical_components = set(
@@ -1547,8 +1551,7 @@ class CircuitBuilder:
             final_measurements: Dict mapping qubit index to measurement basis ('X', 'Y', 'Z').
             noiseless: If True, tag measurement instructions with 'noiseless' so that
                        noise injection rules skip them.
-            z_only: If True, bypass tracker.process_data_measurement and construct
-                DETECTOR / OBSERVABLE_INCLUDE manually from Z-stabilizers and Z-logicals.
+            z_only: If True, use the manual Z checks and the tracker's observables.
                 Requires apply_syndrome_extraction to have been called with z_only=True.
             live_boundary: Tag the readout separator as TICK[live-boundary].
                 This does not add a layer or select detectors for postselection.
@@ -1570,7 +1573,6 @@ class CircuitBuilder:
         sorted_indices, final_paulis = self._append_data_readout_layer(
             final_measurements, noiseless=noiseless, live_boundary=live_boundary)
 
-        # Call Tracker — or, for z_only, build DETECTORs/OBSERVABLEs manually
         if self.if_detector:
             readout_context = self._data_readout_context(sorted_indices)
             if z_only:
@@ -1584,15 +1586,13 @@ class CircuitBuilder:
                 n_data       = len(data_indices)
                 z_anc_pos    = {q: i for i, q in enumerate(syn_qubit_indices) if q not in x_anc_set}
 
+                z_start = len(self.circuit)
                 for stab in self.system.active_stabilizers_z:
                     recs = [stim.target_rec(-n_data + data_pos[q]) for q in stab['data_indices']]
                     recs.append(stim.target_rec(-n_data - n_meas_per_round + z_anc_pos[stab['syn_idx']]))
                     self.circuit.append("DETECTOR", recs)
 
-                # Delegate observable generation to the tracker so it handles
-                # periodic-boundary codes (e.g. toric) correctly. We snapshot
-                # the circuit length, let the tracker append both DETECTORs and
-                # OBSERVABLE_INCLUDEs, then keep only the OBSERVABLE_INCLUDEs.
+                # Retain the manual Z basis and the tracker's logical roles.
                 n_before = len(self.circuit)
                 self.tracker.process_data_measurement(
                     circuit=self.circuit,
@@ -1602,14 +1602,33 @@ class CircuitBuilder:
                     resolve_absorbed=resolve_absorbed,
                     **readout_context,
                 )
-                obs_insts = [
-                    inst for inst in list(self.circuit)[n_before:]
-                    if not isinstance(inst, stim.CircuitRepeatBlock)
-                    and inst.name == "OBSERVABLE_INCLUDE"
-                ]
+                annotations = self.circuit[n_before:]
                 self.circuit = self.circuit[:n_before]
-                for inst in obs_insts:
-                    self.circuit.append(inst.name, inst.targets_copy(), inst.gate_args_copy())
+                selected = [op for op in annotations
+                            if op.name == "DETECTOR" and op.tag == POST_SELECT_TAG]
+                if selected:
+                    # All final checks share the same record cursor. Transfer
+                    # tags by parity, independent of the order of rec targets.
+                    def mask(op):
+                        return _parity_mask(-t.value - 1 for t in op.targets_copy())
+
+                    remaining = {mask(op): op for op in selected}
+                    z_checks = self.circuit[z_start:]
+                    self.circuit = self.circuit[:z_start]
+                    basis = {}
+                    for op in z_checks:
+                        parity = mask(op)
+                        _insert_parity(basis, parity)
+                        _append_detector(self.circuit, op.targets_copy(), [],
+                                         post_select=remaining.pop(parity, None) is not None)
+                    # A selected product must stay intact, even if the manual
+                    # basis contains only its individual factors.
+                    for parity, op in remaining.items():
+                        if _contains_parity(basis, parity):
+                            self.circuit.append(op)
+                for op in annotations:
+                    if op.name == "OBSERVABLE_INCLUDE":
+                        self.circuit.append(op)
             else:
                 self.tracker.process_data_measurement(
                     circuit=self.circuit,

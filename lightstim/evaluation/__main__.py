@@ -22,7 +22,11 @@ def _stage(text):
 
 
 def _detectors(text: str):
-    if text in ("tagged", "all"):
+    return text if text == "all" else _observables(text)
+
+
+def _observables(text: str):
+    if text == "tagged":
         return text
     return [] if text == "none" else _indices(text)
 
@@ -35,14 +39,19 @@ def main(argv=None):
     common.add_argument("circuit", type=Path)
     common.add_argument("--postselect-detectors", type=_detectors, default="tagged",
                         metavar="tagged|all|none|IDS", help="tagged (default), all, none or comma-separated IDs")
-    common.add_argument("--postselect-observables", type=_indices, default=(), metavar="IDS",
-                        help="comma-separated raw observable IDs")
+    common.add_argument("--postselect-observables", type=_observables, default="tagged",
+                        metavar="tagged|none|IDS", help="tagged (default), none or comma-separated raw observable IDs")
     common.add_argument("--available-measurements", type=int, metavar="N",
                         help="only the first N records are available for hard postselection")
     common.add_argument("--target-observables", type=_indices, metavar="IDS",
                         help="comma-separated scoring IDs (default: all declared)")
     common.add_argument("--observable-failure-mode", choices=("any", "parity"), default="any")
     actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling")
+    coverage = actions.add_parser("verify-completeness", help="audit all fixed-input parity relations")
+    coverage.add_argument("circuit", type=Path)
+    compare = actions.add_parser("compare-spaces", help="compare annotations on aligned circuits")
+    compare.add_argument("left", type=Path)
+    compare.add_argument("right", type=Path)
     run = actions.add_parser("run", parents=[common], help="verify, then sample a fixed number of attempts")
     run.add_argument("--shots", type=int, required=True)
     run.add_argument("--sampler", default="stim", choices=("stim", "clifft"))
@@ -72,6 +81,20 @@ def main(argv=None):
         print(json.dumps(asdict(report), allow_nan=False))
         return 0
     try:
+        if args.action == "verify-completeness":
+            coverage_report = Evaluation.from_stim(args.circuit).verify_completeness()
+            print(json.dumps(asdict(coverage_report), allow_nan=False))
+            return int(not coverage_report.complete)
+        if args.action == "compare-spaces":
+            comparison = Evaluation.from_stim(args.left).compare_spaces(args.right)
+            data = asdict(comparison)
+            for name in ("detectors", "observables", "joint", "logical"):
+                if data[name] is not None:
+                    data[name]["equivalent"] = getattr(comparison, name).equivalent
+            print(json.dumps(data, allow_nan=False))
+            if comparison.equivalent is None:
+                return 2
+            return int(not comparison.equivalent)
         evaluation = Evaluation.from_stim(
             args.circuit, postselect_detectors=args.postselect_detectors,
             postselect_observables=args.postselect_observables,

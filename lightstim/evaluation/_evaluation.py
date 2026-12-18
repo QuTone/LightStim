@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from reprlib import repr as short_repr
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import stim
@@ -18,8 +18,15 @@ from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeli
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.decoder_backend._sampling import _compile_sampler
 
+from ._classification import ClassificationReport, check_classification
+from ._completeness import CompletenessReport, check_completeness
+from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
 from ._resources import ResourceEstimate, estimate_resources
+
+if TYPE_CHECKING:
+    from lightstim.ir.experiment import QECExperiment
+    from lightstim.protocols.memory import MemoryExperiment
 
 
 def _circuit_digest(circuit: stim.Circuit) -> str:
@@ -57,6 +64,8 @@ class VerificationReport:
     live_boundary: int | None
     available_measurements: int | None
     direct_postselection: AcceptanceAudit
+    tagged_observables: tuple[int, ...] = ()
+    observable_postselect_source: Literal["tagged", "explicit"] = "explicit"
 
 
 @dataclass(frozen=True)
@@ -90,8 +99,10 @@ class Evaluation:
     """Take a snapshot of a Stim circuit and resolve raw postselection once.
 
     A string or Path names a local file. For in-memory text use stim.Circuit(text).
-    Detector selection defaults to 'post-select' tags. An explicit sequence
-    replaces them, including an empty sequence. 'all' selects every detector.
+    Detector and raw observable selection default to 'post-select' tags.
+    A tag on any fragment selects the final XOR for that observable ID.
+    An explicit sequence replaces tags of its own kind, even when empty.
+    'all' selects every detector. Scoring targets are configured separately.
     A TICK[live-boundary] marks the records available for hard postselection.
     For unmarked circuits, available_measurements supplies the count starting
     with record zero. The audit does not restrict decoding.
@@ -102,7 +113,7 @@ class Evaluation:
         source: stim.Circuit | str | Path,
         *,
         postselect_detectors: Literal["tagged", "all"] | Sequence[int] = "tagged",
-        postselect_observables: Sequence[int] = (),
+        postselect_observables: Literal["tagged"] | Sequence[int] = "tagged",
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
         available_measurements: int | None = None,
@@ -132,6 +143,12 @@ class Evaluation:
             else:
                 raise ValueError("postselect_detectors must be 'tagged', 'all' or detector indices")
         self._detectors = validate_indices("postselect_detectors", postselect_detectors, detectors)
+        self._observable_source: Literal["tagged", "explicit"] = "explicit"
+        if isinstance(postselect_observables, str):
+            if postselect_observables != "tagged":
+                raise ValueError("postselect_observables must be 'tagged' or observable indices")
+            self._observable_source = "tagged"
+            postselect_observables = index.tagged_observables
         self._observables = validate_indices(
             "postselect_observables", postselect_observables, index.observable_records
         )
@@ -204,11 +221,26 @@ class Evaluation:
         _, references = self._circuit.reference_detector_and_observable_signs()
         audit = self.audit_acceptance()
         tagged = self._index.tagged_detectors
-        overrides_tags = bool(tagged) and self._selection_source != "tagged" and set(tagged) != set(self._detectors)
-        if overrides_tags:
+        tagged_obs = self._index.tagged_observables
+        overrides_det = bool(tagged) and set(tagged) != set(self._detectors)
+        overrides_obs = bool(tagged_obs) and set(tagged_obs) != set(self._observables)
+        if overrides_det:
             warnings.warn(
                 f"Detector selection ({self._selection_source}) overrides circuit tags. "
                 f"Tagged IDs {short_repr(tagged)}, selected IDs {short_repr(self._detectors)}.",
+                UserWarning, stacklevel=2,
+            )
+        if overrides_obs:
+            warnings.warn(
+                "Observable selection overrides circuit tags. "
+                f"Tagged IDs {short_repr(tagged_obs)}, selected IDs {short_repr(self._observables)}.",
+                UserWarning, stacklevel=2,
+            )
+        overlap = sorted(set(self._targets).intersection(self._observables))
+        if overlap:
+            warnings.warn(
+                f"Raw postselection also filters scoring targets {short_repr(overlap)}. "
+                "Shots with raw flips on these targets are discarded before scoring.",
                 UserWarning, stacklevel=2,
             )
         if audit.violations:
@@ -224,11 +256,45 @@ class Evaluation:
             num_detectors=len(self._index.detector_records),
             observable_references={i: bool(references[i]) for i in self._index.observable_records},
             tagged_detectors=tagged, postselect_source=self._selection_source,
-            overrides_tags=overrides_tags, live_boundary=self._index.live_boundary,
+            tagged_observables=tagged_obs, observable_postselect_source=self._observable_source,
+            overrides_tags=overrides_det or overrides_obs, live_boundary=self._index.live_boundary,
             postselect_detectors=self._detectors, postselect_observables=self._observables,
             target_observables=self._targets, observable_failure_mode=self._failure_mode,
             available_measurements=self._available, direct_postselection=audit,
         )
+
+    def verify_completeness(self) -> CompletenessReport:
+        """Check all DET and OBS against fixed-input, noiseless Stim flows.
+
+        Independent of postselection and scoring settings. Non-deterministic
+        annotations raise ValueError. Uncovered parities are reported without
+        assigning them to detectors or logical observables.
+        """
+        return check_completeness(self._circuit, self._index)
+
+    def verify_classification(self, experiment: MemoryExperiment | QECExperiment) -> ClassificationReport:
+        """Compare annotation roles with a trusted, rebuildable experiment.
+
+        Detectors must lie in the reference detector space. Each observable
+        must carry a nonzero logical class modulo that space. Check coverage
+        separately, allowing redundant rows, basis changes and renumbering.
+        The experiment must rebuild an unmodified tracker-generated builder
+        buffer. It may filter annotations on a separate returned copy.
+        Shared tracker errors and the caller's intended logical targets
+        cannot be inferred from this comparison.
+        """
+        return check_classification(self._circuit, self._index, experiment)
+
+    def compare_spaces(self, other: Evaluation | stim.Circuit | str | Path) -> EquivalenceReport:
+        """Compare two annotation sets without assuming either is a trusted reference.
+
+        Require matching ideal operations and deterministic annotations. Compare
+        detector spaces and joint detector/observable spans in both directions.
+        Equivalent spans can have different logical IDs and decoding behavior.
+        """
+        if not isinstance(other, Evaluation):
+            other = Evaluation.from_stim(other)
+        return compare_spaces(self._circuit, self._index, other._circuit, other._index)
 
     def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
