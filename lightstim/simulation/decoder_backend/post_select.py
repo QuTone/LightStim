@@ -1,4 +1,4 @@
-"""Post-selection utilities for detector data."""
+"""Post-selection utilities for detector and observable data."""
 from __future__ import annotations
 
 from typing import List, Optional
@@ -45,6 +45,24 @@ def get_post_select_detector_indices(
 
     _scan(circuit)
     return indices
+
+
+def get_post_select_observable_indices(
+    circuit: stim.Circuit,
+    tag: str = DEFAULT_POST_SELECT_TAG,
+) -> List[int]:
+    """Return sorted observable IDs with at least one tagged fragment.
+
+    Selection uses the final XOR of all fragments of an ID. Repetitions
+    reuse the same observable IDs, so each body needs only one visit.
+    """
+    indices = set()
+    for instruction in circuit:
+        if isinstance(instruction, stim.CircuitRepeatBlock):
+            indices.update(get_post_select_observable_indices(instruction.body_copy(), tag))
+        elif instruction.name == "OBSERVABLE_INCLUDE" and instruction.tag == tag:
+            indices.add(int(instruction.gate_args_copy()[0]))
+    return sorted(indices)
 
 
 def apply_post_selection(

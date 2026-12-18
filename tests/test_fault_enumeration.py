@@ -138,6 +138,23 @@ def test_multiple_targets_and_raw_postselection():
     assert report.conditional_loss == pytest.approx(.125)
 
 
+@pytest.mark.parametrize("backend", ["clifford", "born"])
+def test_tagged_observable_postselection_uses_reference_flips(backend):
+    circuit = stim.Circuit("""
+        X 0
+        X_ERROR(.25) 0
+        X_ERROR(.125) 1
+        M 0 1
+        OBSERVABLE_INCLUDE[post-select](0) rec[-2]
+        OBSERVABLE_INCLUDE(1) rec[-1]
+    """)
+    report = FaultEnumerator(circuit, backend=backend, target_observable_indices=[1]).enumerate()
+    assert report.accepted_mass == pytest.approx(.75)
+    assert report.conditional_loss == pytest.approx(.125)
+    override = SimulationPipeline(post_select_observable_indices=[], target_observable_indices=[1])
+    assert override.enumerate_faults(circuit, backend=backend).accepted_mass == pytest.approx(1.)
+
+
 def test_model_reference_and_budget_errors_are_explicit():
     sim = SimulationPipeline()
     physical = "H 0\nT 0\nMX 0\nOBSERVABLE_INCLUDE(0) rec[-1]"
