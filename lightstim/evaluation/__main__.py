@@ -36,6 +36,9 @@ def main(argv=None):
     actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling")
     coverage = actions.add_parser("verify-completeness", help="audit all fixed-input parity relations")
     coverage.add_argument("circuit", type=Path)
+    compare = actions.add_parser("compare-spaces", help="compare annotations on aligned circuits")
+    compare.add_argument("left", type=Path)
+    compare.add_argument("right", type=Path)
     run = actions.add_parser("run", parents=[common], help="verify, then sample a fixed number of attempts")
     run.add_argument("--shots", type=int, required=True)
     run.add_argument("--sampler", default="stim", choices=("stim", "clifft"))
@@ -48,6 +51,16 @@ def main(argv=None):
             coverage_report = Evaluation.from_stim(args.circuit).verify_completeness()
             print(json.dumps(asdict(coverage_report), allow_nan=False))
             return int(not coverage_report.complete)
+        if args.action == "compare-spaces":
+            comparison = Evaluation.from_stim(args.left).compare_spaces(args.right)
+            data = asdict(comparison)
+            for name in ("detectors", "observables", "joint", "logical"):
+                if data[name] is not None:
+                    data[name]["equivalent"] = getattr(comparison, name).equivalent
+            print(json.dumps(data, allow_nan=False))
+            if comparison.equivalent is None:
+                return 2
+            return int(not comparison.equivalent)
         evaluation = Evaluation.from_stim(
             args.circuit, postselect_detectors=args.postselect_detectors,
             postselect_observables=args.postselect_observables,

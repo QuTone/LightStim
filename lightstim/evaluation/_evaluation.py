@@ -20,6 +20,7 @@ from lightstim.simulation.decoder_backend._sampling import _compile_sampler
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
+from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
 
 if TYPE_CHECKING:
@@ -227,6 +228,17 @@ class Evaluation:
         cannot be inferred from this comparison.
         """
         return check_classification(self._circuit, self._index, experiment)
+
+    def compare_spaces(self, other: Evaluation | stim.Circuit | str | Path) -> EquivalenceReport:
+        """Compare two annotation sets without assuming either is a trusted reference.
+
+        Require matching ideal operations and deterministic annotations. Compare
+        detector spaces and joint detector/observable spans in both directions.
+        Equivalent spans can have different logical IDs and decoding behavior.
+        """
+        if not isinstance(other, Evaluation):
+            other = Evaluation.from_stim(other)
+        return compare_spaces(self._circuit, self._index, other._circuit, other._index)
 
     def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
