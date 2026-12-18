@@ -14,7 +14,7 @@ import stim
 from ._accounting import count_batch
 from ._sampling import _compile_sampler
 from .config import DecoderConfig, PipelineConfig, SimulationStats
-from .post_select import apply_post_selection, get_post_select_detector_indices
+from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
 from .registry import get_decoder
 from .worker import _decode_worker_cpu
@@ -39,6 +39,8 @@ class SimulationPipeline:
 
     Uses a unified custom loop for all paths so progress reporting is consistent
     across CPU/GPU, post-selection on/off, and single/multi-process modes.
+    Detector and raw observable selections each default to the circuit's
+    post-select tags. An explicit list, including [], replaces that selection.
     """
 
     def __init__(
@@ -202,8 +204,11 @@ class SimulationPipeline:
         self._warn_dem_flags(circuit, decoder_name)
         start = time.perf_counter()
         reporter = self._make_progress_reporter()
+        post_observables = self.config.post_select_observable_indices
+        if post_observables is None:
+            post_observables = get_post_select_observable_indices(circuit)
         has_post_selection = (len(post_select_indices) > 0 or
-                              bool(self.config.post_select_observable_indices) or
+                              bool(post_observables) or
                               bool(self.config.post_select_corrected_observable_indices))
 
         if self.config.num_workers <= 1:
@@ -211,6 +216,7 @@ class SimulationPipeline:
                 circuit,
                 json_metadata,
                 post_select_indices,
+                post_observables,
                 decoder_name,
                 start,
                 reporter,
@@ -239,7 +245,7 @@ class SimulationPipeline:
                     self.config.max_shots,
                     self.config.max_errors,
                     post_select_indices,
-                    self.config.post_select_observable_indices,
+                    post_observables,
                     self.config.post_select_corrected_observable_indices,
                     self.config.target_observable_indices,
                     shots_counter,
@@ -304,6 +310,7 @@ class SimulationPipeline:
         circuit: stim.Circuit,
         json_metadata: Dict[str, Any],
         post_select_indices: List[int],
+        post_observables: List[int],
         decoder_name: str,
         start: float,
         reporter: ProgressReporter,
@@ -339,7 +346,7 @@ class SimulationPipeline:
 
                 det_filtered, obs_filtered = apply_post_selection(
                     det_data, obs_data, post_select_indices,
-                    post_select_observable_indices=self.config.post_select_observable_indices,
+                    post_select_observable_indices=post_observables,
                 )
                 kept = det_filtered.shape[0]
                 if kept == 0:
