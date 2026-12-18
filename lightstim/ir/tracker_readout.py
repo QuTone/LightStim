@@ -102,6 +102,10 @@ class _ReadoutParities:
         self._include_previous()
         return _contains_parity(basis, mask)
 
+    def is_syndrome(self, mask):
+        self._include_previous()
+        return _contains_parity(self.detectors, mask)
+
     def is_logical(self, mask):
         self._include_previous()
         return (_contains_parity(self.relations, mask)
@@ -426,11 +430,11 @@ class V2ReadoutMixin:
         ps_matrix = ps_matrix[ps_survivors]
         ps_records = [ps_records[index] for index in ps_survivors]
 
-        # Preserve exact surviving PS constraints before the ordinary S
-        # complement. Native folds retain physical-column canonical residues;
-        # only closure and source dependency algebra is coordinate invariant.
+        # Reduce the ordinary state first. A selected product can fold to the
+        # same Pauli as a bare check with a different logical record history.
+        # Giving the selected row priority would leak that history into DET.
         if record_state is not None:
-            from ..utils.cpp._pauli_backend_cpp import PackedRows, PackedBasis
+            from ..utils.cpp._pauli_backend_cpp import PackedBasis
 
             stab_rows, stab_records = record_state.fold_rows(
                 stab_indices, measured, measurements.records)
@@ -438,15 +442,11 @@ class V2ReadoutMixin:
                 log_indices, measured, measurements.records)
             stab_order = ([i for i, records in enumerate(stab_records) if all(r >= 0 for r in records)]
                           + [i for i, records in enumerate(stab_records) if any(r < 0 for r in records)])
-            ps_rows = PackedRows(ps_matrix)
-            candidates = ps_rows.combined(stab_rows.select(stab_order))
-            additional = [index - len(ps_rows) for index in PackedBasis(candidates).selected
-                          if index >= len(ps_rows)]
-            chosen_stabs = [stab_order[index] for index in additional]
-            final_stabs = ps_rows.combined(stab_rows.select(chosen_stabs))
+            chosen_stabs = [stab_order[i] for i in PackedBasis(stab_rows.select(stab_order)).selected]
+            final_stabs = stab_rows.select(chosen_stabs)
             chosen_logicals = PackedBasis(log_rows).selected
             final_logs = log_rows.select(chosen_logicals)
-            final_records = (ps_records + [stab_records[index] for index in chosen_stabs]
+            final_records = ([stab_records[index] for index in chosen_stabs]
                              + [log_records[index] for index in chosen_logicals])
             record_state.adopt_physical(final_stabs.combined(final_logs), final_records)
             self._record_state = record_state
@@ -458,16 +458,13 @@ class V2ReadoutMixin:
                                            [full.records[index] for index in log_indices])
             stab_order = ([i for i, records in enumerate(stab_records) if all(r >= 0 for r in records)]
                           + [i for i, records in enumerate(stab_records) if any(r < 0 for r in records)])
-            candidates = np.vstack([ps_matrix, stab_matrix[stab_order]])
-            additional = [index - len(ps_matrix) for index in independent_row_indices(candidates)
-                          if index >= len(ps_matrix)]
-            chosen_stabs = [stab_order[index] for index in additional]
-            self.stabilizers.matrix = np.vstack([ps_matrix, stab_matrix[chosen_stabs]])
-            self.stabilizers.records = ps_records + [stab_records[index] for index in chosen_stabs]
+            chosen_stabs = [stab_order[i] for i in independent_row_indices(stab_matrix[stab_order])]
+            self.stabilizers.matrix = stab_matrix[chosen_stabs]
+            self.stabilizers.records = [stab_records[index] for index in chosen_stabs]
             chosen_logicals = independent_row_indices(log_matrix)
             self.logicals.matrix = log_matrix[chosen_logicals]
             self.logicals.records = [log_records[index] for index in chosen_logicals]
-        self.post_select_row_indices = set(range(len(ps_matrix)))
+        self.post_select_row_indices = set()
         self._classified_stabilizer_rows = set(range(self.stabilizers.count))
         self.stabilizer_with_logical_components = set()
         self._gauge_logical_vectors = []
@@ -476,3 +473,6 @@ class V2ReadoutMixin:
         # Reclassify the full surviving S/L span after extracting relations
         # with their pre-readout roles. A folded logical row can now be bare.
         self._v2_reclassify_after_readout(reduce_modulo(active, measured))
+        if ps_survivors:
+            self._v2_restore_postselection(Rows(ps_matrix, ps_records), circuit=circuit)
+            self._v2_rebuild_absorbed()

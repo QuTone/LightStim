@@ -111,6 +111,76 @@ def test_v2_readout_transports_selected_constraint_across_partial_stages():
     assert detectors.all()
 
 
+@pytest.mark.parametrize("spectator", [False, True])
+def test_v2_selected_product_cannot_replace_a_later_syndrome(spectator):
+    # After reading Z0, Z0 Z1 and the bare Z1 have the same Pauli support.
+    # Only the selected product carries the earlier logical result.
+    tracker = _tracker(3, stabilizers=("IZI", "ZZI"), logicals=("ZII", "IIZ"),
+                       dressed=(1,), selected=(1,))
+    circuit = stim.Circuit("R 0 1 2")
+    _read(tracker, circuit, [0], active=("IZI",))
+    if spectator:
+        _read(tracker, circuit, [2], active=("IZI",))
+    _read(tracker, circuit, [1])
+    _assert_complete(tracker, circuit)
+    _, detectors, observables = _annotations(circuit)
+    assert detectors == [0b100 if spectator else 0b10]
+    assert observables == ([0b001, 0b010, 0b101] if spectator else [0b01, 0b11])
+    selected, = [op for op in circuit if op.tag == "post-select"]
+    assert selected.name == "OBSERVABLE_INCLUDE"
+    assert selected.gate_args_copy() == [len(observables) - 1]
+
+
+@pytest.mark.parametrize("extract_syndrome", [False, True])
+def test_v2_selected_logical_history_survives_code_boundary(extract_syndrome):
+    from types import SimpleNamespace
+    from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
+
+    tracker = _tracker(3, stabilizers=("IZI", "ZZI"), logicals=("ZII",),
+                       dressed=(1,), selected=(1,))
+    check = {"pauli": {1: "Z"}, "syn_idx": 2, "data_indices": [1]}
+    system = SimpleNamespace(
+        num_qubits=3, data_indices={0, 1}, syndrome_indices={2},
+        active_syndrome_indices={2}, active_qubit_indices={0, 1},
+        qubit_coords={q: (q, 0) for q in range(3)}, active_stabilizers=[check],
+        active_stabilizer_indices={0}, stabilizers=[check],
+        coupler_patches={"aux": None}, deactivate_coupler=lambda name: None,
+    )
+    builder = CircuitBuilder(tracker, system)
+    builder.circuit.append("R", [0, 1])
+    if extract_syndrome:
+        builder.apply_data_readout({0: "Z"})
+        builder.apply_syndrome_extraction(stim.Circuit("R 2\nCX 1 2\nM 2"))
+        builder.apply_data_readout({1: "Z"})
+    else:
+        builder.apply_staged_data_readout({0: "Z", 1: "Z"}, stages=(
+            DataReadoutStage((0,)), DataReadoutStage((), ("aux",)), DataReadoutStage((1,))))
+    circuit = builder.to_stim_circuit(include_logical_history=False)
+    _assert_complete(tracker, circuit)
+    _, detectors, observables = _annotations(circuit)
+    assert detectors == ([0b010, 0b110] if extract_syndrome else [0b10])
+    assert observables == ([0b001, 0b101] if extract_syndrome else [0b01, 0b11])
+    assert [op.name for op in circuit if op.tag == "post-select"] == ["OBSERVABLE_INCLUDE"]
+
+
+def test_v2_disabling_selection_keeps_logical_faults_hidden_from_decoder():
+    from lightstim.evaluation import Evaluation
+
+    tracker = _tracker(2, stabilizers=("IZ", "ZZ"), logicals=("ZI",),
+                       dressed=(1,), selected=(1,))
+    circuit = stim.Circuit("R 0 1\nX_ERROR(0.1) 0")
+    _read(tracker, circuit, [0], active=("IZ",))
+    _read(tracker, circuit, [1])
+    fault, = [op for op in circuit.detector_error_model() if op.type == "error"]
+    assert fault.targets_copy() == [stim.target_logical_observable_id(i) for i in (0, 1)]
+    ev = Evaluation(circuit, postselect_detectors=[], postselect_observables=[],
+                    target_observables=[0])
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        metrics = ev.run(shots=10000, seed=5, decoder="pymatching").metrics
+    assert metrics.accepted == 10000
+    assert 700 < metrics.errors < 1300
+
+
 def test_v2_readout_closes_selected_products_before_individual_selected_rows():
     tracker = _tracker(3, stabilizers=("ZIZ", "IZZ"), logicals=("IIZ",),
                        selected=(0, 1))
