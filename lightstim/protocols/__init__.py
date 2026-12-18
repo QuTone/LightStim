@@ -1,4 +1,5 @@
 from .memory import MemoryExperiment
+from .toric_in_block_cz import ToricInBlockCZExperiment
 from .rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment
 from .rotated_surface_shrink import RotatedSurfaceShrinkExperiment
 from .unrotated_surface_enlarge import UnrotatedSurfaceEnlargeExperiment

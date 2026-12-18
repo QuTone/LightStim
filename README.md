@@ -198,7 +198,7 @@ print(f"LER: {stats.logical_error_rate:.3e} ± {stats.ler_error_bar():.3e}")
 |---|---|---|
 | Rotated surface | `RotatedSurfaceCode` | Primary code, most complete |
 | Unrotated surface | `UnrotatedSurfaceCode` | Lattice surgery coupler available |
-| Toric | `ToricCode` | Periodic boundary conditions |
+| Toric | `ToricCode` | Periodic boundaries, [in-block logical CZ](#test-a-logical-cz-within-one-toric-block) |
 | Color (6.6.6 and 4.8.8) | `ColorCode` | Transversal H and S, triangular and specialized layouts |
 | Hypergraph product | `HGPCode` | Binary seed matrices; product-coloration SE |
 | Bivariate bicycle | `BBCode` | [[144,12,12]] gross code etc. |
@@ -206,6 +206,38 @@ print(f"LER: {stats.logical_error_rate:.3e} ± {stats.ler_error_bar():.3e}")
 | Repetition | `RepetitionCode` | Classical benchmark |
 
 All codes are in `lightstim/qec_code/`.
+
+### Test a logical CZ within one toric block
+
+The square toric code encodes two logical qubits. Prepare both in the
+logical plus state and apply one CZ to create a two-qubit graph state.
+Choose one stabilizer per circuit for destructive readout.
+
+```python
+from lightstim.noise.config import NoiseConfig
+from lightstim.protocols import ToricInBlockCZExperiment
+
+noise = NoiseConfig(p_1q=1e-4, p_2q=1e-3, p_idle=1e-4, p_meas=1e-3, p_reset=1e-3)
+for basis in ("XZ", "ZX"):
+    experiment = ToricInBlockCZExperiment(
+        distance=5, basis=basis, rounds=2, scheduling="6tick", noise_params=noise
+    )
+    circuit = experiment.build()
+    assert circuit.num_observables == 1
+    dem = circuit.detector_error_model()
+```
+
+`"XZ"` tests X₀Z₁ and `"ZX"` tests Z₀X₁. Each observable includes the
+syndrome-dependent sign. The example runs two extraction rounds before
+the gate and two after it. A decoded failure rate covers the whole experiment,
+including preparation and readout. Omit `noise_params` for an ideal circuit.
+The default `"6tick"` schedule is recommended. The shorter `"4tick"`
+schedule can reduce circuit distance for the ZX test.
+
+The gate is also available as `in_block_cz` on `ToricCodeLogicalOpSet`.
+It implements [Holmes, Construction 2](https://arxiv.org/pdf/2606.13521#page=12)
+for square tori of distance L ≥ 3. It uses L² disjoint physical CZ gates,
+potentially nonlocal, and a separate tick with L gates each of S and S†.
 
 ### Choose a color-code lattice and layout
 
