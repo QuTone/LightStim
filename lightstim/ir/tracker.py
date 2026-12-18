@@ -19,7 +19,7 @@ from .tracker_roles import BareDressedRoles
 from .tracker_readout import V2ReadoutMixin
 from typing import List, Dict, Tuple, Optional, Set, FrozenSet, Any
 
-# Tag for post-selection: detectors with this tag are used for post-selection filtering
+# A raw postselection check can be a detector or a logical observable.
 POST_SELECT_TAG = "post-select"
 
 # Sentinel for unmeasured stabilizer rows: treated as has_record (stays stabilizer), excluded from detector construction

@@ -114,41 +114,32 @@ class BareDressedRoles:
         emitted immediately when a circuit is available.
         """
         import stim
-        from .tracker_readout import _contains_parity, _insert_parity, _parity_mask
+        from .tracker import POST_SELECT_TAG, _append_detector
+        from .tracker_readout import _ReadoutParities, _parity_mask
 
         s = self.stabilizers
         selected_output = set()
-        existing_selected_parities = None
+        spaces = _ReadoutParities(self, circuit)
         for row, records in zip(selected.matrix, selected.records):
             records = list(records)
             if not row.any():
                 if not records:
                     continue
                 if circuit is not None:
-                    from .tracker import _append_detector
-
-                    if existing_selected_parities is None:
-                        existing_selected_parities = {}
-                        # Builder may pass a buffered round instead of the
-                        # full circuit. Its rec targets still refer to the
-                        # global measurement stream, including earlier rounds.
-                        cursor = self.total_measurements - circuit.num_measurements
-                        for instruction in circuit.flattened():
-                            if instruction.name == "DETECTOR" and instruction.tag == "post-select":
-                                parity = _parity_mask(cursor + target.value
-                                                      for target in instruction.targets_copy())
-                                _insert_parity(existing_selected_parities, parity)
-                            cursor += instruction.num_measurements
                     parity = _parity_mask(records)
-                    if not _contains_parity(existing_selected_parities, parity):
+                    if spaces.contains(parity, selected=True):
+                        continue
+                    args = [stim.target_rec(r - self.total_measurements) for r in records]
+                    logical = spaces.is_logical(parity)
+                    if logical:
+                        circuit.append("OBSERVABLE_INCLUDE", args, self.allocate_observable(),
+                                       tag=POST_SELECT_TAG)
+                    else:
                         coord = (list(measurement_coords[-1])
                                  if measurement_coords is not None and len(measurement_coords)
                                  else [0, 0])
-                        _append_detector(
-                            circuit,
-                            [stim.target_rec(r-self.total_measurements) for r in records],
-                            coord + [0], post_select=True)
-                        _insert_parity(existing_selected_parities, parity)
+                        _append_detector(circuit, args, coord + [0], post_select=True)
+                    spaces.add(parity, observable=logical, postselected=True)
                     continue
                 # A direct reset API has no circuit argument. Keep this exact
                 # record-only constraint for the next readout's PS closure.

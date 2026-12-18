@@ -149,12 +149,13 @@ def test_postselected_sampler_preserves_disjoint_error_correlations():
     assert result["errors"] == result["accepted"]
 
 
-def test_decode_ignores_tags_and_hybrid_honors_them():
-    circ = stim.Circuit("""
-        R 0
+@pytest.mark.parametrize("selection", ["DETECTOR[post-select]", "OBSERVABLE_INCLUDE[post-select](1)"])
+def test_decode_ignores_tags_and_hybrid_honors_them(selection):
+    circ = stim.Circuit(f"""
+        R 0 1
         X_ERROR(0.5) 0
-        M 0
-        DETECTOR[post-select] rec[-1]
+        M 0 1
+        {selection} rec[-2]
         OBSERVABLE_INCLUDE(0) rec[-1]
     """)
     spec = load_config(MEMORY).spec

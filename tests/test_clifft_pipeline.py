@@ -52,14 +52,15 @@ def _pipeline(num_workers=1):
 
 @pytest.mark.parametrize("num_workers", [1, 2])
 @pytest.mark.parametrize("fault_probability", [0, 1])
+@pytest.mark.parametrize("selection", ["DETECTOR[post-select]", "OBSERVABLE_INCLUDE[post-select](1)"])
 @pytest.mark.usefixtures("clifft_python")
-def test_postselection_matches_stim_reference(num_workers, fault_probability):
+def test_postselection_matches_stim_reference(num_workers, fault_probability, selection):
     circuit = stim.Circuit(f"""
         R 0 1
         X 0 1
         E({fault_probability}) X0 X1
         M 0 1
-        DETECTOR[post-select] rec[-2]
+        {selection} rec[-2]
         OBSERVABLE_INCLUDE(0) rec[-1]
     """)
 

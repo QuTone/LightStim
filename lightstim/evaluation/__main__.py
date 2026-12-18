@@ -13,7 +13,11 @@ def _indices(text: str):
 
 
 def _detectors(text: str):
-    if text in ("tagged", "all"):
+    return text if text == "all" else _observables(text)
+
+
+def _observables(text: str):
+    if text == "tagged":
         return text
     return [] if text == "none" else _indices(text)
 
@@ -26,8 +30,8 @@ def main(argv=None):
     common.add_argument("circuit", type=Path)
     common.add_argument("--postselect-detectors", type=_detectors, default="tagged",
                         metavar="tagged|all|none|IDS", help="tagged (default), all, none or comma-separated IDs")
-    common.add_argument("--postselect-observables", type=_indices, default=(), metavar="IDS",
-                        help="comma-separated raw observable IDs")
+    common.add_argument("--postselect-observables", type=_observables, default="tagged",
+                        metavar="tagged|none|IDS", help="tagged (default), none or comma-separated raw observable IDs")
     common.add_argument("--available-measurements", type=int, metavar="N",
                         help="only the first N records are available for hard postselection")
     common.add_argument("--target-observables", type=_indices, metavar="IDS",
