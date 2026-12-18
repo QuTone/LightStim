@@ -49,6 +49,69 @@ def _contains_parity(basis, value):
     return True
 
 
+class _ReadoutParities:
+    """Track the syndrome, total and selected record spaces independently."""
+
+    def __init__(self, tracker, circuit):
+        self.tracker = tracker
+        self.circuit = circuit
+        self.detectors = {}
+        self.relations = {}
+        self.selected = {}
+        self._loaded = False
+
+    def add(self, mask, *, observable, postselected):
+        _insert_parity(self.relations, mask)
+        if not observable:
+            _insert_parity(self.detectors, mask)
+        if postselected:
+            _insert_parity(self.selected, mask)
+
+    def _include_previous(self):
+        from .tracker import POST_SELECT_TAG
+
+        if self._loaded:
+            return
+        self._loaded = True
+        # A buffered round still addresses the global measurement stream.
+        cursor = self.tracker.total_measurements - self.circuit.num_measurements
+        observables = {}
+        selected = set()
+        for op in self.circuit.flattened():
+            if op.name in ("DETECTOR", "OBSERVABLE_INCLUDE"):
+                mask = _parity_mask(cursor + target.value for target in op.targets_copy()
+                                    if target.is_measurement_record_target)
+                if op.name == "DETECTOR":
+                    self.add(mask, observable=False, postselected=op.tag == POST_SELECT_TAG)
+                else:
+                    index = int(op.gate_args_copy()[0])
+                    observables[index] = observables.get(index, 0) ^ mask
+                    if op.tag == POST_SELECT_TAG:
+                        selected.add(index)
+            cursor += op.num_measurements
+        for index, mask in observables.items():
+            self.add(mask, observable=True, postselected=index in selected)
+        for relation in self.tracker.logical_history:
+            _insert_parity(self.relations, _parity_mask(relation.records))
+
+    def contains(self, mask, *, selected=False):
+        # Only scan earlier stages when this call's rows alone fall short.
+        basis = self.selected if selected else self.relations
+        if _contains_parity(basis, mask):
+            return True
+        self._include_previous()
+        return _contains_parity(basis, mask)
+
+    def is_syndrome(self, mask):
+        self._include_previous()
+        return _contains_parity(self.detectors, mask)
+
+    def is_logical(self, mask):
+        self._include_previous()
+        return (_contains_parity(self.relations, mask)
+                and not _contains_parity(self.detectors, mask))
+
+
 def _coordinate_readout_closures(state, known_banks, unknown_logicals, measurements, postselection):
     """Close current native source coordinates without exporting physical state.
 
@@ -285,69 +348,37 @@ class V2ReadoutMixin:
                 return syndrome_coord
             return data_coord
 
-        # A selected closure can also be a logical observable. Its acceptance
-        # parity must still be emitted as a tagged detector, without changing
-        # the protected role or duplicating an already selected detector.
+        from .tracker import POST_SELECT_TAG, _append_detector
+
+        # Selection applies to a parity, independently of its DET/OBS role.
+        # A selected product does not select its individual factors.
         ps_basis = {}
         for parity in ps_closure.detectors.parities:
             _insert_parity(ps_basis, _parity_mask(parity))
         for parity in ps_closure.source_dependencies.records:
             _insert_parity(ps_basis, _parity_mask(parity))
-        emitted_ps = {}
-        emitted_this_call = {}
-        previous_relations = None
-
-        def existing_relation_space():
-            nonlocal previous_relations
-            if previous_relations is None:
-                previous_relations = {}
-                record_cursor = 0
-                observables = {}
-                for instruction in circuit.flattened():
-                    if instruction.name in ("DETECTOR", "OBSERVABLE_INCLUDE"):
-                        parity = _parity_mask(record_cursor + target.value
-                                              for target in instruction.targets_copy()
-                                              if target.is_measurement_record_target)
-                        if instruction.name == "DETECTOR":
-                            _insert_parity(previous_relations, parity)
-                        else:
-                            index = int(instruction.gate_args_copy()[0])
-                            observables[index] = observables.get(index, 0) ^ parity
-                    record_cursor += instruction.num_measurements
-                for parity in observables.values():
-                    _insert_parity(previous_relations, parity)
-                for relation in self.logical_history:
-                    _insert_parity(previous_relations, _parity_mask(relation.records))
-            return previous_relations
+        spaces = _ReadoutParities(self, circuit)
 
         def emit(parity, row, history, *, observable=False, postselected=False,
                  record_only=False):
-            from .tracker import _append_detector
-
             parity = tuple(sorted(parity))
             mask = _parity_mask(parity)
             if not mask:
                 return
-            if record_only and not postselected and (
-                _contains_parity(emitted_this_call, mask)
-                or _contains_parity(existing_relation_space(), mask)
-            ):
+            if record_only and not postselected and spaces.contains(mask):
                 return
             args = [stim.target_rec(record - self.total_measurements) for record in parity]
+            postselected = postselected or _contains_parity(ps_basis, mask)
             if observable:
-                circuit.append("OBSERVABLE_INCLUDE", args, [self.allocate_observable()])
+                circuit.append("OBSERVABLE_INCLUDE", args, [self.allocate_observable()],
+                               tag=POST_SELECT_TAG if postselected else "")
             else:
                 coord = coordinate(row, history)
                 coords = list(coord) + [1]
-                postselected = (postselected or _contains_parity(ps_basis, mask)
-                                or tuple(coords) in self.post_select_detector_coords)
+                postselected = postselected or tuple(coords) in self.post_select_detector_coords
                 _append_detector(circuit, args, coords, post_select=postselected)
                 used_coords.add(coord)
-                if postselected:
-                    _insert_parity(emitted_ps, mask)
-            _insert_parity(emitted_this_call, mask)
-            if previous_relations is not None:
-                _insert_parity(previous_relations, mask)
+            spaces.add(mask, observable=observable, postselected=postselected)
 
         for closures, observable in ((closure.detectors, False), (closure.observables, True)):
             for row, history, parity in zip(closures.rows.matrix, closures.rows.records,
@@ -362,14 +393,20 @@ class V2ReadoutMixin:
             emit(parity, zero, parity, record_only=True)
         for parity in closure.source_dependencies.records:
             emit(parity, zero, parity, observable=True, record_only=True)
+
+        def emit_selected_product(parity, row, history):
+            mask = _parity_mask(parity)
+            if not spaces.contains(mask, selected=True):
+                # A logical product omitted by the preferred basis still
+                # needs its own selected OBS, without exposing it as syndrome.
+                emit(parity, row, history, observable=spaces.is_logical(mask), postselected=True)
+
         for row, history, parity in zip(ps_closure.detectors.rows.matrix,
                                         ps_closure.detectors.rows.records,
                                         ps_closure.detectors.parities):
-            if not _contains_parity(emitted_ps, _parity_mask(parity)):
-                emit(parity, row, history, postselected=True)
+            emit_selected_product(parity, row, history)
         for parity in ps_closure.source_dependencies.records:
-            if not _contains_parity(emitted_ps, _parity_mask(parity)):
-                emit(parity, zero, parity, postselected=True)
+            emit_selected_product(parity, zero, parity)
 
         # C. Fold the measured Pauli factors into their actual fresh records.
         # This supports arbitrary commuting readout spans as well as ordinary
@@ -393,11 +430,11 @@ class V2ReadoutMixin:
         ps_matrix = ps_matrix[ps_survivors]
         ps_records = [ps_records[index] for index in ps_survivors]
 
-        # Preserve exact surviving PS constraints before the ordinary S
-        # complement. Native folds retain physical-column canonical residues;
-        # only closure and source dependency algebra is coordinate invariant.
+        # Reduce the ordinary state first. A selected product can fold to the
+        # same Pauli as a bare check with a different logical record history.
+        # Giving the selected row priority would leak that history into DET.
         if record_state is not None:
-            from ..utils.cpp._pauli_backend_cpp import PackedRows, PackedBasis
+            from ..utils.cpp._pauli_backend_cpp import PackedBasis
 
             stab_rows, stab_records = record_state.fold_rows(
                 stab_indices, measured, measurements.records)
@@ -405,15 +442,11 @@ class V2ReadoutMixin:
                 log_indices, measured, measurements.records)
             stab_order = ([i for i, records in enumerate(stab_records) if all(r >= 0 for r in records)]
                           + [i for i, records in enumerate(stab_records) if any(r < 0 for r in records)])
-            ps_rows = PackedRows(ps_matrix)
-            candidates = ps_rows.combined(stab_rows.select(stab_order))
-            additional = [index - len(ps_rows) for index in PackedBasis(candidates).selected
-                          if index >= len(ps_rows)]
-            chosen_stabs = [stab_order[index] for index in additional]
-            final_stabs = ps_rows.combined(stab_rows.select(chosen_stabs))
+            chosen_stabs = [stab_order[i] for i in PackedBasis(stab_rows.select(stab_order)).selected]
+            final_stabs = stab_rows.select(chosen_stabs)
             chosen_logicals = PackedBasis(log_rows).selected
             final_logs = log_rows.select(chosen_logicals)
-            final_records = (ps_records + [stab_records[index] for index in chosen_stabs]
+            final_records = ([stab_records[index] for index in chosen_stabs]
                              + [log_records[index] for index in chosen_logicals])
             record_state.adopt_physical(final_stabs.combined(final_logs), final_records)
             self._record_state = record_state
@@ -425,16 +458,13 @@ class V2ReadoutMixin:
                                            [full.records[index] for index in log_indices])
             stab_order = ([i for i, records in enumerate(stab_records) if all(r >= 0 for r in records)]
                           + [i for i, records in enumerate(stab_records) if any(r < 0 for r in records)])
-            candidates = np.vstack([ps_matrix, stab_matrix[stab_order]])
-            additional = [index - len(ps_matrix) for index in independent_row_indices(candidates)
-                          if index >= len(ps_matrix)]
-            chosen_stabs = [stab_order[index] for index in additional]
-            self.stabilizers.matrix = np.vstack([ps_matrix, stab_matrix[chosen_stabs]])
-            self.stabilizers.records = ps_records + [stab_records[index] for index in chosen_stabs]
+            chosen_stabs = [stab_order[i] for i in independent_row_indices(stab_matrix[stab_order])]
+            self.stabilizers.matrix = stab_matrix[chosen_stabs]
+            self.stabilizers.records = [stab_records[index] for index in chosen_stabs]
             chosen_logicals = independent_row_indices(log_matrix)
             self.logicals.matrix = log_matrix[chosen_logicals]
             self.logicals.records = [log_records[index] for index in chosen_logicals]
-        self.post_select_row_indices = set(range(len(ps_matrix)))
+        self.post_select_row_indices = set()
         self._classified_stabilizer_rows = set(range(self.stabilizers.count))
         self.stabilizer_with_logical_components = set()
         self._gauge_logical_vectors = []
@@ -443,3 +473,6 @@ class V2ReadoutMixin:
         # Reclassify the full surviving S/L span after extracting relations
         # with their pre-readout roles. A folded logical row can now be bare.
         self._v2_reclassify_after_readout(reduce_modulo(active, measured))
+        if ps_survivors:
+            self._v2_restore_postselection(Rows(ps_matrix, ps_records), circuit=circuit)
+            self._v2_rebuild_absorbed()

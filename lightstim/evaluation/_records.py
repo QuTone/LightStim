@@ -41,6 +41,7 @@ class RecordIndex:
     tagged_detectors: tuple[int, ...]
     measurement_gates: tuple[str, ...]
     live_boundary: int | None
+    tagged_observables: tuple[int, ...] = ()
 
     def audit(
         self,
@@ -132,6 +133,7 @@ def analyze_records(circuit: stim.Circuit, *, max_work: int = 2_000_000) -> Reco
     detectors = []
     observables = {}
     tagged = []
+    tagged_observables = set()
     live_boundary = None
 
     def visit(block):
@@ -167,6 +169,8 @@ def analyze_records(circuit: stim.Circuit, *, max_work: int = 2_000_000) -> Reco
                 detectors.append(tuple(sorted(parity)))
             elif op.name == "OBSERVABLE_INCLUDE":
                 index = int(op.gate_args_copy()[0])
+                if op.tag == DEFAULT_POST_SELECT_TAG:
+                    tagged_observables.add(index)
                 observables.setdefault(index, set()).symmetric_difference_update(parity)
             if op.num_measurements:
                 measurement_gates.extend([op.name] * op.num_measurements)
@@ -175,5 +179,5 @@ def analyze_records(circuit: stim.Circuit, *, max_work: int = 2_000_000) -> Reco
     return RecordIndex(
         len(measurement_gates), tuple(detectors),
         {k: tuple(sorted(v)) for k, v in observables.items()}, tuple(tagged),
-        tuple(measurement_gates), live_boundary,
+        tuple(measurement_gates), live_boundary, tuple(sorted(tagged_observables)),
     )

@@ -114,6 +114,70 @@ def test_equivalent_selection_preserves_tags_without_warning():
     assert not Evaluation.from_stim(circuit, postselect_detectors="all").verify().overrides_tags
 
 
+def test_observable_tag_selects_final_xor_including_untagged_fragments():
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            M 0
+            OBSERVABLE_INCLUDE[post-select](3) rec[-1]
+        }
+        DETECTOR[post-select] rec[-1]
+        TICK[live-boundary]
+        M 1 2
+        OBSERVABLE_INCLUDE(3) rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    ev = Evaluation(circuit, target_observables=[0])
+    assert ev.inspect().tagged_observables == (3,)
+    assert ev.inspect().observable_records[3] == (0, 1, 2)
+    assert ev.audit_acceptance().violations == (RecordViolation("observable", 3, 2, "M"),)
+    circuit.append("OBSERVABLE_INCLUDE", [stim.target_rec(-2)], 3)
+    report = Evaluation(circuit, target_observables=[0], postselect_observables=[3]).verify()
+    assert report.direct_postselection.status == "ok"
+    assert report.postselect_detectors == (0,)
+    assert not report.overrides_tags
+    with pytest.raises(ValueError, match="postselect_observables"):
+        Evaluation(circuit, postselect_observables="all")
+
+
+@pytest.mark.parametrize("decoder", [None, "pymatching"])
+def test_raw_observable_tag_override_is_independent_of_detectors(decoder):
+    circuit = stim.Circuit("""
+        M 0
+        DETECTOR[post-select] rec[-1]
+        X_ERROR(1) 1
+        M !1 2
+        OBSERVABLE_INCLUDE[post-select](0) rec[-2]
+        OBSERVABLE_INCLUDE(1) rec[-1]
+    """)
+    ev = Evaluation(circuit, target_observables=[1])
+    report = ev.verify()
+    assert report.observable_references[0]
+    assert report.postselect_observables == report.tagged_observables == (0,)
+    assert report.observable_postselect_source == "tagged"
+    assert ev.run(shots=8, decoder=decoder).metrics.accepted == 0
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        result = Evaluation(circuit, postselect_observables=[], target_observables=[1]).run(
+            shots=8, decoder=decoder)
+    assert result.metrics.accepted == 8
+    assert result.verification.postselect_detectors == (0,)
+    assert result.verification.observable_postselect_source == "explicit"
+    assert result.verification.overrides_tags
+    with pytest.warns(UserWarning, match="filters scoring targets"):
+        Evaluation(circuit).verify()
+
+
+def test_cli_observable_tags_and_explicit_none(tmp_path, capsys):
+    path = tmp_path / "selection.stim"
+    path.write_text("X_ERROR(1) 0\nM 0 1\nOBSERVABLE_INCLUDE[post-select](0) rec[-2]\n"
+                    "OBSERVABLE_INCLUDE(1) rec[-1]\n")
+    args = ["run", str(path), "--shots", "4", "--decoder", "none", "--target-observables", "1"]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["accepted"] == 0
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        assert main([*args, "--postselect-observables", "none"]) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["accepted"] == 4
+
+
 def test_cli_uses_the_same_selection_for_audit_and_sampling(tmp_path, capsys):
     path = tmp_path / "marked.stim"
     path.write_text(str(_boundary_example()).replace("TICK", "TICK[live-boundary]")

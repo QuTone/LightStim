@@ -19,7 +19,7 @@ from .tracker_roles import BareDressedRoles
 from .tracker_readout import V2ReadoutMixin
 from typing import List, Dict, Tuple, Optional, Set, FrozenSet, Any
 
-# Tag for post-selection: detectors with this tag are used for post-selection filtering
+# A raw postselection check can be a detector or a logical observable.
 POST_SELECT_TAG = "post-select"
 
 # Sentinel for unmeasured stabilizer rows: treated as has_record (stays stabilizer), excluded from detector construction
@@ -2031,10 +2031,14 @@ class SyndromeTracker(BareDressedRoles, V2ReadoutMixin):
             return
 
         promoted_set = set(promoted_indices)
+        # Selection is indexed by S. Keep a redundant dressed representative
+        # when a selected row moves to L so its acceptance condition survives.
+        selected_promotions = (promoted_set & self.post_select_row_indices
+                               if self.logical_tracking == "slabs" else set())
         kept_indices = [
             idx
             for idx in range(self.stabilizers.count)
-            if idx not in promoted_set
+            if idx not in promoted_set or idx in selected_promotions
         ]
         promoted_matrix = self.stabilizers.matrix[promoted_indices]
         promoted_records = [
@@ -2061,9 +2065,10 @@ class SyndromeTracker(BareDressedRoles, V2ReadoutMixin):
             if idx in old_to_new
         }
         self._dressed_stabilizer_rows = {
-            old_to_new[idx] for idx in self._dressed_stabilizer_rows
+            old_to_new[idx] for idx in self._dressed_stabilizer_rows | selected_promotions
             if idx in old_to_new
         }
+        self._classified_stabilizer_rows.update(old_to_new[i] for i in selected_promotions)
         if kept_indices:
             self.stabilizers.matrix = self.stabilizers.matrix[kept_indices]
         else:
