@@ -265,6 +265,35 @@ def test_v2_selects_only_the_product_and_preserves_its_role(dressed):
     _assert_complete(tracker, circuit)
 
 
+@pytest.mark.parametrize("rounds", [1, 3])
+def test_surface_initial_selection_survives_promotion_to_logical(rounds):
+    from lightstim.ir.builder import CircuitBuilder
+    from lightstim.ir.qec_system import QECSystem
+    from lightstim.qec_code.surface_code.rotated import (
+        RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
+    )
+
+    system = QECSystem()
+    system.add_patch(RotatedSurfaceCode(distance=3), name="A")
+    tracker = SyndromeTracker(system.num_qubits, expected_num_logicals=1)
+    builder = CircuitBuilder(tracker, system)
+    data = {q: "Z" for q in system.data_indices}
+    builder.initialize(data, n=system.num_qubits)
+    # Of the selected Z preparations, only their logical product survives
+    # the first X checks. Promotion must preserve this exact selection.
+    tracker.post_select_row_indices = {0, 1, 2}
+    builder.apply_syndrome_extraction(RotatedSurfaceCodeExtractionBlock(system).circuit,
+                                      rounds=rounds)
+    builder.apply_data_readout(data)
+    circuit = builder.to_stim_circuit()
+    _assert_complete(tracker, circuit)
+    _, detectors, observables = _annotations(circuit)
+    assert observables == [0b111 << (circuit.num_measurements - 9)]
+    assert len(_basis(detectors)) == len(detectors) == 8 * rounds
+    assert len(_basis(detectors + observables)) == len(detectors) + 1
+    assert [op.name for op in circuit if op.tag == "post-select"] == ["OBSERVABLE_INCLUDE"]
+
+
 @pytest.mark.parametrize("z_only", [False, True])
 def test_builder_preserves_selected_logical_at_surface_readout(z_only):
     from lightstim.ir.builder import CircuitBuilder
