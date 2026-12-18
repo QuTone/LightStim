@@ -34,6 +34,8 @@ def main(argv=None):
                         help="comma-separated scoring IDs (default: all declared)")
     common.add_argument("--observable-failure-mode", choices=("any", "parity"), default="any")
     actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling")
+    coverage = actions.add_parser("verify-completeness", help="audit all fixed-input parity relations")
+    coverage.add_argument("circuit", type=Path)
     run = actions.add_parser("run", parents=[common], help="verify, then sample a fixed number of attempts")
     run.add_argument("--shots", type=int, required=True)
     run.add_argument("--sampler", default="stim", choices=("stim", "clifft"))
@@ -42,6 +44,10 @@ def main(argv=None):
     run.add_argument("--batch-size", type=int, default=10_000)
     args = parser.parse_args(argv)
     try:
+        if args.action == "verify-completeness":
+            coverage_report = Evaluation.from_stim(args.circuit).verify_completeness()
+            print(json.dumps(asdict(coverage_report), allow_nan=False))
+            return int(not coverage_report.complete)
         evaluation = Evaluation.from_stim(
             args.circuit, postselect_detectors=args.postselect_detectors,
             postselect_observables=args.postselect_observables,

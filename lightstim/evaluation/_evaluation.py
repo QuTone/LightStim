@@ -18,6 +18,7 @@ from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeli
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.decoder_backend._sampling import _compile_sampler
 
+from ._completeness import CompletenessReport, check_completeness
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
 
 
@@ -199,6 +200,15 @@ class Evaluation:
             target_observables=self._targets, observable_failure_mode=self._failure_mode,
             available_measurements=self._available, direct_postselection=audit,
         )
+
+    def verify_completeness(self) -> CompletenessReport:
+        """Check all DET and OBS against fixed-input, noiseless Stim flows.
+
+        Independent of postselection and scoring settings. Non-deterministic
+        annotations raise ValueError. Uncovered parities are reported without
+        assigning them to detectors or logical observables.
+        """
+        return check_completeness(self._circuit, self._index)
 
     def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
