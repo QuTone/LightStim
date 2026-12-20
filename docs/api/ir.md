@@ -1199,15 +1199,17 @@ readout="Y")` packages injection and readout. `post_select_mode` is
 ### Z-Z lattice surgery
 
 ```python
-from lightstim.qec_code.color_code import ColorCodeZZSurgeryCoupler, MirroredColorCode
+from lightstim.qec_code.color_code import ColorCode, ColorCodeWithFlag, ColorCodeZZSurgeryCoupler
 
 system.add_patch(ColorCodeWithFlag(distance=5), name="magic", offset=(0, 3))
-system.add_patch(MirroredColorCode(distance=5), name="compute")
+system.add_patch(ColorCode(distance=5, mirrored=True), name="compute")
 system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["compute", "magic"], name="zz")
 ```
 
-`MirroredColorCode` reflects a patch through `y -> -y` so its base edge faces
-the other patch. The coupler gauges the logical Z_A Z_B measurement over a
+`mirrored=True` reflects a superdense `ColorCode` through `y -> -y` before
+translation, preserving qubit IDs and extraction order. Mirror the compute
+patch so its base edge faces the unmirrored injection patch. The coupler
+gauges the logical Z_A Z_B measurement over a
 ladder of `3d - 2` data qubits, with `d - 1` rail qubits next to each patch and
 `d` rung qubits between them. Its checks use `3d - 1` additional syndrome
 qubits. Gauss-law checks `Z_v Z_rung Z_rail[v-1] Z_rail[v]` run on

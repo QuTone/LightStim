@@ -72,6 +72,14 @@ def test_plan_geometry(distance):
         assert ancilla not in patch.syndrome_indices_x | patch.syndrome_indices_z
 
 
+def test_injection_requires_unmirrored_seed():
+    with pytest.raises(ValueError, match="mirrored=False"):
+        ColorCodeWithFlag(distance=3, mirrored=True)
+    patch = QECSystem().add_patch(ColorCode(distance=3, mirrored=True), name="p")
+    with pytest.raises(ValueError, match="mirrored=False"):
+        ColorCodeRZZInjectionPlan.from_patch(patch, flag=False)
+
+
 def test_plan_requires_flag_patch():
     system = QECSystem()
     patch = system.add_patch(ColorCode(distance=3), name="p")

@@ -35,7 +35,6 @@ from lightstim.qec_code.color_code import (
     ColorCodeSurgeryBlock,
     ColorCodeWithFlag,
     ColorCodeZZSurgeryCoupler,
-    MirroredColorCode,
 )
 
 
@@ -105,15 +104,16 @@ class ColorMagicTeleportationExperiment(QECExperiment):
         magic = self.system.add_patch(
             magic_class(distance=self.distance, layout="superdense"), name="magic", offset=(0, 3))
         compute = self.system.add_patch(
-            MirroredColorCode(distance=self.distance, layout="superdense"), name="compute")
+            ColorCode(distance=self.distance, layout="superdense", mirrored=True), name="compute")
         self.system.register_coupler(
             ColorCodeZZSurgeryCoupler(), patch_names=["compute", "magic"], name="zz")
         self.magic_patch, self.compute_patch = magic, compute
 
         self._setup_experiment()
         op_set = ColorCodeLogicalOpSet()
-        self.logical_executor.register_op_set(magic_class, op_set)
-        self.logical_executor.register_op_set(MirroredColorCode, op_set)
+        self.logical_executor.register_op_set(ColorCode, op_set)
+        if self.flag:
+            self.logical_executor.register_op_set(ColorCodeWithFlag, op_set)
         self.builder.write_coordinates()
         builder = self.builder
 

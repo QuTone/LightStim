@@ -39,8 +39,8 @@ class ColorCodeWithFlag(ColorCode):
 
     def _process_params(self):
         super()._process_params()
-        if self.layout != "superdense":
-            raise ValueError("ColorCodeWithFlag requires layout='superdense'.")
+        if self.layout != "superdense" or self.mirrored:
+            raise ValueError("ColorCodeWithFlag requires layout='superdense' and mirrored=False.")
 
     def build(self):
         super().build()
@@ -70,8 +70,8 @@ class ColorCodeRZZInjectionPlan:
     def from_patch(cls, patch, flag: bool = True, method: str = "rzz") -> "ColorCodeRZZInjectionPlan":
         if method not in INJECTION_METHODS:
             raise ValueError(f"Unknown injection method {method!r}; expected one of {INJECTION_METHODS}.")
-        if not isinstance(patch, ColorCode) or patch.layout != "superdense":
-            raise ValueError("RZZ injection requires a superdense ColorCode patch.")
+        if not isinstance(patch, ColorCode) or patch.layout != "superdense" or patch.mirrored:
+            raise ValueError("RZZ injection requires a superdense ColorCode patch with mirrored=False.")
         coords = patch.qubit_coords
         data = sorted(patch.data_indices)
         corner = min(data, key=lambda i: tuple(coords[i]))

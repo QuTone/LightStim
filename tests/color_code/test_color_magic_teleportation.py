@@ -24,7 +24,6 @@ from lightstim.qec_code.color_code import (
     ColorCode,
     ColorCodeSurgeryBlock,
     ColorCodeZZSurgeryCoupler,
-    MirroredColorCode,
 )
 
 pytestmark = pytest.mark.smoke
@@ -49,7 +48,7 @@ def raw_observable(circuit, shots=200):
 def surgery_circuit(distance, basis):
     """Two patches initialized in ``basis``, merged for Z_A Z_B, split and read out; returns the builder."""
     system = QECSystem()
-    system.add_patch(MirroredColorCode(distance=distance), name="lower")
+    system.add_patch(ColorCode(distance=distance, mirrored=True), name="lower")
     system.add_patch(ColorCode(distance=distance), name="upper", offset=(0, 3))
     system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["lower", "upper"], name="zz")
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, expected_num_logicals=system.num_logicals), system)
@@ -88,8 +87,9 @@ def circuit_distance(builder, p=1e-3):
 @pytest.mark.parametrize("offset", [(0, 0), (0.1, -0.2)])
 def test_mirrored_layout_preserves_schedule_slots(offset):
     original = ColorCode(distance=5)
-    patch = MirroredColorCode(distance=5)
-    patch.shift_coords(*offset)
+    patch = ColorCode(distance=5, mirrored=True, shift=offset)
+    assert patch.mirrored and not original.mirrored
+    assert patch.shift == offset
     assert patch.qubit_coords == {
         q: patch.snap_coord((x + offset[0], -y + offset[1]))
         for q, (x, y) in original.qubit_coords.items()
@@ -114,8 +114,10 @@ def test_mirrored_layout_preserves_schedule_slots(offset):
 @pytest.mark.parametrize("distance", [3, 5])
 def test_ladder_at_fractional_offset(distance):
     system = QECSystem()
-    system.add_patch(MirroredColorCode(distance=distance), name="lower", offset=(0.1, 0.2))
-    system.add_patch(ColorCode(distance=distance), name="upper", offset=(0.1, 3.2))
+    upper = system.add_patch(ColorCode(distance=distance), name="upper", offset=(0.1, 3.2))
+    lower = system.add_patch(ColorCode(distance=distance, mirrored=True), name="lower", offset=(0.1, 0.2))
+    for patch in (upper, lower):
+        assert set(patch.lattice.data_coords) == set(patch.data_coords)
     system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["lower", "upper"], name="zz")
     ladder = system.coupler_patches["zz"]
     assert len(ladder.data_indices) == 3 * distance - 2
@@ -207,7 +209,7 @@ def test_teleportation_uses_each_qubit_at_most_once_per_tick(injection):
 
 def test_experiment_options():
     with pytest.raises(ValueError, match="superdense"):
-        MirroredColorCode(distance=3, layout="raw")
+        ColorCode(distance=3, layout="raw", mirrored=True)
     with pytest.raises(ValueError, match="injection"):
         ColorMagicTeleportationExperiment(injection="magic")
     with pytest.raises(ValueError, match="odd"):

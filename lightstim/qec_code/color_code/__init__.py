@@ -10,7 +10,7 @@ from .rzz_injection import (
     ColorCodeWithFlag,
     to_clifft_text,
 )
-from .surgery import ColorCodeZZSurgeryCoupler, MirroredColorCode
+from .surgery import ColorCodeZZSurgeryCoupler
 from .SE_block import (
     ColorCodeBellFlaggingBlock,
     ColorCodeBellMultiplexingBlock,
@@ -36,7 +36,6 @@ __all__ = [
     "ColorCodeRZZInjectionPlan",
     "ColorCodeWithFlag",
     "ColorCodeZZSurgeryCoupler",
-    "MirroredColorCode",
     "RZZ_STANDIN_TAG",
     "RZ_STANDIN_TAG",
     "INJECTION_METHODS",

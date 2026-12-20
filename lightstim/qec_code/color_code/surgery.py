@@ -17,79 +17,14 @@ merged -> original X check transition detectors) and restores the original check
 gauging qubits has distance 1 against timelike faults; the ladder does not.
 """
 
-from dataclasses import replace
-
 from lightstim.ir.coupler import LogicalCouplerProtocol
-
-from .code_patch import ColorCode
-
-
-class MirroredColorCode(ColorCode):
-    """A superdense color code reflected through y -> -y, so its base edge can face an unmirrored patch."""
-
-    def _process_params(self):
-        super()._process_params()
-        if self.layout != "superdense":
-            raise ValueError("MirroredColorCode requires layout='superdense'.")
-
-    def build(self):
-        super().build()
-
-        def mirror(coord):
-            return self.snap_coord((coord[0], -coord[1]))
-
-        self.qubit_coords = {i: mirror(coord) for i, coord in self.qubit_coords.items()}
-        self.index_map = {pos: i for i, pos in self.qubit_coords.items()}
-        self._rebuild_grid_map()
-        for stab in self.stabilizers:
-            if "syn_idx" in stab:
-                stab["syn_coord"] = self.qubit_coords[stab["syn_idx"]]
-        self._transform_layout(mirror)
-
-    def shift_coords(self, dx, dy):
-        super().shift_coords(dx, dy)
-        if dx or dy:
-            self._transform_layout(lambda c: self.snap_coord((c[0] + dx, c[1] + dy)))
-
-    def _transform_layout(self, transform):
-        """Keep the original qubit IDs and extraction slots when moving the geometry."""
-        def transformed(coords):
-            return tuple(transform(c) if c is not None else None for c in coords)
-
-        self.lattice = replace(
-            self.lattice,
-            positions=transformed(self.lattice.positions),
-            data_coords=transformed(self.lattice.data_coords),
-            candidate_face_coords=transformed(self.lattice.candidate_face_coords),
-            faces=tuple(
-                replace(
-                    face,
-                    center=transform(face.center),
-                    ordered_data_coords=transformed(face.ordered_data_coords),
-                    x_measurement_coord=transform(face.x_measurement_coord),
-                    z_measurement_coord=transform(face.z_measurement_coord),
-                )
-                for face in self.lattice.faces
-            ),
-        )
-        self.tiles = list(self._make_tiles(self.lattice))
-        by_measurement = {tile.measurement_coord: tile for tile in self.tiles}
-        for face in self.faces:
-            face["center"] = transform(face["center"])
-            for basis in ("x", "z"):
-                coord = self.qubit_coords[face[f"{basis}_ancilla_idx"]]
-                face[f"{basis}_ancilla_coord"] = coord
-                face[f"{basis}_tile"] = by_measurement[coord]
-            face["data_neighbors"] = [
-                None if n is None else (self.qubit_coords[n[1]], n[1]) for n in face["data_neighbors"]
-            ]
 
 
 class ColorCodeZZSurgeryCoupler(LogicalCouplerProtocol):
     """Gauged Z_A Z_B measurement between two facing color-code patches (see the module docstring).
 
     Register with ``system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=[lower, upper])``
-    where ``lower`` is mirrored (``MirroredColorCode``) and ``upper`` offset above it so the base
+    where ``lower`` is mirrored (``mirrored=True``) and ``upper`` offset above it so the base
     edges face each other with free rows between them.
     """
 
@@ -162,4 +97,4 @@ class ColorCodeZZSurgeryCoupler(LogicalCouplerProtocol):
                 cp.conflicting_stabilizer_coords.add(stab["syn_coord"])
 
 
-__all__ = ["MirroredColorCode", "ColorCodeZZSurgeryCoupler"]
+__all__ = ["ColorCodeZZSurgeryCoupler"]
