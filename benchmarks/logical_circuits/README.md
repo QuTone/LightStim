@@ -91,9 +91,13 @@ PYTHONPATH=. venv/bin/python benchmarks/logical_circuits/run_logical_circuits.py
 
 The formal S-gate benchmark defaults to `unrotated_sc` with `logical_gate`
 resource-state preparation. `inject` is available for explicit comparisons, but
-it is a non-FT resource-state preparation path. Rotated/injection variants are
-kept as protocol/notebook smoke demos until rotated logical S/S† provides a
-fault-tolerant verification path.
+it is a non-FT resource-state preparation path. The rotated experiment
+requires `inject`. It verifies logical Y with an ideal dynamical S† round
+on the output patch followed by X readout. Physical readout and injection
+remain subject to the configured noise model. Use BP+OSD for the rotated
+experiment because the detector error model can contain non-graphlike terms.
+A single round of ZZ surgery does not protect the joint parity against a
+measurement error.
 
 > **Decoder guidance**: Bell teleportation (TG protocol) and TG distillation produce
 > hyperedge DEMs. Use `mle-ilp` for an exact small-instance reference, `mwpf`
