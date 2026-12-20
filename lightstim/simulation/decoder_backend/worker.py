@@ -30,13 +30,15 @@ def _decode_worker_cpu(
     completed_counter=None,
     allow_gauge_detectors: bool = False,
     *,
+    pre_decode_counter=None,
     sampler_backend: str = "stim",
     seed: int = 0,
     observable_failure_mode: str = "any",
 ) -> None:
     """
     Single worker process: reserve shots -> sample -> post-select -> decode.
-    Updates shared counters (shots_counter, post_counter, errors_counter) under lock.
+    Updates shared counters under lock. pre_decode_counter tracks raw passes
+    independently of decoder flags and corrected observable filters.
 
     ``shots_counter`` reserves work units up front (before decoding) to cap total
     shots and prevent large overshoot when many workers race near max_shots.
@@ -106,6 +108,8 @@ def _decode_worker_cpu(
                 on_decode_failure=on_decode_failure,
             )
             with lock:
+                if pre_decode_counter is not None:
+                    pre_decode_counter.value += kept
                 post_counter.value += batch_kept
                 errors_counter.value += batch_errors
                 if completed_counter is not None:

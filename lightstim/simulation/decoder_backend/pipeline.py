@@ -228,6 +228,7 @@ class SimulationPipeline:
         # This avoids Manager proxy IPC overhead under high worker counts.
         shots_counter = mp.Value("q", 0)      # reserved work (caps overshoot)
         completed_counter = mp.Value("q", 0)  # decoded work (drives progress/stats)
+        pre_decode_counter = mp.Value("q", 0)
         post_counter = mp.Value("q", 0)
         errors_counter = mp.Value("q", 0)
         lock = mp.Lock()
@@ -258,6 +259,7 @@ class SimulationPipeline:
                     completed_counter,
                 ),
                 kwargs={
+                    "pre_decode_counter": pre_decode_counter,
                     "allow_gauge_detectors": self.config.allow_gauge_detectors,
                     "sampler_backend": self.config.sampler_backend,
                     "seed": self.config.seed,
@@ -298,6 +300,7 @@ class SimulationPipeline:
         reporter.emit(final_snapshot, final=True)
         return SimulationStats(
             shots=completed_counter.value,
+            pre_decode_shots=pre_decode_counter.value,
             post_selected_shots=post_counter.value,
             errors=errors_counter.value,
             seconds=elapsed,
@@ -331,6 +334,7 @@ class SimulationPipeline:
         compiled = decoder_instance.compile_decoder_for_dem(dem=dem)
 
         total_shots = 0
+        pre_decode_shots = 0
         post_selected_shots = 0
         errors = 0
         batch_size = self.config.batch_size
@@ -349,6 +353,7 @@ class SimulationPipeline:
                     post_select_observable_indices=post_observables,
                 )
                 kept = det_filtered.shape[0]
+                pre_decode_shots += kept
                 if kept == 0:
                     reporter.emit(
                         self._build_snapshot(
@@ -403,6 +408,7 @@ class SimulationPipeline:
         )
         return SimulationStats(
             shots=total_shots,
+            pre_decode_shots=pre_decode_shots,
             post_selected_shots=post_selected_shots,
             errors=errors,
             seconds=elapsed,

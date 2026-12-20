@@ -154,7 +154,12 @@ class PipelineConfig:
 
 @dataclass
 class SimulationStats:
-    """Statistics from a single simulation run."""
+    """Statistics from a single simulation run.
+
+    pre_decode_shots counts shots passing detector and raw observable
+    filters. post_selected_shots counts those still scored after decoding,
+    including any corrected observable filters and decoder failure policy.
+    """
 
     shots: int
     post_selected_shots: int
@@ -162,6 +167,7 @@ class SimulationStats:
     seconds: float
     decoder: str
     json_metadata: Dict[str, Any]
+    pre_decode_shots: Optional[int] = None
 
     @property
     def post_selection_rate(self) -> float:

@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from lightstim.protocols.memory import MemoryExperiment
 
 
+_EvaluationMode = Literal["diagnostic", "live"]
+
+
 def _circuit_digest(circuit: stim.Circuit) -> str:
     # Stim text rounds floating-point arguments. Include their full values for
     # in-memory inputs so nearby physical error rates have distinct digests.
@@ -66,15 +69,27 @@ class VerificationReport:
     direct_postselection: AcceptanceAudit
     tagged_observables: tuple[int, ...] = ()
     observable_postselect_source: Literal["tagged", "explicit"] = "explicit"
+    evaluation_mode: _EvaluationMode = "diagnostic"
 
 
 @dataclass(frozen=True)
 class EvaluationMetrics:
-    """Final retained-shot counts, including the decoder's failure policy."""
+    """Counts for one evaluation.
+
+    In diagnostic mode accepted counts the final retained shots. In live
+    mode it counts shots passing hard postselection before decoding. A
+    decoder failure discarded during scoring then contributes to unscored.
+    """
 
     shots: int
     accepted: int
     errors: int
+    unscored: int = 0
+
+    @property
+    def scored(self) -> int:
+        """Accepted shots in the logical error rate denominator."""
+        return self.accepted - self.unscored
 
     @property
     def acceptance_rate(self) -> float:
@@ -82,7 +97,7 @@ class EvaluationMetrics:
 
     @property
     def logical_error_rate(self) -> float | None:
-        return self.errors / self.accepted if self.accepted else None
+        return self.errors / self.scored if self.scored else None
 
 
 @dataclass(frozen=True)
@@ -211,15 +226,30 @@ class Evaluation:
         """Check direct record availability without sampling or decoding."""
         return self._audit
 
-    def verify(self) -> VerificationReport:
-        """Require deterministic ideal annotations and warn about late records.
+    def verify(self, *, evaluation_mode: _EvaluationMode = "diagnostic") -> VerificationReport:
+        """Check deterministic ideal annotations and postselection inputs.
 
         Stim raises ValueError for a nondeterministic detector or observable.
         A deterministic reference parity may be either zero or one.
+        Diagnostic mode warns about late postselection inputs. Live mode
+        requires a known boundary and rejects late inputs. Both modes allow
+        terminal records for final scoring, including decoder predictions.
         """
+        if evaluation_mode not in ("diagnostic", "live"):
+            raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
+        audit = self.audit_acceptance()
+        if evaluation_mode == "live":
+            if audit.status == "unknown":
+                raise ValueError(
+                    "Live postselection requires TICK[live-boundary] or available_measurements"
+                )
+            if audit.violations:
+                raise ValueError(
+                    f"Live postselection on {audit.violations[0]} "
+                    f"before it is available (available_measurements={self._available})."
+                )
         self._circuit.without_noise().detector_error_model(allow_gauge_detectors=False)
         _, references = self._circuit.reference_detector_and_observable_signs()
-        audit = self.audit_acceptance()
         tagged = self._index.tagged_detectors
         tagged_obs = self._index.tagged_observables
         overrides_det = bool(tagged) and set(tagged) != set(self._detectors)
@@ -261,6 +291,7 @@ class Evaluation:
             postselect_detectors=self._detectors, postselect_observables=self._observables,
             target_observables=self._targets, observable_failure_mode=self._failure_mode,
             available_measurements=self._available, direct_postselection=audit,
+            evaluation_mode=evaluation_mode,
         )
 
     def verify_completeness(self) -> CompletenessReport:
@@ -319,11 +350,15 @@ class Evaluation:
         self, *, shots: int, sampler: Literal["stim", "clifft"] = "stim",
         decoder: str | DecoderConfig | None = "pymatching",
         seed: int = 0, batch_size: int = 10_000,
+        evaluation_mode: _EvaluationMode = "diagnostic",
     ) -> EvaluationResult:
         """Verify and run a fixed number of attempts with one worker.
 
         Use decoder=None to score raw flips after hard postselection.
         The source circuit's noise model is used unchanged.
+        In live mode the acceptance decision uses only records available
+        at the boundary. The decoder still sees the full syndrome for
+        scoring. Its discard policy can reduce scored but never accepted.
         """
         if any(type(v) is not int or v < 1 for v in (shots, batch_size)):
             raise ValueError("shots and batch_size must be positive integers")
@@ -331,7 +366,7 @@ class Evaluation:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if not self._targets:
             raise ValueError("Scoring requires at least one target observable")
-        verification = self.verify()
+        verification = self.verify(evaluation_mode=evaluation_mode)
         if decoder is None:
             metrics = self._sample_raw(shots, sampler, seed, batch_size)
         else:
@@ -348,5 +383,17 @@ class Evaluation:
                 post_select_observable_indices=list(self._observables),
             )
             stats = pipeline.run(self._circuit)
-            metrics = EvaluationMetrics(stats.shots, stats.post_selected_shots, stats.errors)
+            scored = stats.post_selected_shots
+            accepted = scored
+            if evaluation_mode == "live":
+                if stats.pre_decode_shots is None:
+                    raise RuntimeError("Live acceptance requires a pre-decode count")
+                accepted = stats.pre_decode_shots
+                if accepted > scored:
+                    warnings.warn(
+                        f"Decoder discarded {accepted - scored} of {accepted} live accepted shots. "
+                        f"The logical error rate covers only the {scored} scored shots.",
+                        UserWarning, stacklevel=2,
+                    )
+            metrics = EvaluationMetrics(stats.shots, accepted, stats.errors, unscored=accepted - scored)
         return EvaluationResult(verification, sampler, decoder, seed, batch_size, metrics)

@@ -1,5 +1,6 @@
 """End-to-end checks for evaluating annotated Stim circuits."""
 
+import numpy as np
 import pytest
 import stim
 
@@ -12,7 +13,8 @@ from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode,
     RotatedSurfaceCodeExtractionBlock,
 )
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, registry
+from lightstim.simulation.decoder_backend.external import ExternalDecoder
 
 from .test_clifft_backend import clifft_python
 
@@ -76,6 +78,69 @@ def test_memory_boundary_survives_file_and_distinguishes_selective_filters(tmp_p
     with pytest.warns(UserWarning, match="D20 uses measurement 24"):
         result = late.run(shots=64)
     assert result.metrics.accepted == early.run(shots=64).metrics.accepted == 64
+
+
+def test_live_memory_allows_terminal_scoring_but_rejects_late_filters_before_sampling(monkeypatch):
+    circuit = _rotated_memory(live_boundary=True)
+    early = Evaluation(circuit, postselect_detectors=[19])
+    assert early.inspect().observable_records[0] == (24, 25, 26)
+    assert early.verify_completeness().covered_rank == circuit.count_determined_measurements() == 25
+    assert not any(signs.any() for signs in circuit.reference_detector_and_observable_signs())
+    result = early.run(shots=64, evaluation_mode="live")
+    assert result.verification.evaluation_mode == "live"
+    assert result.metrics.scored == result.metrics.accepted == 64
+    assert result.metrics.errors == 0
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("Live verification must precede sampling")
+
+    monkeypatch.setattr(SimulationPipeline, "run", unexpected_run)
+    late = Evaluation(circuit, postselect_detectors=[19, 20])
+    with pytest.raises(ValueError, match="D20 uses measurement 24 from M"):
+        late.run(shots=64, evaluation_mode="live")
+    assert late.audit_acceptance().status == "violation"
+
+
+def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monkeypatch):
+    class TerminalFlagDecoder(ExternalDecoder):
+        output_type = "observables"
+
+        def decode_batch(self, syndromes):
+            # D20 is only available after readout. Flag failure when it fires.
+            return np.zeros((len(syndromes), 1), dtype=np.uint8), syndromes[:, 20] == 0
+
+    monkeypatch.setitem(registry._decoder_registry, "test-terminal", {"cpu": TerminalFlagDecoder})
+    circuit = _rotated_memory(
+        live_boundary=True, noise_model="circuit_level_with_idling",
+        noise_params=NoiseConfig(p_idle=0.01, p_meas=0.01),
+    )
+    ev = Evaluation(circuit, postselect_detectors=[19])
+    det, obs = circuit.compile_detector_sampler(seed=37).sample(1024, separate_observables=True)
+    accepted = ~det[:, 19]
+    scored = accepted & ~det[:, 20]
+    assert 0 < scored.sum() < accepted.sum() < len(det)
+
+    def run(policy, mode="live"):
+        decoder = DecoderConfig("test-terminal", on_decode_failure=policy)
+        return ev.run(shots=len(det), seed=37, decoder=decoder, evaluation_mode=mode).metrics
+
+    with pytest.warns(UserWarning, match="Decoder discarded"):
+        live = run("discard")
+    assert live.accepted == accepted.sum()
+    assert live.acceptance_rate == accepted.mean()
+    assert live.scored == scored.sum()
+    assert live.unscored == accepted.sum() - scored.sum()
+    assert live.errors == obs[scored, 0].sum()
+    assert live.logical_error_rate == obs[scored, 0].mean()
+    ignored = run("ignore")
+    assert ignored.accepted == ignored.scored == live.accepted
+    assert ignored.errors == obs[accepted, 0].sum()
+    failed = run("error")
+    assert failed.accepted == failed.scored == live.accepted
+    assert failed.errors == live.errors + live.unscored
+    diagnostic = run("discard", "diagnostic")
+    assert diagnostic.accepted == diagnostic.scored == live.scored
+    assert diagnostic.logical_error_rate == live.logical_error_rate
 
 
 @pytest.mark.parametrize("from_file", [False, True])
