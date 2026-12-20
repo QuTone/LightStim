@@ -4,6 +4,7 @@ import stim
 
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.operation import CSSLogicalOpSet
+from lightstim.qec_code._operation_utils import require_global_patch
 
 from .code_patch import ToricCode
 
@@ -31,15 +32,23 @@ class ToricCodeLogicalOpSet(CSSLogicalOpSet):
         if size != patch.l_x or size < 3:
             raise ValueError("in_block_cz requires a square torus of distance >= 3.")
 
-        # ToricCode registers the full checkerboard in row-major order.
-        # Registration preserves local IDs even on a shifted second patch.
-        mapping = getattr(patch, "_local_to_global_map", None)
-        if mapping is None or any(
-            builder.system.qubit_coords.get(q) != patch.qubit_coords[q]
-            for q in patch.data_indices
+        token = getattr(patch, "_registration_token", None)
+        if token is None:
+            raise ValueError("Use the registered toric patch returned by add_patch().")
+        name = require_global_patch(builder, patch)
+        registered, _ = builder.system.patches[name]
+        mapping = builder.system.local_to_global_map[name]
+        if (
+            token is not registered._registration_token
+            or mapping != getattr(patch, "_local_to_global_map", None)
+            or any(
+                builder.system.qubit_coords.get(q) != patch.qubit_coords.get(q)
+                for q in patch.data_indices
+            )
         ):
             raise ValueError("Use the registered toric patch returned by add_patch().")
 
+        # ToricCode registers the full checkerboard in row-major order.
         def data(x, y):
             return mapping[y * patch.Lx + x]
 

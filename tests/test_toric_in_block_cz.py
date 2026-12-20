@@ -113,6 +113,23 @@ def test_single_cz_graph_state_readout(size, schedule, rounds, basis):
 
 
 @pytest.mark.smoke
+def test_toric_cz_noise_follows_each_physical_gate():
+    c = ToricInBlockCZExperiment(
+        noise_params=NoiseConfig(p_1q=1e-4, p_2q=1e-3),
+    ).build().flattened()
+    start = next(i for i, op in enumerate(c) if op.name == "CZ")
+    block = c[start:start + 7]
+    assert block[2].name == "TICK"
+    for i, gate, channel, p in (
+        (0, "CZ", "DEPOLARIZE2", 1e-3),
+        (3, "S", "DEPOLARIZE1", 1e-4),
+        (5, "S_DAG", "DEPOLARIZE1", 1e-4),
+    ):
+        assert block[i].name == gate
+        assert block[i + 1] == stim.CircuitInstruction(channel, block[i].targets_copy(), [p])
+
+
+@pytest.mark.smoke
 @pytest.mark.parametrize("basis", ["XZ", "ZX"])
 def test_default_schedule_excludes_undetected_two_fault_logicals_at_d3(basis):
     c = ToricInBlockCZExperiment(
@@ -146,6 +163,41 @@ def test_in_block_cz_requires_registered_patch():
     _, _, executor = _setup(3)
     with pytest.raises(ValueError, match="registered toric patch"):
         executor.apply_logical_operation("in_block_cz", [ToricCode(distance=3)])
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("tiled", [False, True])
+def test_in_block_cz_rejects_foreign_patch_with_identical_coordinates(tiled):
+    other = QECSystem()
+    foreign = other.add_patch(ToricCode(distance=6), name="target")
+    system = QECSystem()
+    if tiled:
+        # The same checkerboard can belong to two independent 6 x 3 tori.
+        for i in range(2):
+            system.add_patch(ToricCode(l_z=6, l_x=3), name=f"tile{i}", offset=(0, 6 * i))
+    else:
+        system.add_patch(ToricCode(distance=6), name="target")
+    assert system.qubit_coords == other.qubit_coords
+    builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+    builder.write_coordinates()
+    builder.initialize({q: "X" for q in system.data_indices}, system.num_qubits)
+    executor = LogicalExecutor(builder)
+    executor.register_op_set(ToricCode, ToricCodeLogicalOpSet())
+    before = builder.circuit.copy()
+    with pytest.raises(ValueError, match="add_patch"):
+        executor.apply_logical_operation("in_block_cz", [foreign])
+    assert builder.circuit == before
+
+
+@pytest.mark.smoke
+def test_in_block_cz_rejects_changed_registration_map():
+    patch, builder, executor = _setup(3)
+    mapping = patch._local_to_global_map
+    mapping[0], mapping[2] = mapping[2], mapping[0]
+    before = builder.circuit.copy()
+    with pytest.raises(ValueError, match="add_patch"):
+        executor.apply_logical_operation("in_block_cz", [patch])
+    assert builder.circuit == before
 
 
 @pytest.mark.smoke

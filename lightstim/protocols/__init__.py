@@ -1,11 +1,11 @@
 from .memory import MemoryExperiment
-from .toric_in_block_cz import ToricInBlockCZExperiment
 from .rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment
 from .rotated_surface_shrink import RotatedSurfaceShrinkExperiment
 from .unrotated_surface_enlarge import UnrotatedSurfaceEnlargeExperiment
 from .unrotated_surface_shrink import UnrotatedSurfaceShrinkExperiment
 from .bell_teleportation import BellTeleportTG, BellTeleportZZLS, BellTeleportXXLS
 from .gate_teleport import SGateTeleportExperiment
+from .toric_in_block_cz import ToricInBlockCZExperiment
 from .ls_distillation import (
     build_distillation_circuit as build_ls_distillation_circuit,
     inject_noise as inject_ls_noise,

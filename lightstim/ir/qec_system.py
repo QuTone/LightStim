@@ -385,6 +385,9 @@ class QECSystem:
         # Translate the base geometry along with the operator supports below.
         # Keep the stored patch locally indexed for extraction and couplers.
         global_patch = copy.deepcopy(patch)
+        # Independent systems can allocate identical coordinates and IDs.
+        # Only the stored patch and its global view share this registration.
+        patch._registration_token = global_patch._registration_token = object()
         global_patch.qubit_coords = {
             local_to_global_map[local_idx]: coord
             for local_idx, coord in patch.qubit_coords.items()
