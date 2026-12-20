@@ -136,6 +136,7 @@ def test_correlated_post_selection(num_workers, error_probability):
     stats = _pipeline(num_workers).run(circuit)
 
     assert stats.shots == 256
+    assert stats.pre_decode_shots == stats.post_selected_shots
     assert stats.errors == 0
     if error_probability == 1.0:
         assert stats.post_selected_shots == 0

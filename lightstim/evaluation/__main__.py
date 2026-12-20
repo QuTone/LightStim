@@ -37,6 +37,8 @@ def main(argv=None):
     actions = parser.add_subparsers(dest="action", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("circuit", type=Path)
+    common.add_argument("--evaluation-mode", choices=("diagnostic", "live"), default="diagnostic",
+                        help="live requires a known boundary and enforces it for postselection only")
     common.add_argument("--postselect-detectors", type=_detectors, default="tagged",
                         metavar="tagged|all|none|IDS", help="tagged (default), all, none or comma-separated IDs")
     common.add_argument("--postselect-observables", type=_observables, default="tagged",
@@ -46,7 +48,9 @@ def main(argv=None):
     common.add_argument("--target-observables", type=_indices, metavar="IDS",
                         help="comma-separated scoring IDs (default: all declared)")
     common.add_argument("--observable-failure-mode", choices=("any", "parity"), default="any")
-    actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling")
+    actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling",
+                       description="Diagnostic verification reports late inputs in JSON and exits with "
+                                   "status 1. Diagnostic runs still allow those inputs.")
     coverage = actions.add_parser("verify-completeness", help="audit all fixed-input parity relations")
     coverage.add_argument("circuit", type=Path)
     compare = actions.add_parser("compare-spaces", help="compare annotations on aligned circuits")
@@ -103,14 +107,20 @@ def main(argv=None):
             available_measurements=args.available_measurements,
         )
         if args.action == "verify":
-            report = evaluation.verify()
+            report = evaluation.verify(evaluation_mode=args.evaluation_mode)
             print(json.dumps(asdict(report), allow_nan=False))
             return int(report.direct_postselection.status == "violation")
         result = evaluation.run(
             shots=args.shots, seed=args.seed, batch_size=args.batch_size,
+            evaluation_mode=args.evaluation_mode,
             decoder=None if args.decoder == "none" else args.decoder, sampler=args.sampler,
         )
         data = asdict(result)
+        if args.evaluation_mode == "live":
+            data["metrics"]["scored"] = result.metrics.scored
+        else:
+            # Preserve the diagnostic metrics schema.
+            data["metrics"].pop("unscored")
         data["metrics"].update(
             acceptance_rate=result.metrics.acceptance_rate,
             logical_error_rate=result.metrics.logical_error_rate,
