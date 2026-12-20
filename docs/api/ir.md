@@ -1178,9 +1178,11 @@ applied by one of two equivalent methods:
 
 Then the optional flag checks run (one ancilla per |+> qubit of the logical X
 along the bottom edge, `d - 2` in total), followed by `rounds` Bell-multiplexed
-growth rounds. Every growth and flag detector is tagged for post-selection
-unless `post_select_coords` selects a subset (an empty set tags none). The
-returned `ColorCodeRZZInjectionPlan` records the seed roles and flag pairs.
+growth rounds. Only the selected patch participates. Every growth and flag
+detector is tagged for post-selection unless `post_select_coords` selects a
+subset (an empty set tags none). The operation restores the caller's
+post-selection settings before returning the `ColorCodeRZZInjectionPlan`
+with the seed roles and flag pairs.
 
 The rotation is the Clifford stand-in `SQRT_ZZ` tagged `RZZ_STANDIN` (or `S`
 tagged `RZ_STANDIN`), which prepares the logical Y state and makes the readout
@@ -1206,8 +1208,9 @@ system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["compute", "ma
 
 `MirroredColorCode` reflects a patch through `y -> -y` so its base edge faces
 the other patch. The coupler gauges the logical Z_A Z_B measurement over a
-ladder of `2d - 1` qubits: `d - 1` rail qubits next to each patch and `d` rung
-qubits between them. Gauss-law checks `Z_v Z_rung Z_rail[v-1] Z_rail[v]` run on
+ladder of `3d - 2` data qubits, with `d - 1` rail qubits next to each patch and
+`d` rung qubits between them. Its checks use `3d - 1` additional syndrome
+qubits. Gauss-law checks `Z_v Z_rung Z_rail[v-1] Z_rail[v]` run on
 every base qubit of both patches, flux checks on the `d - 1` ladder squares, and
 every X check touching the base edge is extended along the rails.
 

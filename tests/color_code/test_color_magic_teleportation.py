@@ -58,6 +58,7 @@ def surgery_circuit(distance, basis):
     init = {q: basis for q in system.data_indices if system.index_to_owner_map[q] in ("lower", "upper")}
     builder.initialize(init, n=system.num_qubits)
     builder.apply_syndrome_extraction(extraction(), rounds=2)
+    builder.circuit.append("TICK")
     builder.activate_coupler("zz")
     ladder = sorted(system.local_to_global_map["zz"][q] for q in system.coupler_patches["zz"].data_indices)
     builder.initialize({q: "X" for q in ladder}, n=system.num_qubits)
@@ -82,6 +83,43 @@ def circuit_distance(builder, p=1e-3):
         canonicalize_circuit_errors=True,
     )
     return len(errors)
+
+
+@pytest.mark.parametrize("offset", [(0, 0), (0.1, -0.2)])
+def test_mirrored_layout_preserves_schedule_slots(offset):
+    original = ColorCode(distance=5)
+    patch = MirroredColorCode(distance=5)
+    patch.shift_coords(*offset)
+    assert patch.qubit_coords == {
+        q: patch.snap_coord((x + offset[0], -y + offset[1]))
+        for q, (x, y) in original.qubit_coords.items()
+    }
+    assert set(patch.lattice.data_coords) == set(patch.data_coords)
+    by_center = {f.center: f for f in patch.lattice.faces}
+    assert set(by_center) == set(patch.lattice.candidate_face_coords)
+    assert set(patch.lattice.positions) == set(patch.data_coords) | set(by_center)
+    for source, face in zip(original.faces, patch.faces):
+        geometry = by_center[face["center"]]
+        expected = tuple(None if n is None else patch.qubit_coords[n[1]] for n in source["data_neighbors"])
+        assert geometry.ordered_data_coords == expected
+        assert tuple(n[0] if n else None for n in face["data_neighbors"]) == expected
+        for basis in ("x", "z"):
+            tile = face[f"{basis}_tile"]
+            assert tile in patch.tiles and tile.ordered_data_coords == expected
+            assert tile.measurement_coord == getattr(geometry, f"{basis}_measurement_coord")
+            assert tile.measurement_coord == face[f"{basis}_ancilla_coord"]
+            assert tile.measurement_coord == patch.qubit_coords[face[f"{basis}_ancilla_idx"]]
+
+
+@pytest.mark.parametrize("distance", [3, 5])
+def test_ladder_at_fractional_offset(distance):
+    system = QECSystem()
+    system.add_patch(MirroredColorCode(distance=distance), name="lower", offset=(0.1, 0.2))
+    system.add_patch(ColorCode(distance=distance), name="upper", offset=(0.1, 3.2))
+    system.register_coupler(ColorCodeZZSurgeryCoupler(), patch_names=["lower", "upper"], name="zz")
+    ladder = system.coupler_patches["zz"]
+    assert len(ladder.data_indices) == 3 * distance - 2
+    assert len(ladder.syndrome_indices) == 3 * distance - 1
 
 
 @pytest.mark.parametrize("distance", [3, 5, 7])
@@ -134,6 +172,37 @@ def test_injection_is_post_selected_only_in_the_injection_stage():
     full = build(3, post_select_mode="full_postselection")
     assert 0 < len(tagged(full)) < full.num_detectors // 3
     assert not tagged(build(3, post_select_mode="full_qec"))
+
+
+@pytest.mark.parametrize("distance", [3, 5])
+@pytest.mark.parametrize("injection", ["rzz", "unitary"])
+def test_injection_leaves_compute_patch_untouched(distance, injection):
+    experiment = ColorMagicTeleportationExperiment(distance=distance, injection=injection)
+    circuit = build_quiet(experiment.build)
+    compute = experiment.compute_patch
+    for op in circuit.flattened():
+        if op.name == "QUBIT_COORDS":
+            continue
+        targets = {t.value for t in op.targets_copy() if t.is_qubit_target}
+        if targets & (compute.data_indices | compute.syndrome_indices):
+            assert op.name == "RX"
+            assert compute.data_indices <= targets
+            break
+    else:
+        pytest.fail("Missing compute initialization")
+
+
+@pytest.mark.parametrize("injection", ["rzz", "unitary"])
+def test_teleportation_uses_each_qubit_at_most_once_per_tick(injection):
+    busy = set()
+    for op in build(3, injection=injection).flattened():
+        if op.name == "TICK":
+            busy.clear()
+        elif op.name != "QUBIT_COORDS":
+            for target in op.targets_copy():
+                if target.is_qubit_target:
+                    assert target.value not in busy, op
+                    busy.add(target.value)
 
 
 def test_experiment_options():

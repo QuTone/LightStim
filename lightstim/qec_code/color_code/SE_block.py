@@ -17,9 +17,10 @@ from lightstim.qec_code.generic_css.bipartite_edge_coloring import color_biparti
 class _ColorCodeBlockBase:
     """Minimal shared plumbing for color-code SE blocks."""
 
-    def __init__(self, system, patch_name=None):
+    patch_name = None
+
+    def __init__(self, system):
         self.system = system
-        self.patch_name = patch_name
         self.circuit = stim.Circuit()
         self._extract_color_code_params()
         self._build_circuit()
@@ -214,26 +215,35 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
     DATA_TO_ANCILLA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
     ANCILLA_TO_DATA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
 
+    def __init__(self, system, patch_name=None):
+        self.patch_name = patch_name
+        super().__init__(system)
+
     def _build_circuit(self):
         self._require_layout("superdense")
-        active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
-        active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
+        # Reset and measure exactly the pairs used by the selected faces.
+        # Other registered patches may not have been initialized yet.
+        x_active = self.system.active_syndrome_indices_x
+        z_active = self.system.active_syndrome_indices_z
+        faces = [
+            face for face in self._faces
+            if self._x_ancilla(face) in x_active and self._z_ancilla(face) in z_active
+        ]
+        bell_pairs = [(self._x_ancilla(face), self._z_ancilla(face)) for face in faces]
+        active_x_syn_indices = sorted(x for x, _ in bell_pairs)
+        active_z_syn_indices = sorted(z for _, z in bell_pairs)
 
         self.circuit.append("RX", active_x_syn_indices)
         self.circuit.append("R", active_z_syn_indices)
         self.circuit.append("TICK", tag="SE_start")
 
         # Prepare one Bell pair per face across the two measurement ancillas.
-        bell_pairs = [
-            (self._x_ancilla(face), self._z_ancilla(face))
-            for face in self._faces
-        ]
         self._append_cnot_pairs(bell_pairs)
         self.circuit.append("TICK")
 
         for x_pos, z_pos in self.DATA_TO_ANCILLA_SCHEDULE:
             pairs = []
-            for face in self._faces:
+            for face in faces:
                 pairs.append((self._x_neighbor(face, x_pos), self._x_ancilla(face)))
                 pairs.append((self._z_neighbor(face, z_pos), self._z_ancilla(face)))
             self._append_cnot_pairs(pairs)
@@ -241,7 +251,7 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
 
         for x_pos, z_pos in self.ANCILLA_TO_DATA_SCHEDULE:
             pairs = []
-            for face in self._faces:
+            for face in faces:
                 pairs.append((self._x_ancilla(face), self._x_neighbor(face, x_pos)))
                 pairs.append((self._z_ancilla(face), self._z_neighbor(face, z_pos)))
             self._append_cnot_pairs(pairs)
@@ -494,8 +504,6 @@ class ColorCodeSurgeryBlock(_ColorCodeBlockBase):
         self.layout = "superdense"
         self._patch_faces = []
         for name, (patch, _) in self.system.patches.items():
-            if self.patch_name is not None and name != self.patch_name:
-                continue
             if hasattr(patch, "faces") and getattr(patch, "layout", None) == "superdense":
                 self._patch_faces.append((patch.faces, self.system.local_to_global_map.get(name, {})))
         if not self._patch_faces:

@@ -1,8 +1,8 @@
 """Z-Z lattice surgery between two color-code patches, for any odd distance.
 
 The two patches face each other along their base edges, the compute patch mirrored (y -> -y). The
-coupler gauges the logical Z_A Z_B measurement over a ladder of 2d - 1 new qubits (any CSS code
-admits this construction):
+coupler gauges the logical Z_A Z_B measurement over a ladder of 3d - 2 new data qubits.
+The ladder checks use 3d - 1 additional syndrome qubits.
 
 * ``rail_a`` / ``rail_b``: d - 1 qubits between consecutive base qubits of each patch, and ``rung``:
   d qubits between the two patches. All start in |+>.
@@ -16,6 +16,8 @@ Splitting measures all ladder qubits in X (``apply_mid_data_readout``, which kee
 merged -> original X check transition detectors) and restores the original checks. A path of
 gauging qubits has distance 1 against timelike faults; the ladder does not.
 """
+
+from dataclasses import replace
 
 from lightstim.ir.coupler import LogicalCouplerProtocol
 
@@ -32,12 +34,55 @@ class MirroredColorCode(ColorCode):
 
     def build(self):
         super().build()
-        self.qubit_coords = {i: self.snap_coord((x, -y)) for i, (x, y) in self.qubit_coords.items()}
+
+        def mirror(coord):
+            return self.snap_coord((coord[0], -coord[1]))
+
+        self.qubit_coords = {i: mirror(coord) for i, coord in self.qubit_coords.items()}
         self.index_map = {pos: i for i, pos in self.qubit_coords.items()}
         self._rebuild_grid_map()
         for stab in self.stabilizers:
             if "syn_idx" in stab:
                 stab["syn_coord"] = self.qubit_coords[stab["syn_idx"]]
+        self._transform_layout(mirror)
+
+    def shift_coords(self, dx, dy):
+        super().shift_coords(dx, dy)
+        if dx or dy:
+            self._transform_layout(lambda c: self.snap_coord((c[0] + dx, c[1] + dy)))
+
+    def _transform_layout(self, transform):
+        """Keep the original qubit IDs and extraction slots when moving the geometry."""
+        def transformed(coords):
+            return tuple(transform(c) if c is not None else None for c in coords)
+
+        self.lattice = replace(
+            self.lattice,
+            positions=transformed(self.lattice.positions),
+            data_coords=transformed(self.lattice.data_coords),
+            candidate_face_coords=transformed(self.lattice.candidate_face_coords),
+            faces=tuple(
+                replace(
+                    face,
+                    center=transform(face.center),
+                    ordered_data_coords=transformed(face.ordered_data_coords),
+                    x_measurement_coord=transform(face.x_measurement_coord),
+                    z_measurement_coord=transform(face.z_measurement_coord),
+                )
+                for face in self.lattice.faces
+            ),
+        )
+        self.tiles = list(self._make_tiles(self.lattice))
+        by_measurement = {tile.measurement_coord: tile for tile in self.tiles}
+        for face in self.faces:
+            face["center"] = transform(face["center"])
+            for basis in ("x", "z"):
+                coord = self.qubit_coords[face[f"{basis}_ancilla_idx"]]
+                face[f"{basis}_ancilla_coord"] = coord
+                face[f"{basis}_tile"] = by_measurement[coord]
+            face["data_neighbors"] = [
+                None if n is None else (self.qubit_coords[n[1]], n[1]) for n in face["data_neighbors"]
+            ]
 
 
 class ColorCodeZZSurgeryCoupler(LogicalCouplerProtocol):
@@ -68,9 +113,11 @@ class ColorCodeZZSurgeryCoupler(LogicalCouplerProtocol):
         n = len(base_lower)
         y_lower, y_upper = base_lower[0][1], base_upper[0][1]
         step = (y_upper - y_lower) / 4
-        rail_lower = [((base_lower[i][0] + base_lower[i + 1][0]) / 2, y_lower + step) for i in range(n - 1)]
-        rail_upper = [((base_upper[i][0] + base_upper[i + 1][0]) / 2, y_upper - step) for i in range(n - 1)]
-        rung = [(base_lower[i][0], (y_lower + y_upper) / 2) for i in range(n)]
+        midpoints = [(a[0] + b[0]) / 2 for a, b in zip(base_lower, base_lower[1:])]
+        mid_y = (y_lower + y_upper) / 2
+        rail_lower = [cp.snap_coord((x, y_lower + step)) for x in midpoints]
+        rail_upper = [cp.snap_coord((x, y_upper - step)) for x in midpoints]
+        rung = [cp.snap_coord((x, mid_y)) for x, _ in base_lower]
         for coord in rail_lower + rail_upper + rung:
             cp.add_qubit(*coord, role="data")
 
@@ -84,12 +131,12 @@ class ColorCodeZZSurgeryCoupler(LogicalCouplerProtocol):
                     support[rail[i - 1]] = "Z"
                 if i < n - 1:
                     support[rail[i]] = "Z"
-                syn = (base[i][0], y_anc)
+                syn = cp.snap_coord((base[i][0], y_anc))
                 cp.add_qubit(*syn, role="syndrome_z")
                 cp.stabilizers.append({"pauli": support, "type": "Z", "syn_coord": syn})
 
         for i in range(n - 1):  # flux checks on the ladder squares
-            syn = ((base_lower[i][0] + base_lower[i + 1][0]) / 2, (y_lower + y_upper) / 2)
+            syn = cp.snap_coord((midpoints[i], mid_y))
             cp.add_qubit(*syn, role="syndrome_x")
             cp.stabilizers.append({
                 "pauli": {rail_lower[i]: "X", rail_upper[i]: "X", rung[i]: "X", rung[i + 1]: "X"},

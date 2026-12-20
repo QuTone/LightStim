@@ -11,7 +11,7 @@ carries p xor q and no Clifford feed-forward is needed.
 
 1. injection of the magic patch (``injection`` = "rzz" or "unitary"), two growth rounds
 2. compute patch initialized in |+>, ``rounds_init`` (>= 1) of extraction
-3. merge: Z_A Z_B gauged over a ladder of 2d - 1 qubits, ``rounds`` (default d) rounds
+3. merge: Z_A Z_B gauged over a ladder of 3d - 2 data qubits, ``rounds`` (default d) rounds
 4. split: X readout of the ladder qubits, ``rounds_split`` of extraction
 5. X readout of the magic patch, then the compute patch is read out (logical Y; readout="none" skips)
 
@@ -117,7 +117,6 @@ class ColorMagicTeleportationExperiment(QECExperiment):
         self.builder.write_coordinates()
         builder = self.builder
 
-        tagged_before = set(builder.tracker.post_select_detector_coords)
         self.plan = self.logical_executor.apply_logical_operation(
             op_name="rzz_injection",
             patches=[magic],
@@ -127,18 +126,20 @@ class ColorMagicTeleportationExperiment(QECExperiment):
             post_select_coords=injection_post_select_coords(self.system, magic, self.post_select_mode),
             noiseless_init=self.noiseless_init,
         )
-        builder.tracker.post_select_detector_coords.intersection_update(tagged_before)
 
+        builder.circuit.append("TICK")
         builder.initialize({q: "X" for q in sorted(compute.data_indices)}, n=self.system.num_qubits)
         builder.apply_syndrome_extraction(self._extraction(), rounds=self.rounds_init)
 
+        builder.circuit.append("TICK")
         builder.activate_coupler("zz")
         ladder = sorted(self.system.local_to_global_map["zz"][q] for q in self.system.coupler_patches["zz"].data_indices)
         builder.initialize({q: "X" for q in ladder}, n=self.system.num_qubits)
         builder.apply_syndrome_extraction(self._extraction(), rounds=self.rounds)
         builder.apply_mid_data_readout({q: "X" for q in ladder})
         builder.deactivate_coupler("zz")
-        builder.apply_syndrome_extraction(self._extraction(), rounds=self.rounds_split)
+        if self.rounds_split:
+            builder.apply_syndrome_extraction(self._extraction(), rounds=self.rounds_split)
 
         builder.apply_data_readout({q: "X" for q in sorted(magic.data_indices)})
         if self.readout == "Y":

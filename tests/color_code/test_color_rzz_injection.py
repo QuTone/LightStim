@@ -17,11 +17,13 @@ from conftest import build_quiet
 
 from lightstim.ir.qec_system import QECSystem
 from lightstim.noise.config import NoiseConfig
+from lightstim.noise.injector import NoiseInjector
 from lightstim.protocols.color_rzz_injection import ColorRZZInjectionExperiment
 from lightstim.qec_code.color_code import (
     RZ_STANDIN_TAG,
     RZZ_STANDIN_TAG,
     ColorCode,
+    ColorCodeBellMultiplexingBlock,
     ColorCodeRZZInjectionPlan,
     ColorCodeWithFlag,
     to_clifft_text,
@@ -99,11 +101,27 @@ def test_stand_in_is_tagged_once_and_noisy():
     p = 1e-3
     noise = NoiseConfig(p_1q=p, p_2q=p, p_meas=p, p_reset=p)
     c = build(5, noise_params=noise)
-    gates = [i for i in c.flattened() if i.name == "SQRT_ZZ"]
-    assert len(gates) == 1 and gates[0].tag == RZZ_STANDIN_TAG
     instructions = list(c.flattened())
-    after = instructions[instructions.index(gates[0]) + 1]
+    gates = [i for i in instructions if i.name == "SQRT_ZZ"]
+    assert len(gates) == 1 and gates[0].tag == RZZ_STANDIN_TAG
+    i = instructions.index(gates[0])
+    assert [op.name for op in instructions[i - 3:i]] == ["CX", "DEPOLARIZE2", "TICK"]
+    after = instructions[i + 1]
     assert after.name == "DEPOLARIZE2" and after.targets_copy() == gates[0].targets_copy()
+
+
+def test_biased_noise_on_rzz_seed_and_inverse():
+    experiment = ColorRZZInjectionExperiment(distance=3)
+    build_quiet(experiment.build)
+    seed = experiment.plan.seed_circuit()
+    noise = NoiseConfig(custom_params={"p_2q_x": 0.003, "p_2q_z": 0.001})
+    injector = NoiseInjector.from_XZ_biased(noise, sorted(experiment.plan.init_bases))
+    for block, gate in [(seed, "SQRT_ZZ"), (seed.inverse(), "SQRT_ZZ_DAG")]:
+        ops = list(injector.inject_noise(block))
+        i = next(i for i, op in enumerate(ops) if op.name == gate)
+        targets = ops[i].targets_copy()
+        assert ops[i + 1] == stim.CircuitInstruction("X_ERROR", targets, [0.003])
+        assert ops[i + 2] == stim.CircuitInstruction("Z_ERROR", targets, [0.001])
 
 
 def test_flag_removes_the_distance_3_reset_fault():
@@ -123,6 +141,19 @@ def test_only_the_rzz_gate_is_first_order(distance, flag):
     assert count == 1 and coefficient == pytest.approx(1 / 15, rel=1e-3)
 
 
+def test_injection_post_selection_does_not_leak_into_later_rounds():
+    experiment = ColorRZZInjectionExperiment(readout="none")
+    build_quiet(experiment.build)
+    builder = experiment.builder
+    assert any(op.tag == "post-select" for op in builder.circuit.flattened())
+    start = len(builder.circuit)
+    extraction = ColorCodeBellMultiplexingBlock(experiment.system)
+    builder.apply_syndrome_extraction(extraction.circuit, rounds=1)
+    detectors = [op for op in builder.circuit[start:] if op.name == "DETECTOR"]
+    assert len(detectors) == 6
+    assert all(op.tag != "post-select" for op in detectors)
+
+
 def test_post_selection_modes():
     tagged = lambda c: sum(1 for i in c if i.name == "DETECTOR" and i.tag == "post-select")
     full = tagged(build(5, post_select_mode="full_postselection"))
@@ -134,24 +165,34 @@ def test_post_selection_modes():
 
 
 def test_unitary_seed_is_a_single_qubit_rotation_and_an_encoder():
-    c = build(5, injection="unitary", readout="none")
-    assert not [i for i in c.flattened() if i.name == "SQRT_ZZ"]
-    rotations = [i for i in c.flattened() if i.tag == RZ_STANDIN_TAG]
+    c = build(5, injection="unitary", readout="none", noise_params=NoiseConfig(p_1q=1e-4, p_2q=1e-3))
+    ops = list(c.flattened())
+    assert not any(op.name == "SQRT_ZZ" for op in ops)
+    rotations = [op for op in ops if op.tag == RZ_STANDIN_TAG]
     assert len(rotations) == 1 and rotations[0].name == "S"
+    i = ops.index(rotations[0])
+    seed = ops[i:i + 8]
+    assert [op.name for op in seed] == [
+        "S", "DEPOLARIZE1", "TICK", "CX", "DEPOLARIZE2", "TICK", "CX", "DEPOLARIZE2",
+    ]
+    for index, count in [(0, 1), (3, 2), (6, 4)]:
+        assert len(seed[index].targets_copy()) == count
+        assert seed[index + 1].targets_copy() == seed[index].targets_copy()
     with pytest.raises(ValueError, match="injection"):
         ColorRZZInjectionExperiment(injection="magic")
 
 
 def test_unitary_injection_pays_the_physical_state_error():
-    """The magic qubit is unprotected until the encoder finishes: rotation 2p_1q/3 (X or Z after S), reset p_reset, encoder p_2q/3.
+    """The encoder contributes 8p_2q/15 in addition to the rotation and reset errors.
 
-    The R_ZZ seed has only p_2q / 15.
+    IX, XI, YY and ZZ after the first CX are undetected logical faults.
+    Each of the two final CX gates contributes XX and YY.
     """
     p = 1e-4
     coefficient = lambda **kw: undetected_logical_coefficient(build(5, injection="unitary", noise_params=NoiseConfig(**kw)), p)
     assert coefficient(p_1q=p) == (1, pytest.approx(2 / 3, rel=1e-3))
     assert coefficient(p_reset=p) == (1, pytest.approx(1.0, rel=1e-3))
-    assert coefficient(p_2q=p) == (1, pytest.approx(1 / 3, rel=1e-3))
+    assert coefficient(p_2q=p) == (1, pytest.approx(8 / 15, rel=1e-3))
     assert coefficient(p_meas=p)[0] == 0
     all_noise = NoiseConfig(p_1q=p, p_2q=p, p_meas=p, p_reset=p)
     assert undetected_logical_coefficient(build(5, injection="rzz", noise_params=all_noise), p)[1] == pytest.approx(1 / 15, rel=1e-3)

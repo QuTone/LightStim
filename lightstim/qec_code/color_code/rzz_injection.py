@@ -128,13 +128,18 @@ class ColorCodeRZZInjectionPlan:
         R_ZZ(theta) on |+>|+> equals CX(c, q) R_Z,q(theta) CX(c, q), so both methods prepare the
         same state; they differ in where the non-Clifford operation sits and what noise it sees.
         """
+        # Stim fuses consecutive CX instructions. Separate dependent layers so
+        # gate noise propagates through the remaining encoder gates.
         circuit = stim.Circuit()
         if self.method == "unitary":
             circuit.append("S", [self.far], tag=RZ_STANDIN_TAG)
+            circuit.append("TICK")
             circuit.append("CX", [self.centre, self.far])
+            circuit.append("TICK")
             circuit.append("CX", [self.far, self.corner, self.centre, self.partner])
             return circuit
         circuit.append("CX", [self.centre, self.partner, self.far, self.corner])
+        circuit.append("TICK")
         circuit.append("SQRT_ZZ", [self.centre, self.far], tag=RZZ_STANDIN_TAG)
         return circuit
 

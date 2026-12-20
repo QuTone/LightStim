@@ -148,7 +148,8 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
 
         Initializes the patch, applies the seed, checks the flag and runs ``rounds`` Bell-multiplexed
         extraction rounds. ``post_select_coords`` are detector coordinates to post-select; None tags
-        every syndrome and flag coordinate, an empty set none.
+        every syndrome and flag coordinate, an empty set none. These extra tags apply only
+        to the flag and growth rounds of this operation.
         """
         patch_name = require_global_patch(builder, patch)
         plan = ColorCodeRZZInjectionPlan.from_patch(patch, flag=flag, method=method)
@@ -157,14 +158,17 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
             syndromes = set(patch.syndrome_indices_x) | set(patch.syndrome_indices_z)
             syndromes.update(a for a, _ in plan.flags)
             post_select_coords = {tuple(system.qubit_coords[i]) + (0.0,) for i in syndromes}
-        builder.tracker.post_select_detector_coords |= set(post_select_coords)
-
+        extraction = ColorCodeBellMultiplexingBlock(system, patch_name=patch_name)
         builder.initialize(init_dict=plan.init_bases, n=system.num_qubits, noiseless=noiseless_init)
         builder.apply_unitary_block(plan.seed_circuit())
-        if plan.flags:
-            builder.apply_syndrome_extraction(plan.flag_circuit(), rounds=1)
-        extraction = ColorCodeBellMultiplexingBlock(system, patch_name=patch_name)
-        builder.apply_syndrome_extraction(extraction.circuit, rounds=rounds)
+        previous = builder.tracker.post_select_detector_coords
+        builder.tracker.post_select_detector_coords = previous.union(post_select_coords)
+        try:
+            if plan.flags:
+                builder.apply_syndrome_extraction(plan.flag_circuit(), rounds=1)
+            builder.apply_syndrome_extraction(extraction.circuit, rounds=rounds)
+        finally:
+            builder.tracker.post_select_detector_coords = previous
         return plan
 
     def logical_y_readout(self, builder, patch):
