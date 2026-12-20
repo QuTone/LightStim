@@ -103,15 +103,103 @@ def test_boundary_before_first_measurement_and_manual_count():
     ev = Evaluation.from_stim(circuit)
     assert ev.inspect().live_boundary == 0
     assert ev.audit_acceptance().status == "violation"
+    with pytest.raises(ValueError, match="D0 uses measurement 0"):
+        ev.verify(evaluation_mode="live")
     assert Evaluation.from_stim(circuit, available_measurements=0).audit_acceptance() == ev.audit_acceptance()
     with pytest.raises(ValueError, match="conflicts"):
         Evaluation.from_stim(circuit, available_measurements=1)
+
+
+def test_live_requires_known_boundary_and_uses_the_resolved_selection():
+    circuit = _boundary_example()
+    ev = Evaluation(circuit, postselect_detectors=[0])
+    assert ev.verify().direct_postselection.status == "unknown"
+    with pytest.raises(ValueError, match="live-boundary.*available_measurements"):
+        ev.run(shots=1, evaluation_mode="live")
+    with pytest.raises(ValueError, match="evaluation_mode"):
+        ev.verify(evaluation_mode="liv")
+    # The declaration is after the MPP, but D0 needs only the first record.
+    early = Evaluation(circuit, available_measurements=1, postselect_detectors=[0])
+    assert early.verify(evaluation_mode="live").direct_postselection.status == "ok"
+    late = Evaluation(circuit, available_measurements=1, postselect_detectors="all")
+    with pytest.raises(ValueError, match="D1 uses measurement 1 from MPP"):
+        late.verify(evaluation_mode="live")
 
 
 def test_equivalent_selection_preserves_tags_without_warning():
     circuit = stim.Circuit("M 0 1\nDETECTOR[post-select] rec[-2]\nDETECTOR[post-select] rec[-1]")
     assert not Evaluation.from_stim(circuit, postselect_detectors=[1, 0]).verify().overrides_tags
     assert not Evaluation.from_stim(circuit, postselect_detectors="all").verify().overrides_tags
+
+
+def test_observable_tag_selects_final_xor_including_untagged_fragments():
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            M 0
+            OBSERVABLE_INCLUDE[post-select](3) rec[-1]
+        }
+        DETECTOR[post-select] rec[-1]
+        TICK[live-boundary]
+        M 1 2
+        OBSERVABLE_INCLUDE(3) rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    ev = Evaluation(circuit, target_observables=[0])
+    assert ev.inspect().tagged_observables == (3,)
+    assert ev.inspect().observable_records[3] == (0, 1, 2)
+    assert ev.audit_acceptance().violations == (RecordViolation("observable", 3, 2, "M"),)
+    with pytest.raises(ValueError, match="L3 uses measurement 2 from M"):
+        ev.run(shots=8, decoder=None, evaluation_mode="live")
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        Evaluation(circuit, postselect_observables=[]).verify(evaluation_mode="live")
+    circuit.append("OBSERVABLE_INCLUDE", [stim.target_rec(-2)], 3)
+    report = Evaluation(circuit, target_observables=[0], postselect_observables=[3]).verify(
+        evaluation_mode="live"
+    )
+    assert report.direct_postselection.status == "ok"
+    assert report.postselect_detectors == (0,)
+    assert not report.overrides_tags
+    with pytest.raises(ValueError, match="postselect_observables"):
+        Evaluation(circuit, postselect_observables="all")
+
+
+@pytest.mark.parametrize("decoder", [None, "pymatching"])
+def test_raw_observable_tag_override_is_independent_of_detectors(decoder):
+    circuit = stim.Circuit("""
+        M 0
+        DETECTOR[post-select] rec[-1]
+        X_ERROR(1) 1
+        M !1 2
+        OBSERVABLE_INCLUDE[post-select](0) rec[-2]
+        OBSERVABLE_INCLUDE(1) rec[-1]
+    """)
+    ev = Evaluation(circuit, target_observables=[1])
+    report = ev.verify()
+    assert report.observable_references[0]
+    assert report.postselect_observables == report.tagged_observables == (0,)
+    assert report.observable_postselect_source == "tagged"
+    assert ev.run(shots=8, decoder=decoder).metrics.accepted == 0
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        result = Evaluation(circuit, postselect_observables=[], target_observables=[1]).run(
+            shots=8, decoder=decoder)
+    assert result.metrics.accepted == 8
+    assert result.verification.postselect_detectors == (0,)
+    assert result.verification.observable_postselect_source == "explicit"
+    assert result.verification.overrides_tags
+    with pytest.warns(UserWarning, match="filters scoring targets"):
+        Evaluation(circuit).verify()
+
+
+def test_cli_observable_tags_and_explicit_none(tmp_path, capsys):
+    path = tmp_path / "selection.stim"
+    path.write_text("X_ERROR(1) 0\nM 0 1\nOBSERVABLE_INCLUDE[post-select](0) rec[-2]\n"
+                    "OBSERVABLE_INCLUDE(1) rec[-1]\n")
+    args = ["run", str(path), "--shots", "4", "--decoder", "none", "--target-observables", "1"]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["accepted"] == 0
+    with pytest.warns(UserWarning, match="Observable selection overrides"):
+        assert main([*args, "--postselect-observables", "none"]) == 0
+    assert json.loads(capsys.readouterr().out)["metrics"]["accepted"] == 4
 
 
 def test_cli_uses_the_same_selection_for_audit_and_sampling(tmp_path, capsys):
@@ -155,6 +243,28 @@ def test_unsupported_inputs_and_empty_budgets():
     for settings in (dict(shots=0), dict(shots=True), dict(shots=1, batch_size=0)):
         with pytest.raises(ValueError, match="positive integers"):
             ev.run(**settings)
+
+
+def test_cli_live_verify_and_run(tmp_path, capsys):
+    path = tmp_path / "input.stim"
+    _boundary_example().to_file(path)
+    options = [str(path), "--available-measurements", "1", "--evaluation-mode", "live",
+               "--postselect-detectors"]
+    assert main(["verify", *options, "0"]) == 0
+    assert json.loads(capsys.readouterr().out)["evaluation_mode"] == "live"
+    run = ["--shots", "10", "--decoder", "none"]
+    assert main(["run", *options, "0", *run]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["verification"]["evaluation_mode"] == "live"
+    assert result["metrics"] == dict(shots=10, accepted=10, scored=10, unscored=0, errors=10,
+                                     acceptance_rate=1, logical_error_rate=1)
+    for action in (["verify", *options, "1"], ["run", *options, "1", *run]):
+        with pytest.raises(SystemExit) as exc:
+            main(action)
+        assert exc.value.code == 2
+        output = capsys.readouterr()
+        assert not output.out
+        assert "D1 uses measurement 1 from MPP" in output.err
 
 
 def test_cli_verify_and_run(tmp_path, capsys):

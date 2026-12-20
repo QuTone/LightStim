@@ -11,10 +11,13 @@ from numbers import Integral
 import stim
 
 from lightstim.qec_code.color_code.midout_plan import RectangleMiddleOutPlan
+from lightstim.qec_code.generic_css.bipartite_edge_coloring import color_bipartite_edges
 
 
 class _ColorCodeBlockBase:
     """Minimal shared plumbing for color-code SE blocks."""
+
+    patch_name = None
 
     def __init__(self, system):
         self.system = system
@@ -33,6 +36,8 @@ class _ColorCodeBlockBase:
         if len(families) > 1:
             raise ValueError("Color-code extraction requires a single active lattice family.")
         for name, (patch, _) in self.system.patches.items():
+            if self.patch_name is not None and name != self.patch_name:
+                continue
             if (
                 hasattr(patch, "faces")
                 and hasattr(patch, "tiles")
@@ -210,26 +215,35 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
     DATA_TO_ANCILLA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
     ANCILLA_TO_DATA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
 
+    def __init__(self, system, patch_name=None):
+        self.patch_name = patch_name
+        super().__init__(system)
+
     def _build_circuit(self):
         self._require_layout("superdense")
-        active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
-        active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
+        # Reset and measure exactly the pairs used by the selected faces.
+        # Other registered patches may not have been initialized yet.
+        x_active = self.system.active_syndrome_indices_x
+        z_active = self.system.active_syndrome_indices_z
+        faces = [
+            face for face in self._faces
+            if self._x_ancilla(face) in x_active and self._z_ancilla(face) in z_active
+        ]
+        bell_pairs = [(self._x_ancilla(face), self._z_ancilla(face)) for face in faces]
+        active_x_syn_indices = sorted(x for x, _ in bell_pairs)
+        active_z_syn_indices = sorted(z for _, z in bell_pairs)
 
         self.circuit.append("RX", active_x_syn_indices)
         self.circuit.append("R", active_z_syn_indices)
         self.circuit.append("TICK", tag="SE_start")
 
         # Prepare one Bell pair per face across the two measurement ancillas.
-        bell_pairs = [
-            (self._x_ancilla(face), self._z_ancilla(face))
-            for face in self._faces
-        ]
         self._append_cnot_pairs(bell_pairs)
         self.circuit.append("TICK")
 
         for x_pos, z_pos in self.DATA_TO_ANCILLA_SCHEDULE:
             pairs = []
-            for face in self._faces:
+            for face in faces:
                 pairs.append((self._x_neighbor(face, x_pos), self._x_ancilla(face)))
                 pairs.append((self._z_neighbor(face, z_pos), self._z_ancilla(face)))
             self._append_cnot_pairs(pairs)
@@ -237,7 +251,7 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
 
         for x_pos, z_pos in self.ANCILLA_TO_DATA_SCHEDULE:
             pairs = []
-            for face in self._faces:
+            for face in faces:
                 pairs.append((self._x_ancilla(face), self._x_neighbor(face, x_pos)))
                 pairs.append((self._z_ancilla(face), self._z_neighbor(face, z_pos)))
             self._append_cnot_pairs(pairs)
@@ -472,6 +486,100 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
         final_basis.update(dict.fromkeys(reset_x, "Z"))
         final_basis.update(dict.fromkeys(reset_z, "X"))
         return final_basis
+
+
+class ColorCodeSurgeryBlock(_ColorCodeBlockBase):
+    """Superdense extraction over every active color-code patch plus the gauged coupler checks.
+
+    Faces run the Bell-multiplexed schedule. A face X check that a coupler extended onto ladder
+    qubits gets those extra qubits as further X-type CNOTs from its X ancilla, before the Bell
+    readout. Coupler checks that are not faces (Gauss-law Z, flux X) use one ancilla each in later
+    layers; every extended X check acts before them on each shared qubit, so all overlaps commute.
+    """
+
+    DATA_TO_ANCILLA_SCHEDULE = ColorCodeBellMultiplexingBlock.DATA_TO_ANCILLA_SCHEDULE
+    ANCILLA_TO_DATA_SCHEDULE = ColorCodeBellMultiplexingBlock.ANCILLA_TO_DATA_SCHEDULE
+
+    def _extract_color_code_params(self):
+        self.layout = "superdense"
+        self._patch_faces = []
+        for name, (patch, _) in self.system.patches.items():
+            if hasattr(patch, "faces") and getattr(patch, "layout", None) == "superdense":
+                self._patch_faces.append((patch.faces, self.system.local_to_global_map.get(name, {})))
+        if not self._patch_faces:
+            raise ValueError("No superdense ColorCode patch found in the system.")
+
+    def _face_neighbor(self, face, l2g, basis, pos):
+        tile = face["x_tile"] if basis == "X" else face["z_tile"]
+        neighbor = face["data_neighbors"][pos]
+        if tile.ordered_data_coords[pos] is None or neighbor is None:
+            return None
+        data_idx = l2g.get(neighbor[1], neighbor[1])
+        return data_idx if data_idx in self.system.data_indices else None
+
+    @staticmethod
+    def _layers(edges):
+        return color_bipartite_edges(edges) if edges else []
+
+    def _build_circuit(self):
+        x_active, z_active = set(self.system.active_syndrome_indices_x), set(self.system.active_syndrome_indices_z)
+        faces = []
+        for patch_faces, l2g in self._patch_faces:
+            for face in patch_faces:
+                x_anc, z_anc = face.get("x_ancilla_idx"), face.get("z_ancilla_idx")
+                x_anc, z_anc = l2g.get(x_anc, x_anc), l2g.get(z_anc, z_anc)
+                if x_anc in x_active and z_anc in z_active:
+                    faces.append((face, l2g, x_anc, z_anc))
+        face_x = {x_anc: {self._face_neighbor(f, l2g, "X", p) for p in range(6)} - {None} for f, l2g, x_anc, _ in faces}
+        face_z = {z_anc: {self._face_neighbor(f, l2g, "Z", p) for p in range(6)} - {None} for f, l2g, _, z_anc in faces}
+
+        extension, lone_z, lone_x = [], [], []
+        for stab in self.system.active_stabilizers_x:
+            syn, data = stab["syn_idx"], set(stab["data_indices"])
+            if syn in face_x:
+                if not face_x[syn] <= data:
+                    raise ValueError(f"X check on ancilla {syn} does not contain its face.")
+                extension += [(syn, q) for q in sorted(data - face_x[syn])]
+            else:
+                lone_x += [(syn, q) for q in sorted(data)]
+        for stab in self.system.active_stabilizers_z:
+            syn, data = stab["syn_idx"], set(stab["data_indices"])
+            if syn in face_z:
+                if data != face_z[syn]:
+                    raise ValueError(f"Z check on ancilla {syn} differs from its face.")
+            else:
+                lone_z += [(syn, q) for q in sorted(data)]
+
+        self.circuit.append("RX", sorted(x_active))
+        self.circuit.append("R", sorted(z_active))
+        self.circuit.append("TICK", tag="SE_start")
+        bell = [(x_anc, z_anc) for _, _, x_anc, z_anc in faces]
+        self._append_cnot_pairs(bell)
+        self.circuit.append("TICK")
+        for x_pos, z_pos in self.DATA_TO_ANCILLA_SCHEDULE:
+            pairs = []
+            for face, l2g, x_anc, z_anc in faces:
+                pairs.append((self._face_neighbor(face, l2g, "X", x_pos), x_anc))
+                pairs.append((self._face_neighbor(face, l2g, "Z", z_pos), z_anc))
+            self._append_cnot_pairs(pairs)
+            self.circuit.append("TICK")
+        for x_pos, z_pos in self.ANCILLA_TO_DATA_SCHEDULE:
+            pairs = []
+            for face, l2g, x_anc, z_anc in faces:
+                pairs.append((x_anc, self._face_neighbor(face, l2g, "X", x_pos)))
+                pairs.append((z_anc, self._face_neighbor(face, l2g, "Z", z_pos)))
+            self._append_cnot_pairs(pairs)
+            self.circuit.append("TICK")
+        for layer in self._layers(extension) + self._layers(lone_x):
+            self._append_cnot_pairs(layer)
+            self.circuit.append("TICK")
+        for layer in self._layers(lone_z):
+            self._append_cnot_pairs([(q, syn) for syn, q in layer])
+            self.circuit.append("TICK")
+        self._append_cnot_pairs(bell)
+        self.circuit.append("TICK")
+        self.circuit.append("MX", sorted(x_active))
+        self.circuit.append("M", sorted(z_active))
 
 
 # Backwards-compatible name used by existing callers.
