@@ -161,32 +161,35 @@ def test_in_block_cz_rejects_unsupported_geometry(params):
 @pytest.mark.smoke
 def test_in_block_cz_requires_registered_patch():
     _, _, executor = _setup(3)
-    with pytest.raises(ValueError, match="registered toric patch"):
+    with pytest.raises(ValueError, match="add_patch"):
         executor.apply_logical_operation("in_block_cz", [ToricCode(distance=3)])
 
 
 @pytest.mark.smoke
 @pytest.mark.parametrize("tiled", [False, True])
-def test_in_block_cz_rejects_foreign_patch_with_identical_coordinates(tiled):
-    other = QECSystem()
-    foreign = other.add_patch(ToricCode(distance=6), name="target")
+def test_in_block_cz_on_reused_sites(tiled):
     system = QECSystem()
+    original = system.add_patch(ToricCode(distance=6), name="original", is_active=False)
     if tiled:
         # The same checkerboard can belong to two independent 6 x 3 tori.
         for i in range(2):
             system.add_patch(ToricCode(l_z=6, l_x=3), name=f"tile{i}", offset=(0, 6 * i))
     else:
-        system.add_patch(ToricCode(distance=6), name="target")
-    assert system.qubit_coords == other.qubit_coords
+        target = system.add_patch(ToricCode(distance=6), name="target")
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
     builder.write_coordinates()
     builder.initialize({q: "X" for q in system.data_indices}, system.num_qubits)
     executor = LogicalExecutor(builder)
     executor.register_op_set(ToricCode, ToricCodeLogicalOpSet())
     before = builder.circuit.copy()
-    with pytest.raises(ValueError, match="add_patch"):
-        executor.apply_logical_operation("in_block_cz", [foreign])
-    assert builder.circuit == before
+    if tiled:
+        with pytest.raises(ValueError, match="add_patch"):
+            executor.apply_logical_operation("in_block_cz", [original])
+        assert builder.circuit == before
+    else:
+        executor.apply_logical_operation("in_block_cz", [target])
+        cz, = [op for op in builder.circuit[len(before):] if op.name == "CZ"]
+        assert {t.value for t in cz.targets_copy()} == target.data_indices
 
 
 @pytest.mark.smoke

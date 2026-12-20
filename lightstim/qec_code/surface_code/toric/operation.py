@@ -32,17 +32,18 @@ class ToricCodeLogicalOpSet(CSSLogicalOpSet):
         if size != patch.l_x or size < 3:
             raise ValueError("in_block_cz requires a square torus of distance >= 3.")
 
-        token = getattr(patch, "_registration_token", None)
-        if token is None:
-            raise ValueError("Use the registered toric patch returned by add_patch().")
-        name = require_global_patch(builder, patch)
-        registered, _ = builder.system.patches[name]
-        mapping = builder.system.local_to_global_map[name]
+        require_global_patch(builder, patch)
+        # Dormant sites can be reused. All CZ endpoints must still belong
+        # to one torus with the same local-to-global mapping.
+        system = builder.system
+        owners = {system.index_to_owner_map.get(q) for q in patch.data_indices}
+        name = owners.pop() if len(owners) == 1 else None
+        mapping = getattr(patch, "_local_to_global_map", None)
         if (
-            token is not registered._registration_token
-            or mapping != getattr(patch, "_local_to_global_map", None)
+            name not in system.patches
+            or mapping != system.local_to_global_map[name]
             or any(
-                builder.system.qubit_coords.get(q) != patch.qubit_coords.get(q)
+                system.qubit_coords.get(q) != patch.qubit_coords.get(q)
                 for q in patch.data_indices
             )
         ):
