@@ -5,7 +5,7 @@ distance-dependent lattice ranges, boundary membership filtering, and final
 ``QECPatch`` registration.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Tuple, Dict, List, Any, Iterable
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.qec_code.color_code.layout_tiles import (
@@ -72,6 +72,9 @@ class ColorCode(QECPatch):
         and a "rectangle" middle-out patch with d - 1 extra boundary sites.
         The code distance describes the unfolded code. A particular extraction
         circuit can have a shorter undetected logical fault.
+    mirrored : bool, optional (default: False)
+        Reflect the superdense layout across its base edge before shifting.
+        This preserves qubit IDs and syndrome extraction order.
     shift : tuple, optional (default: (0, 0))
         Global coordinate offset.
 
@@ -97,6 +100,11 @@ class ColorCode(QECPatch):
             raise ValueError(f"Unknown lattice_family {self.lattice_family!r}. Use '666' or '488'.")
         default_layout = 'triangular' if self.lattice_family == '488' else 'superdense'
         self.layout = self.params.get('layout', default_layout)
+        self.mirrored = self.params.get('mirrored', False)
+        if not isinstance(self.mirrored, bool):
+            raise ValueError("'mirrored' must be a boolean.")
+        if self.mirrored and self.layout != 'superdense':
+            raise ValueError("mirrored=True requires layout='superdense'.")
 
         if self.distance is None:
             raise ValueError("'distance' must be provided.")
@@ -137,8 +145,62 @@ class ColorCode(QECPatch):
     def build(self):
         self.lattice = self._make_lattice()
         self._build_layout_from_tiles(self._make_tiles(self.lattice))
+        if self.mirrored:
+            self._mirror_superdense_layout()
         if self.shift != (0, 0):
-            self.shift_coords(*self.shift)
+            offset = self.shift
+            self.shift = (0, 0)  # QECPatch.shift_coords accumulates offsets.
+            self.shift_coords(*offset)
+
+    def _mirror_superdense_layout(self):
+        def mirror(coord):
+            return self.snap_coord((coord[0], -coord[1]))
+
+        self.qubit_coords = {i: mirror(coord) for i, coord in self.qubit_coords.items()}
+        self.index_map = {pos: i for i, pos in self.qubit_coords.items()}
+        self._rebuild_grid_map()
+        for stab in self.stabilizers:
+            if "syn_idx" in stab:
+                stab["syn_coord"] = self.qubit_coords[stab["syn_idx"]]
+        self._transform_superdense_layout(mirror)
+
+    def shift_coords(self, dx, dy):
+        super().shift_coords(dx, dy)
+        if self.layout == 'superdense' and (dx or dy):
+            self._transform_superdense_layout(lambda c: self.snap_coord((c[0] + dx, c[1] + dy)))
+
+    def _transform_superdense_layout(self, transform):
+        """Keep the original qubit IDs and extraction slots when moving the geometry."""
+        def transformed(coords):
+            return tuple(transform(c) if c is not None else None for c in coords)
+
+        self.lattice = replace(
+            self.lattice,
+            positions=transformed(self.lattice.positions),
+            data_coords=transformed(self.lattice.data_coords),
+            candidate_face_coords=transformed(self.lattice.candidate_face_coords),
+            faces=tuple(
+                replace(
+                    face,
+                    center=transform(face.center),
+                    ordered_data_coords=transformed(face.ordered_data_coords),
+                    x_measurement_coord=transform(face.x_measurement_coord),
+                    z_measurement_coord=transform(face.z_measurement_coord),
+                )
+                for face in self.lattice.faces
+            ),
+        )
+        self.tiles = list(self._make_tiles(self.lattice))
+        by_measurement = {tile.measurement_coord: tile for tile in self.tiles}
+        for face in self.faces:
+            face["center"] = transform(face["center"])
+            for basis in ("x", "z"):
+                coord = transform(face[f"{basis}_ancilla_coord"])
+                face[f"{basis}_ancilla_coord"] = coord
+                face[f"{basis}_tile"] = by_measurement[coord]
+            face["data_neighbors"] = [
+                None if n is None else (transform(n[0]), n[1]) for n in face["data_neighbors"]
+            ]
 
     @staticmethod
     def _sorted_coords(coords):
@@ -636,6 +698,7 @@ class ColorCode(QECPatch):
             'num_z_syndromes': len(self.syndrome_indices_z),
             'num_logicals': self.num_logicals,
             'layout': self.layout,
+            'mirrored': self.mirrored,
             'has_syndrome_qubits': self.has_syndrome_qubits,
             'shared_syndrome_qubit': self.shared_syndrome_qubit,
         })

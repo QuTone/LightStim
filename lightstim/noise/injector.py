@@ -326,7 +326,7 @@ class NoiseInjector:
         
         # 3. 2-Qubit Gates
         self.add_rule(DepolarizeAfterGate(
-            target_gates=["CX", "CY", "CZ", "SWAP", "CNOT"],
+            target_gates=["CX", "CY", "CZ", "SWAP", "CNOT", "SQRT_ZZ", "SQRT_ZZ_DAG"],
             param_name="p_2q",
             noise_op="DEPOLARIZE2"
         ))
@@ -383,13 +383,14 @@ class NoiseInjector:
         # Independent X_ERROR + Z_ERROR on each qubit after 2Q gates.
         # Using separate X_ERROR/Z_ERROR instead of PAULI_CHANNEL_1/2 avoids
         # Stim's DEM composite-error symptom limit.
+        two_qubit_gates = ["CX", "CZ", "SWAP", "SQRT_ZZ", "SQRT_ZZ_DAG"]
         injector.add_rule(DepolarizeAfterGate(
-            target_gates=["CX", "CZ", "SWAP"],
+            target_gates=two_qubit_gates,
             param_name="p_2q_x",
             noise_op="X_ERROR"
         ))
         injector.add_rule(DepolarizeAfterGate(
-            target_gates=["CX", "CZ", "SWAP"],
+            target_gates=two_qubit_gates,
             param_name="p_2q_z",
             noise_op="Z_ERROR"
         ))
