@@ -3,6 +3,8 @@ from .color_magic_teleportation import ColorMagicTeleportationExperiment
 from .color_rzz_injection import ColorRZZInjectionExperiment
 from .rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment
 from .rotated_surface_shrink import RotatedSurfaceShrinkExperiment
+from .unrotated_surface_enlarge import UnrotatedSurfaceEnlargeExperiment
+from .unrotated_surface_shrink import UnrotatedSurfaceShrinkExperiment
 from .bell_teleportation import BellTeleportTG, BellTeleportZZLS, BellTeleportXXLS
 from .gate_teleport import SGateTeleportExperiment
 from .ls_distillation import (

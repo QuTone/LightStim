@@ -4,6 +4,9 @@ Use :func:`visualize_detslice` for a notebook view, or save the viewer with::
 
     python -m lightstim.visualize.detslice_html circuit.stim --output detslice.html
 
+Pass ``--operations operations.json`` to label the frames with a QEC Protocol
+Zoo compiled bundle or a JSON array of atomic operations with frame ranges.
+
 Stim supplies the geometry, operations and detector regions from a noiseless
 copy of the circuit. When reading a file, the original Stim text is embedded
 for download, including its comments and line endings. The viewer runs offline
@@ -15,7 +18,10 @@ from __future__ import annotations
 
 import argparse
 import base64
-from dataclasses import dataclass
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cache
 import gzip
 from html import escape
 from importlib.resources import files
@@ -24,6 +30,8 @@ from pathlib import Path
 import re
 
 import stim
+
+from ._credit import CREDIT_CSS, CREDIT_HTML
 
 
 # Match the X, Y, Z and mixed region colors in QuTone's QEC Protocol Zoo.
@@ -43,7 +51,9 @@ _REGION_FILL = re.compile(r'(fill-opacity="0\.75"|stroke="none") fill="(#[0-9A-F
 _GRADIENT = re.compile(r'(<radialGradient id="([xyz])grad">)(.*?)(</radialGradient>)', re.S)
 _OP_TILE = re.compile(r'<rect\b[^>]*\bfill="black"[^>]*>')
 _OP_TEXT = re.compile(r'<text\b[^>]*\bfill="white"[^>]*>')
-_TEMPLATE_MARKER = re.compile(r"__TITLE__|__DATA__|__SCRIPT__")
+_TEMPLATE_MARKER = re.compile(r"__TITLE__|__DATA__|__SCRIPT__|__CREDIT_HTML__|__CREDIT_CSS__")
+
+_OperationMetadata = dict | list
 
 
 @dataclass(frozen=True)
@@ -51,6 +61,7 @@ class DetsliceVisualization:
     """An offline HTML snapshot that can also display in a trusted notebook."""
 
     html: str
+    _credit_links: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return "<DetsliceVisualization: interactive HTML; use .save_html(path) to export>"
@@ -66,9 +77,10 @@ class DetsliceVisualization:
         return path
 
     def _repr_html_(self) -> str:
+        popups = " allow-popups allow-popups-to-escape-sandbox" if self._credit_links else ""
         return (
             '<iframe title="LightStim Detector Slice Diagram" '
-            'sandbox="allow-scripts allow-downloads" '
+            f'sandbox="allow-scripts allow-downloads{popups}" '
             'style="width:100%;height:720px;border:0" '
             f'srcdoc="{escape(self.html, quote=True)}"></iframe>'
         )
@@ -136,8 +148,121 @@ def _render_slices(circuit: stim.Circuit) -> list[str]:
     return frames
 
 
-def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram") -> str:
-    """Render noiseless slices and embed the input circuit for download."""
+def _unitary_ticks(circuit: stim.Circuit) -> set[int]:
+    """Collect frames containing unitary gates without expanding repeated instructions."""
+    result = set()
+    tick = 0
+    for inst in circuit:
+        if isinstance(inst, stim.CircuitRepeatBlock):
+            body = inst.body_copy()
+            stride = body.num_ticks
+            span = stride * inst.repeat_count
+            for local in _unitary_ticks(body):
+                first = tick + local
+                if stride:
+                    result.update(range(first, first + span, stride))
+                else:
+                    result.add(first)
+            tick += span
+        elif inst.name == "TICK":
+            tick += 1
+        elif stim.gate_data(inst.name).is_unitary:
+            result.add(tick)
+    return result
+
+
+def _operation_window(stage: dict, index: int, num_ticks: int, frame_count: int,
+                      get_unitary_ticks: Callable[[], list[int]]) -> tuple[int, int]:
+    op = stage["op"].removeprefix("apply_")
+    explicit = "frame_start" in stage or "frame_end" in stage
+    if explicit:
+        if "tick_start" in stage or "tick_end" in stage:
+            raise ValueError(f"Operation {index} ({op}) mixes frame bounds and builder TICK counts.")
+        first, last, limit = "frame_start", "frame_end", frame_count - 1
+    else:
+        first, last, limit = "tick_start", "tick_end", num_ticks
+    start = stage.get(first)
+    end = stage.get(last)
+    if type(start) is not int or type(end) is not int or not 0 <= start <= end <= limit:
+        raise ValueError(
+            f"Operation {index} ({op}): expected integer bounds with 0 <= {first} <= {last} <= {limit}."
+        )
+    if explicit:
+        return start, end
+
+    # All staged readouts share a physical measurement layer. Extraction
+    # includes its final measurements. Zero-TICK calls can share a frame.
+    if op in {"data_readout", "mid_data_readout", "staged_data_readout"}:
+        start = end
+    elif op in {"logical_op", "unitary_block"}:
+        # The leading TICK can be inserted by this call or reused from the
+        # previous one. Counts alone cannot assign gates at either boundary.
+        if start != end:
+            unitary_ticks = get_unitary_ticks()
+            left = bisect_left(unitary_ticks, start)
+            right = bisect_right(unitary_ticks, min(end, frame_count - 1))
+            if right - left != 1:
+                raise ValueError(
+                    f"Operation {index} ({op}) has {right - left} candidate unitary frames "
+                    f"in ticks {start}–{end}; supply explicit frame_start and frame_end."
+                )
+            start = end = unitary_ticks[left]
+    elif op != "syndrome_extraction":
+        end = max(start, end - 1)
+    end = min(end, frame_count - 1)
+    if start > end:
+        raise ValueError(f"Operation {index} ({op}) has no renderable frame at tick {start}.")
+    return start, end
+
+
+def _operation_frames(metadata: _OperationMetadata, circuit: stim.Circuit, frame_count: int) -> list[dict]:
+    num_ticks = circuit.num_ticks
+    if isinstance(metadata, dict):
+        stages = metadata.get("stages")
+        metrics = metadata.get("metrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError("Compiled bundle metrics must be an object.")
+        if "ticks" in metrics and (type(metrics["ticks"]) is not int or metrics["ticks"] != num_ticks):
+            raise ValueError(f"Compiled bundle metrics.ticks must match the circuit's {num_ticks} TICKs.")
+    else:
+        stages = metadata
+    if not isinstance(stages, list):
+        raise ValueError("Expected an array of operations or a compiled bundle with a stages array.")
+
+    @cache
+    def get_unitary_ticks() -> list[int]:
+        return sorted(_unitary_ticks(circuit))
+
+    operations = []
+    for index, stage in enumerate(stages):
+        if not isinstance(stage, dict):
+            raise ValueError(f"Operation {index} must be an object.")
+        op = stage.get("op")
+        if not isinstance(op, str) or not op.strip():
+            raise ValueError(f"Operation {index} needs a nonempty op name.")
+        targets = stage.get("targets", [])
+        if not isinstance(targets, list) or not all(isinstance(target, str) for target in targets):
+            raise ValueError(f"Operation {index} ({op}): targets must be an array of strings.")
+        start, end = _operation_window(stage, index, num_ticks, frame_count, get_unitary_ticks)
+        operations.append({"op": op, "targets": targets, "start": start, "end": end})
+    return operations
+
+
+def detslice_html(
+    circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
+) -> str:
+    """Render noiseless slices, optionally labeled with atomic operations.
+
+    ``operations`` accepts a decoded Zoo compiled bundle or a list of operations.
+    Each entry supplies an ``op`` name, an optional list of string ``targets``, and either
+    the LightStim builder's ``tick_start`` and ``tick_end`` counts before and
+    after its call, or explicit ``frame_start`` and ``frame_end`` indices
+    (zero-based, both inclusive). Frame ranges may overlap. For unitary blocks
+    spanning TICKs, supply frame bounds if the circuit does not identify a
+    single candidate layer containing unitary gates between the counts.
+    Set ``show_credit=False`` to omit the attribution footer.
+    """
     if isinstance(circuit, stim.Circuit):
         source = str(circuit)
         filename = "circuit.stim"
@@ -148,14 +273,16 @@ def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice 
         circuit = stim.Circuit(source)
 
     clean = circuit.without_noise()
-    payload = json.dumps(
-        {"frames": _render_slices(clean), "circuit": source, "filename": filename},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    frames = _render_slices(clean)
+    data = {"frames": frames, "circuit": source, "filename": filename}
+    if operations is not None:
+        data["operations"] = _operation_frames(operations, clean, len(frames))
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assets = files("lightstim.visualize")
     parts = {
         "__TITLE__": escape(title),
+        "__CREDIT_HTML__": CREDIT_HTML if show_credit else "",
+        "__CREDIT_CSS__": CREDIT_CSS if show_credit else "",
         "__DATA__": base64.b64encode(gzip.compress(payload, mtime=0)).decode("ascii"),
         "__SCRIPT__": "\n\n".join(
             assets.joinpath(f"_detslice_{part}.js").read_text(encoding="utf-8")
@@ -168,19 +295,23 @@ def detslice_html(circuit: stim.Circuit | str | Path, *, title: str = "DetSlice 
 
 def visualize_detslice(
     circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> DetsliceVisualization:
-    """Return a notebook-displayable viewer for a circuit or Stim file."""
-    return DetsliceVisualization(detslice_html(circuit, title=title))
+    """Return a notebook viewer with optional operation metadata (see :func:`detslice_html`)."""
+    document = detslice_html(circuit, title=title, operations=operations, show_credit=show_credit)
+    return DetsliceVisualization(document, _credit_links=show_credit)
 
 
 def export_detslice_html(
     circuit: stim.Circuit | str | Path, output: str | Path, *, title: str = "DetSlice Diagram",
+    operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> Path:
-    """Save the standalone DetSlice viewer and return its path."""
+    """Save an offline viewer with optional operation metadata (see :func:`detslice_html`)."""
     output_path = Path(output)
     if not isinstance(circuit, stim.Circuit) and output_path.exists() and output_path.samefile(circuit):
         raise ValueError("The output path must differ from the source Stim file.")
-    return visualize_detslice(circuit, title=title).save_html(output_path)
+    view = visualize_detslice(circuit, title=title, operations=operations, show_credit=show_credit)
+    return view.save_html(output_path)
 
 
 def main() -> None:
@@ -188,9 +319,23 @@ def main() -> None:
     parser.add_argument("circuit", type=Path, help="Path to the input Stim circuit.")
     parser.add_argument("--output", required=True, type=Path, help="Path to write the offline HTML viewer.")
     parser.add_argument("--title", default="DetSlice Diagram")
+    parser.add_argument("--no-credit", dest="show_credit", action="store_false", help="Omit the attribution footer.")
+    parser.add_argument(
+        "--operations", type=Path,
+        help="QEC Protocol Zoo compiled bundle or JSON array with builder TICK counts or inclusive frame ranges.",
+    )
     args = parser.parse_args()
     try:
-        output = export_detslice_html(args.circuit, args.output, title=args.title)
+        operations = None
+        if args.operations is not None:
+            if args.output.exists() and args.output.samefile(args.operations):
+                raise ValueError("The output path must differ from the operations file.")
+            operations = json.loads(args.operations.read_text(encoding="utf-8"))
+            if operations is None:
+                raise ValueError("Expected operations JSON to contain a bundle or an array.")
+        output = export_detslice_html(
+            args.circuit, args.output, title=args.title, operations=operations, show_credit=args.show_credit,
+        )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(output)

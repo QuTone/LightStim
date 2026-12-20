@@ -23,7 +23,7 @@ from lightstim.utils.tableau_utils import stabilizers_to_symplectic
 
 
 class DoubleSpacingSurfaceCode(UnrotatedSurfaceCode):
-    """The geometric contract used by the carving output family."""
+    """Exercise unrotated patch geometry with doubled coordinate spacing."""
 
     def build(self):
         super().build()

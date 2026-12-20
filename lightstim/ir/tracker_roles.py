@@ -114,41 +114,32 @@ class BareDressedRoles:
         emitted immediately when a circuit is available.
         """
         import stim
-        from .tracker_readout import _contains_parity, _insert_parity, _parity_mask
+        from .tracker import POST_SELECT_TAG, _append_detector
+        from .tracker_readout import _ReadoutParities, _parity_mask
 
         s = self.stabilizers
         selected_output = set()
-        existing_selected_parities = None
+        spaces = _ReadoutParities(self, circuit)
         for row, records in zip(selected.matrix, selected.records):
             records = list(records)
             if not row.any():
                 if not records:
                     continue
                 if circuit is not None:
-                    from .tracker import _append_detector
-
-                    if existing_selected_parities is None:
-                        existing_selected_parities = {}
-                        # Builder may pass a buffered round instead of the
-                        # full circuit. Its rec targets still refer to the
-                        # global measurement stream, including earlier rounds.
-                        cursor = self.total_measurements - circuit.num_measurements
-                        for instruction in circuit.flattened():
-                            if instruction.name == "DETECTOR" and instruction.tag == "post-select":
-                                parity = _parity_mask(cursor + target.value
-                                                      for target in instruction.targets_copy())
-                                _insert_parity(existing_selected_parities, parity)
-                            cursor += instruction.num_measurements
                     parity = _parity_mask(records)
-                    if not _contains_parity(existing_selected_parities, parity):
+                    if spaces.contains(parity, selected=True):
+                        continue
+                    args = [stim.target_rec(r - self.total_measurements) for r in records]
+                    logical = spaces.is_logical(parity)
+                    if logical:
+                        circuit.append("OBSERVABLE_INCLUDE", args, self.allocate_observable(),
+                                       tag=POST_SELECT_TAG)
+                    else:
                         coord = (list(measurement_coords[-1])
                                  if measurement_coords is not None and len(measurement_coords)
                                  else [0, 0])
-                        _append_detector(
-                            circuit,
-                            [stim.target_rec(r-self.total_measurements) for r in records],
-                            coord + [0], post_select=True)
-                        _insert_parity(existing_selected_parities, parity)
+                        _append_detector(circuit, args, coord + [0], post_select=True)
+                    spaces.add(parity, observable=logical, postselected=True)
                     continue
                 # A direct reset API has no circuit argument. Keep this exact
                 # record-only constraint for the next readout's PS closure.
@@ -165,12 +156,20 @@ class BareDressedRoles:
             if exact is None:
                 bare = [i for i in self._v2_bare_indices()
                         if all(r >= 0 for r in s.records[i])]
-                _, is_bare, _ = solve_linear_decomposition(
+                coefficients, is_bare, _ = solve_linear_decomposition(
                     basis=s.matrix[bare], targets=row[None, :], reduce_weight=False)
+                # The same surviving Pauli can carry an earlier logical
+                # measurement. Only a syndrome difference is safe for DET.
+                syndrome = bool(is_bare[0])
+                if syndrome:
+                    history = combine_records(coefficients, [s.records[i] for i in bare])[0]
+                    difference = _parity_mask(records) ^ _parity_mask(history)
+                    if difference:
+                        syndrome = circuit is not None and spaces.is_syndrome(difference)
                 exact = s.count
                 s.add_stabilizers(row[None, :], [records])
                 self._classified_stabilizer_rows.add(exact)
-                if not is_bare[0]:
+                if not syndrome:
                     self._dressed_stabilizer_rows.add(exact)
             selected_output.add(exact)
         self.post_select_row_indices = selected_output
@@ -261,8 +260,23 @@ class BareDressedRoles:
         unknown = [i for i in range(s.count) if i not in known_set]
         old_classified = set(self._classified_stabilizer_rows)
         old_ps = set(self.post_select_row_indices)
-        old_to_known = {old: new for new, old in enumerate(known)}
         state = self._sync_record_state()
+        # A selected dressed row may be present solely to carry a different
+        # record history for a Pauli already in S. A code boundary changes
+        # physical roles, but cannot promote this history to a syndrome.
+        protected = sorted(old_ps & self._dressed_stabilizer_rows & known_set)
+        deferred = []
+        if protected:
+            prefix = [i for i in known if i not in protected]
+            if state is not None:
+                independent = state.ordered_complement(prefix, protected)
+            else:
+                independent = [i - len(prefix) for i in independent_row_indices(
+                    s.matrix[prefix + protected]) if i >= len(prefix)]
+            deferred = [row for i, row in enumerate(protected) if i not in independent]
+            known = [i for i in known if i not in deferred]
+        old_to_known = {old: new for new, old in enumerate(known)}
+
         if state is not None:
             from ..utils.cpp._pauli_backend_cpp import packed_classify_stabilizers
 
@@ -277,38 +291,35 @@ class BareDressedRoles:
                 state.combine_records(result["bare_lineage"], known)
                 + state.records_selected(unknown)
                 + state.combine_records(result["dressed_lineage"], known))
+            if deferred:
+                new_s = new_s.combined(state.coordinate_rows(deferred))
+                new_s_records += state.records_selected(deferred)
             logical_indices = list(range(ns, ns + nl))
             output = new_s.combined(state.coordinate_rows(logical_indices))
             output_records = new_s_records + state.records_selected(logical_indices)
             lineage = result["bare_lineage"].combined(result["dressed_lineage"]).numpy()
-            classified = set()
-            for out, coefficients in enumerate(lineage):
-                sources = {known[int(i)] for i in np.flatnonzero(coefficients)}
-                new = out if out < nb else out + nu
-                if sources and sources <= old_classified:
-                    classified.add(new)
-            classified.update(nb + j for j, old in enumerate(unknown) if old in old_classified)
-            selected = {i if i < nb else i + nu
-                        for i in result["safely_postselected_output_rows"]}
-            selected.update(nb + j for j, old in enumerate(unknown) if old in old_ps)
+            postselected = result["safely_postselected_output_rows"]
             state.adopt_coordinates(output, output_records)
             self._read_record_state((len(new_s), nl, 0))
-            self._classified_stabilizer_rows = classified
-            self.post_select_row_indices = selected
-            self._dressed_stabilizer_rows = set(range(nb + nu, len(new_s)))
-            self._v2_rebuild_absorbed()
-            self._v2_sync_budget()
-            return
-        result = classify_stabilizers(
-            Rows(s.matrix[known], [s.records[i] for i in known]), active,
-            postselected_rows=[old_to_known[i] for i in old_ps if i in old_to_known])
-        nb, nu = len(result.bare.matrix), len(unknown)
-        new_matrix = np.vstack([result.bare.matrix, s.matrix[unknown], result.dressed.matrix])
-        new_records = ([list(r) for r in result.bare.records]
-                       + [list(s.records[i]) for i in unknown]
-                       + [list(r) for r in result.dressed.records])
-        # The two helper lineages refer only to known input S rows.
-        lineage = np.vstack([result.bare_lineage, result.dressed_lineage])
+        else:
+            result = classify_stabilizers(
+                Rows(s.matrix[known], [s.records[i] for i in known]), active,
+                postselected_rows=[old_to_known[i] for i in old_ps if i in old_to_known])
+            nb, nu = len(result.bare.matrix), len(unknown)
+            new_matrix = np.vstack([result.bare.matrix, s.matrix[unknown], result.dressed.matrix])
+            new_records = ([list(r) for r in result.bare.records]
+                           + [list(s.records[i]) for i in unknown]
+                           + [list(r) for r in result.dressed.records])
+            if deferred:
+                new_matrix = np.vstack([new_matrix, s.matrix[deferred]])
+                new_records.extend(list(s.records[i]) for i in deferred)
+            lineage = np.vstack([result.bare_lineage, result.dressed_lineage])
+            postselected = result.safely_postselected_output_rows
+            self.stabilizers.matrix = new_matrix
+            self.stabilizers.records = new_records
+
+        # Output order is bare, unknown, dressed, then exact deferred rows.
+        # The classification lineage refers only to known, non-deferred rows.
         classified = set()
         for out, coefficients in enumerate(lineage):
             sources = {known[int(i)] for i in np.flatnonzero(coefficients)}
@@ -316,14 +327,16 @@ class BareDressedRoles:
             if sources and sources <= old_classified:
                 classified.add(new)
         classified.update(nb + j for j, old in enumerate(unknown) if old in old_classified)
-        selected = {i if i < nb else i + nu
-                    for i in result.safely_postselected_output_rows}
+        selected = {i if i < nb else i + nu for i in postselected}
         selected.update(nb + j for j, old in enumerate(unknown) if old in old_ps)
-        self.stabilizers.matrix = new_matrix
-        self.stabilizers.records = new_records
+        count = self.stabilizers.count
+        for new, old in enumerate(deferred, start=count - len(deferred)):
+            selected.add(new)
+            if old in old_classified:
+                classified.add(new)
         self._classified_stabilizer_rows = classified
         self.post_select_row_indices = selected
-        self._dressed_stabilizer_rows = set(range(nb + nu, len(new_matrix)))
+        self._dressed_stabilizer_rows = set(range(nb + nu, count))
         self._v2_rebuild_absorbed()
         self._v2_sync_budget()
 

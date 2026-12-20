@@ -3,6 +3,7 @@ import pytest
 import stim
 
 from conftest import importorskip_safe
+from lightstim import Evaluation
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, list_decoders
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.decoder_backend.dem_matrices import dem_to_matrices
@@ -374,19 +375,34 @@ def test_failure_flag_policy_error_counts_every_shot():
     assert stats.logical_error_rate == 1.0
 
 
-def test_failure_flag_policy_discard_empties_denominator():
+@pytest.mark.parametrize("workers", [1, 2])
+def test_failure_flag_policy_discard_empties_denominator(workers):
     pipeline = SimulationPipeline(
         decoder_config=DecoderConfig("test-ext-flaky", on_decode_failure="discard"),
         max_shots=300,
         max_errors=10_000,
-        batch_size=300,
-        num_workers=1,
+        batch_size=64,
+        num_workers=workers,
         print_progress=False,
     )
     stats = pipeline.run(_simple_observable_circuit(error_probability=0.2))
     assert stats.shots >= 300
+    assert stats.pre_decode_shots == stats.shots
     assert stats.post_selected_shots == 0
     assert stats.errors == 0
+
+
+def test_live_acceptance_when_every_decode_fails():
+    # No postselection, and no records available at handoff. All attempts
+    # are accepted even if the scoring decoder later fails on every shot.
+    ev = Evaluation(_simple_observable_circuit(), available_measurements=0)
+    decoder = DecoderConfig("test-ext-flaky", on_decode_failure="discard")
+    with pytest.warns(UserWarning, match="discarded 17 of 17"):
+        metrics = ev.run(shots=17, batch_size=5, decoder=decoder, evaluation_mode="live").metrics
+    assert metrics.acceptance_rate == 1
+    assert metrics.accepted == metrics.unscored == 17
+    assert metrics.scored == metrics.errors == 0
+    assert metrics.logical_error_rate is None
 
 
 def test_failure_flag_policy_ignore_trusts_prediction():

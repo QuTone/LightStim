@@ -143,8 +143,9 @@ def test_visualize_native_unnamed_patches_preserves_all_operators(factory):
 
 def test_saved_document_and_notebook_document_are_the_same_snapshot(tmp_path):
     patch = RotatedSurfaceCode(distance=3)
-    view = patch.visualize(title="A portable patch")
+    view = patch.visualize(title="A portable patch", show_credit=False)
     document = view.html
+    assert "<footer" not in document
     first_qubit = next(iter(patch.qubit_coords))
     patch.qubit_coords[first_qubit] = (100, 100)
     patch.stabilizers.clear()

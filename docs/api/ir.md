@@ -378,6 +378,33 @@ while preserving record parities, and maps the state back. Repeated rounds
 use `REPEAT` only after both detector records and the tableau transition are
 verified to repeat; otherwise Builder executes them explicitly.
 
+#### 4.8.8 middle-out memory
+
+Use `ColorCode(distance=5, lattice_family="488", layout="rectangle")`
+with `MemoryExperiment` in the X or Z basis. The reusable
+`ColorCodeMiddleOutBlock` groups two alternating measurement layers into
+a cycle. The 4.8.8 memory interface follows the
+[Clorco round convention](https://github.com/quantumlib/chromobius/blob/30fd419025e7e61aa75a54708ec1dc9d8c3e0863/src/clorco/color_code/_midout_planar_color_code_circuits.py).
+For `rounds=r` it performs `r - 1` intermediate measurements and ends with
+one joint readout. At width 5 this yields `10 * (r - 1) + 21` records.
+The 4.8.8 schedule requires one complete active patch. It marks each
+measurement layer with `TICK[SE_start]` after reset, so tag-based noise
+adds one data-noise channel per layer when `p_idle` is set. The existing
+6.6.6 memory interface continues to count and tag complete cycles.
+
+A block with a special terminal schedule can implement
+`apply_memory_rounds(builder, *, rounds, data_basis)`. It emits operations
+through the last fold and returns the final per-site basis map.
+`MemoryExperiment` then performs the joint readout and applies the selected
+noise model. The final rebase in the 4.8.8 block expresses known checks in
+the unfolded code basis without inserting additional measurements.
+
+The tracker derives detector and logical parities. The
+[reference comparison](../../tests/color_code/data/README.md#488-middle-out)
+aligns measurement records and checks the logical observable modulo detector
+parities. Reusing an external decoder may require a logical frame conversion
+and decoder-specific color coordinates.
+
 ### D. Unitary Blocks (gates between SE rounds)
 
 ```python
@@ -980,9 +1007,44 @@ for configuration and the full `detslice-with-ops-svg` diagram.
 
 ## 7. Unrotated surface-code deformation
 
-**Module:** `lightstim.qec_code.surface_code.unrotated.operation`
+### Complete experiments
+
+Each experiment prepares an unrotated patch in the X or Z basis, runs
+syndrome extraction (SE), changes the distance, and reads out the logical
+state in the preparation basis. These examples build two independent circuits.
+
+```python
+from lightstim.protocols import (
+    UnrotatedSurfaceEnlargeExperiment,
+    UnrotatedSurfaceShrinkExperiment,
+)
+
+growth = UnrotatedSurfaceEnlargeExperiment(
+    distance=3, target_distance=5, basis="Z", source_rounds=1, rounds=1,
+)
+shrink = UnrotatedSurfaceShrinkExperiment(
+    distance=5, target_distance=3, basis="Z", source_rounds=1, rounds=0,
+)
+growth_circuit = growth.build()
+shrink_circuit = shrink.build()
+shrink_circuit.diagram("detslice-with-ops-svg")
+```
+
+Both distances must be odd and at least 3. Each SE round uses four CNOT
+layers. Set `source_rounds` to at least one. For growth, `rounds` includes
+the first target projection and must be at least one. For shrinking, it
+counts SE rounds after measuring the removed data and defaults to zero.
+The final observable incorporates the logical Pauli frame from those
+measurements. After `build()`, inspect `source_patch` for the input geometry
+and `output_patch` for the resized patch.
+
+The circuits are noiseless by default. Pass a `NoiseConfig` via
+`noise_params` to apply the selected `noise_model` (default
+`"circuit_level"`) to the full experiment. Neither experiment postselects.
 
 ### Enlargement
+
+**Module:** `lightstim.qec_code.surface_code.unrotated.operation`
 
 The unrotated operation set uses the same executor interface:
 

@@ -17,11 +17,25 @@ from lightstim.qec_code.surface_code.unrotated import (
     UnrotatedSurfaceCodeExtractionBlock,
 )
 from lightstim.simulation.decoder_backend import SimulationPipeline
+from lightstim.simulation.decoder_backend._sampling import _clifft_lines
 
 from .test_clifft_backend import clifft_python
 
 
 pytestmark = pytest.mark.smoke
+
+
+def test_clifft_transfer_preserves_noise_precision_inside_repeats():
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            X_ERROR[phase(1)](0.12345671) 0
+            PAULI_CHANNEL_1(0.12345672,0.012345678,1e-8) 0
+            REPEAT 3 {
+                MPP(0.9999999) Z0*Z1
+            }
+        }
+    """)
+    assert stim.Circuit("\n".join(_clifft_lines(circuit))) == circuit
 
 
 def _pipeline(num_workers=1):
@@ -38,14 +52,15 @@ def _pipeline(num_workers=1):
 
 @pytest.mark.parametrize("num_workers", [1, 2])
 @pytest.mark.parametrize("fault_probability", [0, 1])
+@pytest.mark.parametrize("selection", ["DETECTOR[post-select]", "OBSERVABLE_INCLUDE[post-select](1)"])
 @pytest.mark.usefixtures("clifft_python")
-def test_postselection_matches_stim_reference(num_workers, fault_probability):
+def test_postselection_matches_stim_reference(num_workers, fault_probability, selection):
     circuit = stim.Circuit(f"""
         R 0 1
         X 0 1
         E({fault_probability}) X0 X1
         M 0 1
-        DETECTOR[post-select] rec[-2]
+        {selection} rec[-2]
         OBSERVABLE_INCLUDE(0) rec[-1]
     """)
 
@@ -78,6 +93,7 @@ def _memory_experiment():
         extraction_block_class=RotatedSurfaceCodeExtractionBlock,
         rounds=3,
         basis="X",
+        live_boundary=True,
     )
 
 

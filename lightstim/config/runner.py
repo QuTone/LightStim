@@ -12,7 +12,10 @@ import numpy as np
 from lightstim.noise.config import NoiseConfig
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
 from lightstim.simulation.decoder_backend.config import PipelineConfig
-from lightstim.simulation.decoder_backend.post_select import get_post_select_detector_indices
+from lightstim.simulation.decoder_backend.post_select import (
+    get_post_select_detector_indices,
+    get_post_select_observable_indices,
+)
 
 from .results import append_result_row, canonical_json, config_digest, point_config_digest
 
@@ -92,6 +95,7 @@ def _sample(circuit, point, *, progress=False, progress_interval=30.0):
             raise ValueError(f"Unknown postselection region {ps['region']!r} for this compiler. "
                              "Use detector_indices, observable_indices, or region 'tagged'.")
         det = sorted(set(det) | set(get_post_select_detector_indices(circuit)))
+        obs = sorted(set(obs) | set(get_post_select_observable_indices(circuit)))
     if mode == "hybrid" and not (det or obs):
         raise ValueError("Hybrid mode requires a nonempty postselection region")
     pipeline = SimulationPipeline(

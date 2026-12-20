@@ -20,7 +20,7 @@ from lightstim.qec_code.surface_code.unrotated import (
 
 
 class DoubleSpacingSurfaceCode(UnrotatedSurfaceCode):
-    """Exercise the same geometric contract as the carving output subclass."""
+    """Exercise unrotated patch geometry with doubled coordinate spacing."""
 
     def build(self):
         super().build()

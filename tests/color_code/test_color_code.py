@@ -74,6 +74,77 @@ class TestColorCodeGeometry:
         assert len(code.syndrome_indices_z) == n_syndrome_z
         assert code.num_qubits == n_qubits
 
+    def test_lattice_family_and_layout(self):
+        legacy = ColorCode(distance=5)
+        assert legacy.lattice_family == "666" and legacy.layout == "superdense"
+        for layout in ColorCode.SUPPORTED_LAYOUTS:
+            assert ColorCode(distance=5, layout=layout).tiles == ColorCode(
+                distance=5, lattice_family="666", layout=layout
+            ).tiles
+        with pytest.raises(ValueError, match="lattice_family"):
+            ColorCode(distance=5, lattice_family="unknown")
+        for layout in ("raw", "superdense"):
+            with pytest.raises(ValueError, match="triangular"):
+                ColorCode(distance=5, lattice_family="488", layout=layout)
+
+    @pytest.mark.parametrize("d, n, octagons", [(3, 7, 0), (5, 17, 1), (7, 31, 3), (9, 49, 6)])
+    def test_square_octagon_patch(self, d, n, octagons):
+        code = ColorCode(distance=d, lattice_family="488")
+        assert code.get_info()["lattice_family"] == "488"
+        assert code.layout == "triangular"
+        assert len(code.data_indices) == n
+        assert code.syndrome_indices_x == code.syndrome_indices_z == code.syndrome_indices
+        assert not code.syndrome_indices and code.num_qubits == n
+        assert len(code.faces) == (n - 1) // 2
+        assert set(code.lattice.positions) == set(code.qubit_coords.values())
+        faces = code.lattice.faces
+        assert sum(len(f.data_coords) == 8 for f in faces) == octagons
+        for i, face in enumerate(faces):
+            assert len(face.data_coords) in (4, 8)
+            for other in faces[:i]:
+                if face.color == other.color:
+                    assert set(face.data_coords).isdisjoint(other.data_coords)
+
+        hx, hz = code.get_parity_check_matrix()
+        assert np.array_equal(hx, hz)
+        assert not np.any((hx @ hz.T) % 2)
+        assert n - 2 * row_echelon(hx)[1] == code.num_logicals == 1
+        x, z = code.logical_ops
+        assert x["data_indices"] == z["data_indices"]
+        assert len(x["data_indices"]) == d
+        assert not np.any(hx[:, x["data_indices"]].sum(axis=1) % 2)
+
+        # One logical coset per CSS basis. Exhaust it through 31 sites.
+        if d <= 7:
+            coset = {sum(1 << q for q in x["data_indices"])}
+            for check in code.stabilizers:
+                if check["type"] == "X":
+                    mask = sum(1 << q for q in check["data_indices"])
+                    coset |= {word ^ mask for word in coset}
+            assert min(word.bit_count() for word in coset) == d
+
+    @pytest.mark.parametrize("d, n", [(3, 9), (5, 21), (7, 37), (9, 57)])
+    def test_square_octagon_rectangle(self, d, n):
+        code = ColorCode(distance=d, lattice_family="488", layout="rectangle")
+        assert code.num_qubits == n and not code.syndrome_indices
+        assert len(code.faces) == (n - 1) // 2
+        hx, hz = code.get_parity_check_matrix()
+        assert np.array_equal(hx, hz)
+        assert not np.any((hx @ hz.T) % 2)
+        assert n - 2 * row_echelon(hx)[1] == code.num_logicals == 1
+        assert sum(len(f.data_coords) == 2 for f in code.lattice.faces) == d // 2
+
+        plan = RectangleMiddleOutPlan.from_patch(code)
+        reps = plan.x_measure_indices + plan.z_measure_indices
+        assert len(set(reps)) == len(reps) == len(code.faces)
+        assert len(plan.cnot_layers) == 6
+        for layer in plan.cnot_layers:
+            assert len(set(q for pair in layer for q in pair)) == 2 * len(layer)
+            for a, b in layer:
+                assert math.dist(code.qubit_coords[a], code.qubit_coords[b]) == 1
+        shifted = ColorCode(distance=d, lattice_family="488", layout="rectangle", shift=(1, 3))
+        assert RectangleMiddleOutPlan.from_patch(shifted) == plan
+
     def test_raw_layout_uses_row_position_coordinates(self):
         code = ColorCode(distance=5, layout="raw")
         expected = {
@@ -389,6 +460,15 @@ class TestColorCodeSEBlock:
             )
             assert measurement_bases == [basis] * len(code.faces)
 
+    @pytest.mark.parametrize("families", [("488", "666"), ("666", "488")])
+    def test_time_multiplexing_rejects_mixed_active_families(self, families):
+        system = QECSystem()
+        for i, family in enumerate(families):
+            patch = ColorCode(distance=5, layout="triangular", lattice_family=family)
+            system.add_patch(patch, name=family, offset=(20 * i, 0))
+        with pytest.raises(ValueError, match="single active lattice family"):
+            ColorCodeTimeMultiplexingBlock(system)
+
     def test_bell_multiplexing_cnot_tick_count(self):
         block = _build_block("superdense", ColorCodeBellMultiplexingBlock)
         assert len(_cnot_layers(block.circuit)) == 8
@@ -553,6 +633,34 @@ class TestColorCodeSEBlock:
 
 class TestColorCodeMemory:
     """End-to-end memory experiment tests."""
+
+    def test_square_octagon_triangular_is_patch_only(self):
+        code = ColorCode(distance=5, lattice_family="488")
+        with pytest.raises(ValueError, match="syndrome qubit"):
+            MemoryExperiment(qec_patch=code).build()
+        with pytest.raises(ValueError, match="rectangle"):
+            MemoryExperiment(
+                qec_patch=code, extraction_block_class=ColorCodeTimeMultiplexingBlock,
+            ).build()
+
+    def test_square_octagon_memory_boundaries(self):
+        code = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+        with pytest.raises(ValueError, match="at least 2"):
+            MemoryExperiment(qec_patch=code, rounds=1).build()
+        with pytest.raises(ValueError, match="Middle-out memory basis"):
+            MemoryExperiment(qec_patch=code, basis="Y")
+        with pytest.raises(ValueError, match="z_only"):
+            MemoryExperiment(qec_patch=code, z_only=True)
+
+    @pytest.mark.parametrize("rounds", [2, 3, 10, 11])
+    def test_square_octagon_no_annotations(self, rounds):
+        code = ColorCode(distance=5, lattice_family="488", layout="rectangle")
+        c = MemoryExperiment(
+            qec_patch=code, basis="X", rounds=rounds, if_detector=False,
+        ).build()
+        assert c.num_measurements == 10 * (rounds - 1) + 21
+        assert c.num_detectors == c.num_observables == 0
+        assert not _measurement_collision_layers(c)
 
     def test_space_multiplexing_tracks_both_terminal_measurement_bases(self):
         code = ColorCode(distance=3, layout="superdense")

@@ -30,6 +30,12 @@ class CSSLogicalOpSet(LogicalOpSet):
         if type(control_patch) != type(target_patch):
             raise ValueError(f"Type mismatch: {type(control_patch)} vs {type(target_patch)}")
 
+        # A single patch class can represent distinct lattices. In particular,
+        # both 6.6.6 and 4.8.8 have seven sites at distance three, with
+        # different local stabilizer supports.
+        if getattr(control_patch, "lattice_family", None) != getattr(target_patch, "lattice_family", None):
+            raise ValueError("Transversal CNOT requires the same lattice family.")
+
         # Pair corresponding *local* data positions, then translate to global
         # IDs. After deformation or reuse, global allocation order need not
         # follow the code's local order. Sorting global IDs can silently apply

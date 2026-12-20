@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 import stim
 
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation.decoder_backend import (
+    DecoderConfig,
+    SimulationPipeline,
+    get_post_select_observable_indices,
+)
 from lightstim.simulation.decoder_backend.worker import _decode_worker_cpu
 
 
@@ -60,6 +64,40 @@ def test_single_worker_does_not_sample_dem(forbid_dem_sampling):
     assert stats.errors == 0
 
 
+def test_tagged_observable_ids_are_global_across_repetitions():
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            M 0
+            OBSERVABLE_INCLUDE[post-select](7) rec[-1]
+            OBSERVABLE_INCLUDE[other](3) rec[-1]
+        }
+        OBSERVABLE_INCLUDE[post-select](2) rec[-1]
+    """)
+    assert get_post_select_observable_indices(circuit) == [2, 7]
+    assert get_post_select_observable_indices(circuit, tag="other") == [3]
+
+
+@pytest.mark.parametrize("num_workers", [1, 2])
+def test_tag_selects_final_observable_flip_per_circuit(num_workers):
+    # The ideal parity is one. Only the untagged fragment is noisy.
+    circuit = stim.Circuit("""
+        R 0 1 2 3
+        X 1
+        X_ERROR(1) 2
+        M 0 1 2 3
+        DETECTOR rec[-4]
+        OBSERVABLE_INCLUDE[post-select](1) rec[-3]
+        OBSERVABLE_INCLUDE(1) rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    pipeline = _pipeline(num_workers, target_observable_indices=[0])
+    assert pipeline.run(circuit.without_noise()).post_selected_shots == 256
+    assert pipeline.run(circuit).post_selected_shots == 0
+    assert pipeline.run(circuit.without_tags()).post_selected_shots == 256
+    override = _pipeline(num_workers, post_select_observable_indices=[], target_observable_indices=[0])
+    assert override.run(circuit).post_selected_shots == 256
+
+
 def test_parallel_worker_does_not_sample_dem(forbid_dem_sampling):
     # Invoke the worker directly so the guard also works on spawn-based platforms.
     shots, kept, errors, completed = [SimpleNamespace(value=0) for _ in range(4)]
@@ -98,6 +136,7 @@ def test_correlated_post_selection(num_workers, error_probability):
     stats = _pipeline(num_workers).run(circuit)
 
     assert stats.shots == 256
+    assert stats.pre_decode_shots == stats.post_selected_shots
     assert stats.errors == 0
     if error_probability == 1.0:
         assert stats.post_selected_shots == 0

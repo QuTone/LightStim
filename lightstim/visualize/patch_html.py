@@ -32,7 +32,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape
 from importlib.resources import files
 import importlib
@@ -48,6 +48,8 @@ import stim
 from lightstim.ir.coupler import LogicalCouplerPatch
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.ir.qec_system import QECSystem
+
+from ._credit import CREDIT_CSS, CREDIT_HTML
 
 
 _COLORS = ("#188578", "#a76b20", "#7553ab", "#4775a5")
@@ -65,6 +67,7 @@ class PatchVisualization:
     """
 
     html: str
+    _credit_links: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return "<PatchVisualization: interactive HTML; use .save_html(path) to export>"
@@ -80,10 +83,9 @@ class PatchVisualization:
         return path
 
     def _repr_html_(self) -> str:
-        # Only scripts are enabled; the embedded document cannot access the
-        # notebook's DOM. Attribute escaping keeps the entire document in srcdoc.
+        popups = " allow-popups allow-popups-to-escape-sandbox" if self._credit_links else ""
         return (
-            '<iframe title="LightStim QEC structure" sandbox="allow-scripts" '
+            f'<iframe title="LightStim QEC structure" sandbox="allow-scripts{popups}" '
             'style="width:100%;height:850px;border:0" '
             f'srcdoc="{escape(self.html, quote=True)}"></iframe>'
         )
@@ -344,8 +346,8 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
 
 
 def patch_html(patch: QECPatch | QECSystem, *, title: str | None = None,
-               overlays: Sequence[Mapping] | None = None) -> str:
-    """Render the registered geometry as a self-contained HTML document."""
+               overlays: Sequence[Mapping] | None = None, show_credit: bool = True) -> str:
+    """Render the registered geometry as standalone HTML with an optional attribution footer."""
     if isinstance(patch, QECSystem):
         data = system_view_data(patch, title=title, overlays=overlays)
     else:
@@ -357,16 +359,19 @@ def patch_html(patch: QECPatch | QECSystem, *, title: str | None = None,
     # literal template markers inside user-provided names and titles intact.
     parts = {
         "__TITLE__": escape(data["title"]),
+        "__CREDIT_HTML__": CREDIT_HTML if show_credit else "",
+        "__CREDIT_CSS__": CREDIT_CSS if show_credit else "",
         "__PAYLOAD__": json.dumps(data, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c"),
         "__VIEWER_JS__": assets.joinpath("_patch_viewer.js").read_text(encoding="utf-8"),
     }
-    return re.sub(r"__TITLE__|__PAYLOAD__|__VIEWER_JS__", lambda match: parts[match[0]], template)
+    return re.sub("|".join(parts), lambda match: parts[match[0]], template)
 
 
 def export_patch_html(patch: QECPatch | QECSystem, output: str | Path, *, title: str | None = None,
-                      overlays: Sequence[Mapping] | None = None) -> Path:
+                      overlays: Sequence[Mapping] | None = None, show_credit: bool = True) -> Path:
     """Write the standalone viewer, creating parent folders, and return its path."""
-    return PatchVisualization(patch_html(patch, title=title, overlays=overlays)).save_html(output)
+    document = patch_html(patch, title=title, overlays=overlays, show_credit=show_credit)
+    return PatchVisualization(document).save_html(output)
 
 
 def main() -> None:
@@ -375,6 +380,7 @@ def main() -> None:
     parser.add_argument("--kwargs", default="{}", help="JSON object passed to the factory.")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--title")
+    parser.add_argument("--no-credit", dest="show_credit", action="store_false", help="Omit the attribution footer.")
     args = parser.parse_args()
     try:
         module_name, factory_name = args.factory.split(":", 1)
@@ -382,7 +388,7 @@ def main() -> None:
         if not isinstance(kwargs, dict):
             raise ValueError("--kwargs must be a JSON object.")
         factory = getattr(importlib.import_module(module_name), factory_name)
-        path = export_patch_html(factory(**kwargs), args.output, title=args.title)
+        path = export_patch_html(factory(**kwargs), args.output, title=args.title, show_credit=args.show_credit)
     except (ValueError, TypeError, AttributeError, ImportError) as exc:
         parser.error(str(exc))
     print(path)

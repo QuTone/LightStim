@@ -11,7 +11,10 @@ from typing import Literal
 import stim
 
 from lightstim.simulation.decoder_backend.config import DecoderConfig
-from lightstim.simulation.decoder_backend.post_select import get_post_select_detector_indices
+from lightstim.simulation.decoder_backend.post_select import (
+    get_post_select_detector_indices,
+    get_post_select_observable_indices,
+)
 
 from ._catalogue import FaultLocation, catalogue
 from ._clifford import clifford_signatures
@@ -147,6 +150,8 @@ class FaultEnumerator:
             raise ValueError("Provide loss(corrected_target_bits, expectations) for EXP_VAL")
         if post_select_detector_indices is None:
             post_select_detector_indices = get_post_select_detector_indices(flat)
+        if post_select_observable_indices is None:
+            post_select_observable_indices = get_post_select_observable_indices(flat)
         self.backend = backend
         self.locations = catalogue(flat)
         self._signatures = None
