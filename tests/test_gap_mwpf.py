@@ -32,6 +32,7 @@ def test_bound_roundoff_and_invalid_intervals():
     for lo in (np.nextafter(1., 0.), np.nextafter(1., 2.)):
         assert _mwpf._interval(lo, 1.) == (1., 1.)
     assert _mwpf._interval(1., 1. + 1e-12) == (1., 1. + 1e-12)
+    assert _mwpf._interval(1. + 1e-12, 1.) is None
     for lo, hi in ((1., 0.), (np.nan, 1.), (1., np.inf)):
         with pytest.raises(RuntimeError, match="weight interval"):
             _mwpf._interval(lo, hi)
@@ -55,6 +56,20 @@ def test_hyperedge_costs_and_unreachable_rows(mwpf):
     np.testing.assert_array_equal(result.preferred_sector, [1, 0, 0, 1])
     np.testing.assert_array_equal(result.valid, [True, True, False, True])
     np.testing.assert_array_equal(result.exact, result.valid)
+
+
+def test_near_degenerate_weights_do_not_abort_other_rows(mwpf):
+    dem = stim.DetectorErrorModel("error(0.2) D0 L0\nerror(0.200000000001) L0")
+    model = ComplementaryGap(decoder="mwpf").compile(dem)
+    result = model.compute([[0], [1], [0]])
+    assert result.valid[1]
+    assert result.gap[1] == pytest.approx(np.log(4))
+    assert result.preferred_sector[1] == 1
+    # Some solver versions invert the bounds for syndrome zero.
+    if result.valid[0]:
+        assert result.gap[0] == pytest.approx(np.log(4))
+    else:
+        assert not result.exact[0] and not result.valid[2]
 
 
 def test_only_one_feasible_sector(mwpf):
@@ -93,6 +108,7 @@ def test_native_solver_parameters_and_multibyte_input(mwpf, monkeypatch):
 
 @pytest.mark.parametrize("params", [
     {"cluster_node_limit": 0}, {"c": True}, {"c": 1, "cluster_node_limit": 2},
+    {"cluster_node_limit": 2**63}, {"c": 2**63},
     {"decoder_type": "unknown"}, {"bp": True},
 ])
 def test_unsupported_options_fail_before_solving(mwpf, params):

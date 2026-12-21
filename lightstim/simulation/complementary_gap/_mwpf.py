@@ -61,7 +61,7 @@ def _separation(a: tuple[float, float], b: tuple[float, float]):
     return 0.0, False, False, 0
 
 
-def _interval(lo: float, hi: float) -> tuple[float, float]:
+def _interval(lo: float, hi: float) -> tuple[float, float] | None:
     # The same optimum summed in different orders can differ by a few
     # floating-point steps, in either direction, in the primal and dual.
     if math.isfinite(lo) and math.isfinite(hi):
@@ -69,10 +69,14 @@ def _interval(lo: float, hi: float) -> tuple[float, float]:
             return hi, hi
         if lo < hi:
             return lo, hi
+        # Near-degenerate native weights can invert the bounds by more
+        # than summation roundoff. No gap is certified for this row.
+        if math.isclose(lo, hi, abs_tol=1e-9):
+            return None
     raise RuntimeError(f"Invalid MWPF weight interval [{lo}, {hi}]")
 
 
-def _bounds(compiled, packed: np.ndarray) -> tuple[float, float]:
+def _bounds(compiled, packed: np.ndarray) -> tuple[float, float] | None:
     compiled.solver.solve(compiled.predictor.syndrome_of(packed))
     _, bounds = compiled.solver.subgraph_range()
     return _interval(bounds.lower.float(), bounds.upper.float())
@@ -92,8 +96,8 @@ def compile_mwpf(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callabl
     if "cluster_node_limit" in params and "c" in params:
         raise ValueError("Specify only one of cluster_node_limit and c")
     limit = params.get("cluster_node_limit", params.get("c"))
-    if limit is not None and (type(limit) is not int or not 0 < limit <= np.iinfo(np.uintp).max):
-        raise ValueError("MWPF cluster_node_limit must be a positive integer")
+    if limit is not None and (type(limit) is not int or not 0 < limit <= np.iinfo("l").max):
+        raise ValueError("MWPF cluster_node_limit must fit in a positive signed C long")
     if "decoder_type" in params and params["decoder_type"] not in available_decoders:
         raise ValueError(f"Unsupported MWPF decoder_type, expected one of {available_decoders}")
     decoder = get_decoder(config.name, backend=config.backend, **params)
@@ -119,6 +123,8 @@ def compile_mwpf(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callabl
                 a = _bounds(compiled, row)
                 row[-1] ^= 1 << (dem.num_detectors % 8)
                 b = _bounds(compiled, row)
+                if a is None or b is None:
+                    continue
                 gap[i], valid[i], exact[i], preferred[i] = _separation(a, b)
         return GapResult(gap[inverse], valid[inverse], exact[inverse], preferred[inverse])
 
