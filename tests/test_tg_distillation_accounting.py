@@ -1,4 +1,4 @@
-"""Failure-accounting regressions for distillation decoding and calibration."""
+"""Regressions for distillation noise, decoding and calibration."""
 
 from types import SimpleNamespace
 
@@ -8,6 +8,41 @@ import stim
 
 from lightstim.protocols import ls_distillation, tg_distillation
 from lightstim.protocols.tg_distillation import run_simulation
+
+
+def test_tg_only_output_basis_change_is_noiseless():
+    circuit, _, system = tg_distillation.build_distillation_circuit(d=3, rounds_init=1)
+    noisy = tg_distillation.inject_noise(circuit, set(), p=0.001, p_injected=0, mode="full")
+    ticks = [[]]
+    for op in noisy.flattened():
+        if op.name == "TICK":
+            ticks.append([])
+        else:
+            ticks[-1].append(op)
+
+    def targets(ops, name):
+        return [t.value for op in ops if op.name == name for t in op.targets_copy()]
+
+    data = set(system.data_indices)
+    w0 = {q for q in data if system.index_to_owner_map[q] == "W0"}
+    i = next(i for i, tick in enumerate(ticks) if targets(tick, "S"))
+    layer = ticks[i]
+    fold = [op for op in layer if op.name in {"S", "S_DAG", "CZ"}]
+    assert {op.name for op in fold} == {"S", "S_DAG", "CZ"}
+    assert {t.value for op in fold for t in op.targets_copy()} == w0
+    assert not targets(layer, "DEPOLARIZE1")
+
+    # All seven W-to-M CNOTs share this tick with the verification fold.
+    pairs = targets(layer, "CX")
+    assert set(pairs) == data - w0
+    assert targets(layer, "DEPOLARIZE2") == pairs
+
+    # Noise resumes on W0 during extraction. Both readout bases remain noisy.
+    after = [op for tick in ticks[i + 1:] for op in tick]
+    assert w0 <= set(targets(after, "DEPOLARIZE2"))
+    assert w0 <= set(targets(after, "MX"))
+    assert targets(after, "Z_ERROR") == targets(after, "MX")
+    assert targets(after, "X_ERROR") == targets(after, "M")
 
 
 def _two_observable_circuit() -> stim.Circuit:
