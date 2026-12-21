@@ -1,17 +1,13 @@
-# experiments/state_injection.py
+"""Single-patch state injection for rotated and unrotated surface codes.
 
-"""
-State Injection Experiment for Surface Codes.
+Both layouts support corner injection. The rotated layout also supports
+middle injection. After initialization and syndrome extraction, X and Z
+inputs use transversal readout in the same basis. For Y inputs, a noiseless
+fold-transversal S dagger precedes transversal X readout. The final readout
+uses the configured noise model.
 
-Generic single-patch injection workflow via LogicalExecutor:
-1. state_injection — initialize + SE rounds (self-contained)
-2. logical_unencode — measure all but injection site (auto detectors)
-3. Noiseless physical measurement (auto logical observable)
-
-Supports any surface code (rotated, unrotated) by parameterizing the code
-patch class, extraction block class, and logical operation set class.
-
-Post-selection modes: full_postselection, full_qec, hybrid (rotated SC only).
+Both layouts support full post-selection, full QEC, and hybrid post-selection
+along the logical operator strips.
 """
 
 import stim
@@ -56,12 +52,12 @@ class StateInjectionExperiment(QECExperiment):
         Args:
             code_patch_class: Patch class (e.g. RotatedSurfaceCode, UnrotatedSurfaceCode).
             extraction_block_class: SE block class for this code.
-            op_set_class: LogicalOpSet class with state_injection/logical_unencode methods.
+            op_set_class: Logical operations for injection and Y-basis readout.
             code_params: Dict of kwargs for patch constructor. If None, uses {"distance": distance}.
             distance: Code distance (convenience shortcut, used when code_params is None).
             rounds: Number of SE rounds.
             inject_state: Target logical state ('Z', 'X', or 'Y').
-            protocol: Injection protocol ('corner' or 'middle').
+            protocol: 'corner' for either layout or 'middle' for rotated patches.
             post_select_mode: 'full_postselection', 'full_qec', or 'hybrid'.
             noise_params: Optional noise configuration.
             noise_model: Noise model string.
@@ -97,7 +93,7 @@ class StateInjectionExperiment(QECExperiment):
         elif self.post_select_mode == "full_postselection":
             selected_2d = all_syn_coords_2d
         else:
-            # hybrid: logical strip post-selection (rotated SC only)
+            # Hybrid post-selection uses the logical operator strips.
             selected_2d = self._logical_strip_coords(all_syn_coords_2d)
 
         selected_2d = selected_2d & all_syn_coords_2d
@@ -218,98 +214,4 @@ class StateInjectionExperiment(QECExperiment):
             )
 
         # 7. Noise injection
-        return self._inject_noise(self.builder.circuit)
-
-
-class YMemoryExperiment(QECExperiment):
-    """
-    Y-state memory experiment with configurable SE block scheduling.
-
-    Circuit structure:
-        1. Product-state Y injection  (noiseless physical init)
-        2. 1 noiseless SE round       (injection stabilization — always perpendicular)
-        3. `rounds` noisy SE rounds   (configurable scheduling — the variable under test)
-        4. Noiseless logical unencode
-        5. Noiseless physical MY
-
-    Because the Y logical is a ±1 eigenstate of Y_L = X_L · Z_L, it is
-    sensitive to BOTH X and Z hook errors simultaneously, making it ideal
-    for comparing SE schedulings that differ in hook-error orientation.
-    """
-
-    def __init__(
-        self,
-        distance: int = 3,
-        rounds: int = 2,
-        scheduling: str = 'perpendicular',
-        protocol: Literal["corner", "middle"] = "corner",
-        noise_params: Optional[NoiseConfig] = None,
-        noise_model: Optional[str] = "circuit_level",
-        if_detector: bool = True,
-    ):
-        """
-        Args:
-            distance: Code distance.
-            rounds: Number of noisy SE rounds (memory phase only; injection round is separate).
-            scheduling: SE block scheduling for memory rounds ('perpendicular' or 'swapped').
-            protocol: Injection site ('corner' or 'middle').
-            noise_params: Noise configuration (None = noiseless simulation).
-            noise_model: Noise model string ('circuit_level', etc.).
-            if_detector: Whether to emit DETECTOR instructions.
-        """
-        super().__init__(
-            extraction_block_class=RotatedSurfaceCodeExtractionBlock,
-            rounds=rounds,
-            noise_params=noise_params,
-            noise_model=noise_model,
-            if_detector=if_detector,
-        )
-        self.distance = distance
-        self.scheduling = scheduling
-        self.protocol = protocol
-
-    def build(self) -> stim.Circuit:
-        # 1. Create patch and system
-        patch_local = RotatedSurfaceCode(distance=self.distance)
-        self.system = QECSystem()
-        patch = self.system.add_patch(patch_local, name="patch")
-
-        self._setup_experiment()
-        op_set = RotatedSurfaceCodeLogicalOpSet(
-            extraction_block_class=RotatedSurfaceCodeExtractionBlock
-        )
-        self.logical_executor.register_op_set(RotatedSurfaceCode, op_set)
-
-        self.builder.write_coordinates()
-
-        # 2. Product-state Y injection (rounds=0 → init only, noiseless, no post-selection)
-        self.logical_executor.apply_logical_operation(
-            op_name="state_injection",
-            patches=[patch],
-            inject_state="Y",
-            protocol=self.protocol,
-            rounds=0,
-            post_select_coords=set(),
-            noiseless_init=True,
-        )
-
-        # 3. 1 noiseless SE round (injection stabilization)
-        inj_se = RotatedSurfaceCodeExtractionBlock(self.system)
-        self.builder.apply_syndrome_extraction(inj_se.circuit, rounds=1, noiseless=True)
-
-        # 4. `rounds` noisy SE rounds (scheduling under test)
-        mem_se = RotatedSurfaceCodeExtractionBlock(self.system, scheduling=self.scheduling)
-        self.builder.apply_syndrome_extraction(mem_se.circuit, rounds=self.rounds)
-
-        # 5. Noiseless unencode → corner qubit carries logical Y
-        phys_q = self.logical_executor.apply_logical_operation(
-            op_name="logical_unencode",
-            patches=[patch],
-            inject_state="Y",
-            protocol=self.protocol,
-        )
-
-        # 6. Noiseless physical MY
-        self.builder.apply_data_readout({phys_q: "Y"}, noiseless=True)
-
         return self._inject_noise(self.builder.circuit)
