@@ -118,7 +118,7 @@ class NoiseInjector:
                 if not self.moment_rules:
                     noisy_body = self._inject_noise(item.body_copy(), active_qubits)
                     noisy_circuit.append(
-                        stim.CircuitRepeatBlock(item.repeat_count, noisy_body)
+                        stim.CircuitRepeatBlock(item.repeat_count, noisy_body, tag=item.tag)
                     )
                     continue
                 if suppress_next_empty_tick_idle:
@@ -162,7 +162,7 @@ class NoiseInjector:
                         leading_tick is not None and has_physical_suffix
                     ),
                 )
-                noisy_circuit.append(stim.CircuitRepeatBlock(item.repeat_count, noisy_body))
+                noisy_circuit.append(stim.CircuitRepeatBlock(item.repeat_count, noisy_body, tag=item.tag))
                 suppress_next_empty_tick_idle = has_physical_suffix
             elif isinstance(item, stim.CircuitInstruction):
                 # Moment-aware rules need to see the complete set of operations

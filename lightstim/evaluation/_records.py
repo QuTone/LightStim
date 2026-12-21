@@ -100,23 +100,28 @@ def validate_indices(
     return tuple(result)
 
 
-def _expanded_work(circuit: stim.Circuit, limit: int) -> int:
+def _expanded_work(circuit: stim.Circuit, limit: int, include_arguments: bool) -> int:
     """Bound expansion before iterating a repeated body, including empty loops."""
     work = 0
     for op in circuit:
         if isinstance(op, stim.CircuitRepeatBlock):
-            work += op.repeat_count * max(1, _expanded_work(op.body_copy(), limit))
+            work += op.repeat_count * max(1, _expanded_work(op.body_copy(), limit, include_arguments))
         else:
             work += 1 + len(op.targets_copy())
+            if include_arguments:
+                work += len(op.gate_args_copy())
         if work > limit:
             raise ValueError(f"Expanded record analysis exceeds max_work={limit}")
     return work
 
 
-def analyze_records(circuit: stim.Circuit, *, max_work: int = 2_000_000) -> RecordIndex:
+def analyze_records(
+    circuit: stim.Circuit, *, max_work: int = 2_000_000, include_arguments: bool = False,
+) -> RecordIndex:
     """Index Stim annotations in execution order, counting one bit per product.
 
     Each expanded instruction and target costs one unit of max_work.
+    Count numeric arguments too when a caller may need to flatten the circuit.
     Observable fragments with the same ID contribute to a single XOR.
     Pauli targets in OBSERVABLE_INCLUDE have no direct record representation.
     """
@@ -127,7 +132,7 @@ def analyze_records(circuit: stim.Circuit, *, max_work: int = 2_000_000) -> Reco
     # Reference signs and samplers allocate dense arrays through the largest ID.
     if circuit.num_observables > max_work:
         raise ValueError(f"Observable width exceeds max_work={max_work}")
-    _expanded_work(circuit, max_work)
+    _expanded_work(circuit, max_work, include_arguments)
 
     measurement_gates = []
     detectors = []

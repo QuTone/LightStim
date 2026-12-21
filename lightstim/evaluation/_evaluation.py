@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import stim
 
+from lightstim.noise import NoiseInjector
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
@@ -58,6 +59,28 @@ def _circuit_digest(circuit: stim.Circuit) -> str:
 
     add_arguments(circuit)
     return digest.hexdigest()
+
+
+def _inject_noise(clean: stim.Circuit, injector: NoiseInjector) -> tuple[stim.Circuit, RecordIndex]:
+    if not isinstance(injector, NoiseInjector):
+        raise TypeError("noise_injector must be a configured NoiseInjector")
+    if clean != clean.without_noise():
+        raise ValueError(
+            "noise_injector requires a clean circuit without noise instructions or measurement probabilities"
+        )
+
+    # Bound REPEAT expansion before moment-aware injection and before comparing
+    # schedules. A custom rule must also preserve record origins (e.g. heralds
+    # become MPAD in without_noise), annotations and live boundaries.
+    original = analyze_records(clean, include_arguments=True)
+    noisy = injector.inject_noise(clean.copy())
+    if not isinstance(noisy, stim.Circuit):
+        raise TypeError("noise_injector.inject_noise must return a stim.Circuit")
+    index = analyze_records(noisy)
+    ideal = noisy.without_noise()
+    if index != original or (ideal != clean and ideal != clean.flattened()):
+        raise ValueError("noise_injector must preserve ideal operations, measurement records and annotations")
+    return noisy.copy(), index
 
 
 @dataclass(frozen=True)
@@ -134,6 +157,9 @@ class Evaluation:
     For unmarked circuits, available_measurements supplies the count starting
     with record zero. The audit does not restrict decoding.
 
+    A configured noise_injector can add noise once to a clean input. The
+    snapshot and source_sha256 then describe the resulting in-memory circuit.
+
     Optional logical_intent declares a state target for separate expectation
     analysis. It leaves OBS selection, acceptance and run() unchanged. A bare
     circuit cannot establish the logical address mapping or certify the state.
@@ -149,20 +175,27 @@ class Evaluation:
         observable_failure_mode: Literal["any", "parity"] = "any",
         available_measurements: int | None = None,
         logical_intent: LogicalIntent | Mapping | None = None,
+        noise_injector: NoiseInjector | None = None,
     ):
         if isinstance(source, stim.Circuit):
             self._circuit = source.copy()
-            self._sha256 = _circuit_digest(self._circuit)
+            content = None
         else:
             content = Path(source).read_bytes()
             self._circuit = stim.Circuit(content.decode("utf-8"))
-            self._sha256 = hashlib.sha256(content).hexdigest()
         if self._circuit.num_sweep_bits:
             raise ValueError("Evaluation requires a circuit with resolved sweep bits")
         if observable_failure_mode not in ("any", "parity"):
             raise ValueError("observable_failure_mode must be 'any' or 'parity'")
 
-        index = analyze_records(self._circuit)
+        if noise_injector is not None:
+            self._circuit, index = _inject_noise(self._circuit, noise_injector)
+        else:
+            index = analyze_records(self._circuit)
+        self._sha256 = (
+            hashlib.sha256(content).hexdigest()
+            if content is not None and noise_injector is None else _circuit_digest(self._circuit)
+        )
         self._index = index
         if isinstance(logical_intent, Mapping):
             logical_intent = LogicalIntent(**logical_intent)
@@ -388,7 +421,7 @@ class Evaluation:
         """Verify and run a fixed number of attempts with one worker.
 
         Use decoder=None to score raw flips after hard postselection.
-        The source circuit's noise model is used unchanged.
+        The circuit snapshot, including any noise injected at construction, is used unchanged.
         In live mode the acceptance decision uses only records available
         at the boundary. The decoder still sees the full syndrome for
         scoring. Its discard policy can reduce scored but never accepted.

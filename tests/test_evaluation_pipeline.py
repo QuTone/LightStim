@@ -7,7 +7,7 @@ import stim
 from lightstim import Evaluation
 from lightstim.evaluation import RecordViolation
 from lightstim.ir.builder import CircuitBuilder
-from lightstim.noise.config import NoiseConfig
+from lightstim.noise import NoiseConfig, NoiseInjector
 from lightstim.protocols.memory import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode,
@@ -45,6 +45,97 @@ def _rotated_memory(**options):
         extraction_block_class=RotatedSurfaceCodeExtractionBlock,
         rounds=3, basis="Z", **options,
     ).build()
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+def test_injected_memory_matches_builder_and_seeded_live_selection(tmp_path, from_file):
+    clean = _rotated_memory(live_boundary=True)
+    path = tmp_path / "clean.stim"
+    clean.to_file(path)
+    noise = NoiseConfig(p_meas=0.030000001, p_idle=0.01)
+    expected = _rotated_memory(
+        live_boundary=True, noise_params=noise, noise_model="circuit_level_with_idling",
+    )
+    injector = NoiseInjector.from_circuit_level_with_idling(noise, list(range(clean.num_qubits)))
+    ev = Evaluation.from_stim(
+        path if from_file else clean, noise_injector=injector, postselect_detectors=[19],
+        logical_intent={"target": "+Z", "delivery_tick": "live-boundary"},
+    )
+    noise.p_meas = 0  # Later injector changes cannot affect the snapshot.
+    assert ev.circuit == expected
+    assert ev.circuit.without_noise() == clean == stim.Circuit.from_file(path)
+    assert ev.inspect() == Evaluation(clean).inspect()
+    assert ev.verify_completeness().covered_rank == clean.count_determined_measurements() == 25
+    assert not any(signs.any() for signs in clean.reference_detector_and_observable_signs())
+    assert ev.logical_intent.delivery_tick == "live-boundary"
+    det, obs = expected.compile_detector_sampler(seed=37).sample(1024, separate_observables=True)
+    keep = ~det[:, 19]
+    result = ev.run(shots=len(det), decoder=None, seed=37, evaluation_mode="live")
+    assert result.verification.source_sha256 == Evaluation(expected).verify().source_sha256
+    assert result.verification.live_boundary == 24
+    assert result.metrics.accepted == keep.sum()
+    assert 0 < result.metrics.errors == obs[keep, 0].sum() < keep.sum() < len(det)
+
+
+def test_injection_allows_moment_expansion_and_preserves_tags():
+    # The moment spans a REPEAT boundary, so idle injection must expand it.
+    circuit = stim.Circuit("""
+        R 0 1
+        REPEAT 2 {
+            H 0
+            TICK
+            H 0
+        }
+        TICK[live-boundary]
+        M[noiseless] 0 1
+        DETECTOR[post-select] rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    injector = NoiseInjector.from_circuit_level_with_idling(NoiseConfig(p_idle=0.1, p_meas=1), [0, 1])
+    ev = Evaluation(circuit, noise_injector=injector)
+    assert ev.circuit.without_noise() == circuit.flattened()
+    assert ev.inspect().tagged_detectors == (0,)
+    assert ev.inspect().live_boundary == 0
+    assert all(op.name != "X_ERROR" for op in ev.circuit)
+
+
+@pytest.mark.parametrize("idle", [0, 0.1])
+def test_injection_preserves_compact_repeat_tags(idle, monkeypatch):
+    source = stim.Circuit("REPEAT[round] 3 {\nH 0\nTICK\n}")
+    injector = NoiseInjector.from_circuit_level_with_idling(NoiseConfig(p_idle=idle, p_1q=0.01), [0, 1])
+    monkeypatch.setattr(stim.Circuit, "flattened", lambda self: pytest.fail("expanded circuit"))
+    assert Evaluation(source, noise_injector=injector).circuit.without_noise() == source
+
+
+@pytest.mark.parametrize("source", ["X_ERROR(0.01) 0", "REPEAT 2 {\nM(0.1) 0\n}", "M(0) 0"])
+def test_injection_rejects_existing_noise(source):
+    with pytest.raises(ValueError, match="clean circuit"):
+        Evaluation(stim.Circuit(source), noise_injector=NoiseInjector(NoiseConfig()))
+
+
+def test_injection_checks_repeat_budget_before_expansion(monkeypatch):
+    circuit = stim.Circuit("H 0") * 2_000_000
+    injector = NoiseInjector.from_circuit_level_with_idling(NoiseConfig(p_idle=0.1), [0, 1])
+    monkeypatch.setattr(injector, "inject_noise", lambda _: pytest.fail("unbounded injection"))
+    with pytest.raises(ValueError, match="max_work"):
+        Evaluation(circuit, noise_injector=injector)
+    metadata = stim.Circuit()
+    metadata.append("QUBIT_COORDS", [0], [0.0] * 512)
+    with pytest.raises(ValueError, match="max_work"):
+        Evaluation(metadata * 10_000, noise_injector=injector)
+
+
+@pytest.mark.parametrize("extra", ["X 0", "M 1", "DETECTOR rec[-1]", "TICK[live-boundary]"])
+def test_injection_rejects_custom_changes_without_mutating_source(extra):
+    class InvalidInjector(NoiseInjector):
+        def inject_noise(self, circuit):
+            circuit += stim.Circuit(extra)
+            return circuit
+
+    source = stim.Circuit("M 0")
+    with pytest.raises(ValueError, match="preserve ideal operations"):
+        Evaluation(source, noise_injector=InvalidInjector(NoiseConfig()))
+    assert source == stim.Circuit("M 0")
 
 
 @pytest.mark.parametrize("noise", [None, NoiseConfig(p_idle=0.01, p_meas=0.02)])
