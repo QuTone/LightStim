@@ -107,6 +107,35 @@ def test_injection_preserves_compact_repeat_tags(idle, monkeypatch):
     assert Evaluation(source, noise_injector=injector).circuit.without_noise() == source
 
 
+def test_tagged_idle_noise_uses_the_active_set_at_each_iteration():
+    clean = stim.Circuit("""
+        REPEAT[round] 4 {
+            TICK[SE_start]
+            M 0
+            R 0
+        }
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    injector = NoiseInjector.from_code_capacity(NoiseConfig(p_idle=0.3), [0])
+    ev = Evaluation(clean, noise_injector=injector)
+    first, rest = ev.circuit[:2]
+    assert first.tag == rest.tag == "round"
+    assert first.repeat_count == 1 and rest.repeat_count == 3
+    assert "DEPOLARIZE1" not in str(first.body_copy())
+    assert rest.body_copy()[1] == stim.CircuitInstruction("DEPOLARIZE1", [0], [0.3])
+    assert ev.circuit.flattened() == injector.inject_noise(clean.flattened())
+    assert ev.inspect() == Evaluation(clean).inspect()
+
+
+@pytest.mark.parametrize("basis", ["", "X", "Y"])
+def test_repeated_measure_reset_targets_receive_separate_noise(basis):
+    clean = stim.Circuit(f"R{basis} 0\nMR{basis}[read] 0 0\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    injector = NoiseInjector.from_circuit_level(NoiseConfig(p_meas=1), [0])
+    ev = Evaluation(clean, noise_injector=injector)
+    assert ev.circuit.without_noise() == clean
+    assert ev.run(shots=16, decoder=None).metrics.errors == 16
+
+
 @pytest.mark.parametrize("source", ["X_ERROR(0.01) 0", "REPEAT 2 {\nM(0.1) 0\n}", "M(0) 0"])
 def test_injection_rejects_existing_noise(source):
     with pytest.raises(ValueError, match="clean circuit"):

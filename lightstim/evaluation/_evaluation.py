@@ -76,9 +76,9 @@ def _inject_noise(clean: stim.Circuit, injector: NoiseInjector) -> tuple[stim.Ci
     noisy = injector.inject_noise(clean.copy())
     if not isinstance(noisy, stim.Circuit):
         raise TypeError("noise_injector.inject_noise must return a stim.Circuit")
-    index = analyze_records(noisy)
+    index = analyze_records(noisy, include_arguments=True)
     ideal = noisy.without_noise()
-    if index != original or (ideal != clean and ideal != clean.flattened()):
+    if index != original or (ideal != clean and ideal.flattened() != clean.flattened()):
         raise ValueError("noise_injector must preserve ideal operations, measurement records and annotations")
     return noisy.copy(), index
 

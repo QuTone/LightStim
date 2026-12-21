@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 import stim
 from typing import List, Optional, Set
 from .config import NoiseConfig
@@ -18,6 +20,24 @@ from .rules import (
 
 class _UnsupportedMomentRepeat(Exception):
     """Signals that exact moment noise requires expanding a REPEAT block."""
+
+
+def _separate_reused_targets(
+    circuit: stim.Circuit,
+) -> Iterator[stim.CircuitInstruction | stim.CircuitRepeatBlock]:
+    """Keep noise between sequential operations fused into one Stim instruction."""
+    for item in circuit:
+        if isinstance(item, stim.CircuitInstruction):
+            gate = stim.gate_data(item.name)
+            if (gate.is_single_qubit_gate or gate.is_two_qubit_gate) and (
+                gate.is_unitary or gate.is_reset or gate.produces_measurements
+            ):
+                qubits = [t.value for t in item.targets_copy() if t.is_qubit_target]
+                if len(set(qubits)) < len(qubits):
+                    for group in item.target_groups():
+                        yield stim.CircuitInstruction(item.name, group, item.gate_args_copy(), tag=item.tag)
+                    continue
+        yield item
 
 
 class NoiseInjector:
@@ -101,6 +121,31 @@ class NoiseInjector:
 
         return self._inject_noise(circuit, active_qubits)
 
+    def _append_repeat(
+        self,
+        output: stim.Circuit,
+        block: stim.CircuitRepeatBlock,
+        active_qubits: Set[int],
+        suppress_first_idle: bool = False,
+    ) -> None:
+        """Keep a distinct first iteration when it has different tagged idle noise."""
+        before = active_qubits.copy()
+        body = block.body_copy()
+        first = self._inject_noise(body, active_qubits, _suppress_first_tick_idle=suppress_first_idle)
+        changed = before ^ active_qubits
+        if block.repeat_count > 1 and changed and any(
+            isinstance(rule, TaggedIdling) and self.model.get(rule.param_name) > 0
+            and not changed.isdisjoint(rule.target_qubits) for rule in self.rules
+        ):
+            # Each touched qubit leaves the body in the state set by its last
+            # reset or measurement. All subsequent iterations share that input.
+            rest = self._inject_noise(body, active_qubits, _suppress_first_tick_idle=suppress_first_idle)
+            if rest != first:
+                output.append(stim.CircuitRepeatBlock(1, first, tag=block.tag))
+                output.append(stim.CircuitRepeatBlock(block.repeat_count - 1, rest, tag=block.tag))
+                return
+        output.append(stim.CircuitRepeatBlock(block.repeat_count, first, tag=block.tag))
+
     def _inject_noise(
         self,
         circuit: stim.Circuit,
@@ -112,14 +157,11 @@ class NoiseInjector:
         noisy_circuit = stim.Circuit()
         moment: List[stim.CircuitInstruction] = []
         suppress_next_empty_tick_idle = _suppress_first_tick_idle
-        for item in circuit:
+        for item in _separate_reused_targets(circuit):
             # Handle repeat blocks recursively
             if isinstance(item, stim.CircuitRepeatBlock):
                 if not self.moment_rules:
-                    noisy_body = self._inject_noise(item.body_copy(), active_qubits)
-                    noisy_circuit.append(
-                        stim.CircuitRepeatBlock(item.repeat_count, noisy_body, tag=item.tag)
-                    )
+                    self._append_repeat(noisy_circuit, item, active_qubits)
                     continue
                 if suppress_next_empty_tick_idle:
                     raise _UnsupportedMomentRepeat(
@@ -155,14 +197,10 @@ class NoiseInjector:
                         leading_tick,
                     )
                 moment = []
-                noisy_body = self._inject_noise(
-                    item.body_copy(),
-                    active_qubits,
-                    _suppress_first_tick_idle=(
-                        leading_tick is not None and has_physical_suffix
-                    ),
+                self._append_repeat(
+                    noisy_circuit, item, active_qubits,
+                    suppress_first_idle=leading_tick is not None and has_physical_suffix,
                 )
-                noisy_circuit.append(stim.CircuitRepeatBlock(item.repeat_count, noisy_body, tag=item.tag))
                 suppress_next_empty_tick_idle = has_physical_suffix
             elif isinstance(item, stim.CircuitInstruction):
                 # Moment-aware rules need to see the complete set of operations
@@ -188,7 +226,7 @@ class NoiseInjector:
                     moment.append(item)
 
                 # --- Tracking active qubits ---
-                if item.name in {"R", "RX", "RY", "RZ"} :
+                if item.name in {"R", "RX", "RY", "MR", "MRX", "MRY"}:
                     # Add newly initialized qubits to active_qubits (use index not stim.target_rec)
                     for t in item.targets_copy():
                         if t.is_qubit_target:
