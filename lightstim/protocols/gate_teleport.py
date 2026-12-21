@@ -51,7 +51,7 @@ class _CodeSpec:
     op_set_class: Type
     coupler_class: Optional[Type]
     default_resource_offset: Tuple[float, float]
-    supports_logical_s: bool
+    supports_logical_s_prep: bool
     supports_transversal_cnot: bool
 
 
@@ -64,7 +64,7 @@ def _code_spec(code: CodeName, distance: int, method: Method) -> _CodeSpec:
             op_set_class=UnrotatedSurfaceCodeLogicalOpSet,
             coupler_class=UnrotatedTwoPatchCoupler,
             default_resource_offset=(0.0, float(step)) if method == "ZZ" else (float(2 * step), 0.0),
-            supports_logical_s=True,
+            supports_logical_s_prep=True,
             supports_transversal_cnot=True,
         )
     if code == "rotated_sc":
@@ -75,7 +75,7 @@ def _code_spec(code: CodeName, distance: int, method: Method) -> _CodeSpec:
             op_set_class=RotatedSurfaceCodeLogicalOpSet,
             coupler_class=RotatedTwoPatchCoupler,
             default_resource_offset=(0.0, float(step)) if method == "ZZ" else (float(step), 0.0),
-            supports_logical_s=False,
+            supports_logical_s_prep=False,
             supports_transversal_cnot=True,
         )
     raise ValueError(f"Unknown code {code!r}. Choose 'unrotated_sc' or 'rotated_sc'.")
@@ -103,7 +103,10 @@ class SGateTeleportExperiment(QECExperiment):
     The input patch starts in |+>_L.  The resource patch is prepared as |Y>_L
     either by state injection or by applying logical S to |+>_L.  The two patches
     are then coupled by the selected teleportation primitive and read out in a
-    basis that verifies the teleported S action.
+    basis that verifies the teleported S action. Both codes measure logical Y
+    via an ideal logical S† followed by physical X readout. The rotated S†
+    includes an extraction round on the output alone. Physical readout still
+    follows the configured noise model, as does the non-FT injection path.
     """
 
     def __init__(
@@ -142,7 +145,7 @@ class SGateTeleportExperiment(QECExperiment):
             else self.spec.default_resource_offset
         )
 
-        if state_prep == "logical_gate" and not self.spec.supports_logical_s:
+        if state_prep == "logical_gate" and not self.spec.supports_logical_s_prep:
             raise ValueError(
                 "state_prep='logical_gate' requires a code with logical S support. "
                 "Use code='unrotated_sc' or state_prep='inject'."
@@ -227,21 +230,30 @@ class SGateTeleportExperiment(QECExperiment):
         return []
 
     def _verify_and_readout(self, input_registered_patch, coupler_data):
-        if self.spec.supports_logical_s:
-            self.logical_executor.apply_logical_operation(
-                "fold_transversal_s_dag",
-                patches=[input_registered_patch],
-                noiseless=True,
-            )
-            input_basis = "X"
-        else:
-            input_basis = "Y"
-
-        final_meas: Dict[int, str] = {}
-        final_meas.update({q: input_basis for q in _patch_data(self.system, self.input_name)})
         resource_basis = "X" if self.method == "ZZ" else "Z"
-        final_meas.update({q: resource_basis for q in _patch_data(self.system, self.resource_name)})
-        final_meas.update({q: "X" for q in coupler_data})
+        ancilla_meas = {q: resource_basis for q in _patch_data(self.system, self.resource_name)}
+        ancilla_meas.update({q: "X" for q in coupler_data})
+        if self.code == "rotated_sc":
+            # The dynamical fold runs inside an ordinary extraction round.
+            # Split first and retire the resource so only the output is active.
+            self._readout_with_split(ancilla_meas, coupler_data)
+            resource = self.system.patches[self.resource_name][0]
+            self.system.active_stabilizer_indices.difference_update(
+                resource._registered_stabilizer_uids
+            )
+
+        self.logical_executor.apply_logical_operation(
+            "fold_transversal_s_dag",
+            patches=[input_registered_patch],
+            noiseless=True,
+        )
+        output_meas = {q: "X" for q in _patch_data(self.system, self.input_name)}
+        if self.code == "rotated_sc":
+            self.builder.apply_data_readout(final_measurements=output_meas)
+        else:
+            self._readout_with_split({**output_meas, **ancilla_meas}, coupler_data)
+
+    def _readout_with_split(self, final_meas, coupler_data):
         if coupler_data:
             self.builder.apply_staged_data_readout(final_meas, stages=(
                 DataReadoutStage(tuple(coupler_data), (self.coupler_name,)),
