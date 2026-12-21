@@ -55,6 +55,7 @@ class ComplementaryGap:
 
     Compile once per model and call `compute` on each batch. PyMatching uses
     independent graphlike components and rounds gaps to nine decimal places.
+    MWPF retains complete hyperedges and can report certified lower bounds.
     """
 
     observable: int = 0
@@ -73,27 +74,31 @@ class ComplementaryGap:
             decoder = DecoderConfig(decoder)
         if not isinstance(decoder, DecoderConfig):
             raise TypeError("decoder must be a name or DecoderConfig")
-        if decoder.backend != "cpu" or decoder.name.lower() not in ("pymatching", "mwpm"):
-            raise ValueError("Complementary gap requires a CPU PyMatching decoder")
+        if decoder.backend != "cpu" or decoder.name.lower() not in ("pymatching", "mwpm", "mwpf"):
+            raise ValueError("Complementary gap requires CPU PyMatching or MWPF")
         object.__setattr__(self, "decoder", deepcopy(decoder))
 
     def compile(self, model: stim.Circuit | stim.DetectorErrorModel) -> CompiledComplementaryGap:
-        """Compile a circuit or a previously decomposed detector error model."""
-        from ._mwpm import compile_mwpm
+        """Compile a circuit or DEM. Only matching needs a graphlike decomposition."""
+        native = self.decoder.name.lower() == "mwpf"
+        if native:
+            from ._mwpf import compile_mwpf as compile_solver
+        else:
+            from ._mwpm import compile_mwpm as compile_solver
 
         if isinstance(model, stim.Circuit):
-            model = model.detector_error_model(decompose_errors=True)
+            model = model.detector_error_model(decompose_errors=not native)
         if not isinstance(model, stim.DetectorErrorModel):
             raise TypeError("Expected a Stim circuit or detector error model")
         ids = self.detector_indices
         ids = tuple(range(model.num_detectors)) if ids is None else tuple(ids)
         if any(i >= model.num_detectors for i in ids):
             raise ValueError("detector_indices outside the detector error model")
-        dem = _project(model, ids, self.observable)
-        return CompiledComplementaryGap(model.num_detectors, ids, compile_mwpm(dem, self.decoder))
+        dem = _project(model, ids, self.observable, native=native)
+        return CompiledComplementaryGap(model.num_detectors, ids, compile_solver(dem, self.decoder))
 
 
-def _project(model: stim.DetectorErrorModel, ids: tuple[int, ...], observable: int):
+def _project(model: stim.DetectorErrorModel, ids: tuple[int, ...], observable: int, *, native: bool):
     """Reindex visible detectors and a single logical bit, preserving XOR parity."""
     columns = {d: stim.DemTarget.relative_detector_id(i) for i, d in enumerate(ids)}
     logical = stim.DemTarget.logical_observable_id(0)
@@ -105,7 +110,9 @@ def _project(model: stim.DetectorErrorModel, ids: tuple[int, ...], observable: i
         components = [set()]
         for target in op.targets_copy():
             if target.is_separator():
-                components.append(set())
+                # A decomposition still denotes one simultaneous physical fault.
+                if not native:
+                    components.append(set())
                 continue
             if target.is_logical_observable_id():
                 if target.val != observable:
