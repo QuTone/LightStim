@@ -55,6 +55,12 @@ def test_disconnected_shots_and_exact_ties_are_distinct():
     assert model.compute([[0, 0]]).gap[0] == result.gap[0]
 
 
+def test_projected_parallel_edges_require_finite_odds():
+    dem = stim.DetectorErrorModel("error(1e-309) D0 L0\nerror(1e-309) D1 L0")
+    with pytest.raises(ValueError, match="finite MWPM log odds"):
+        ComplementaryGap(detector_indices=[]).compile(dem)
+
+
 def test_missing_complement_is_invalid():
     model = ComplementaryGap().compile(stim.DetectorErrorModel("error(0.1) D0 L0"))
     result = model.compute([[0], [1]])
