@@ -1,5 +1,7 @@
 """Verify and apply a gap decision independently of final recovery."""
 
+from typing import get_type_hints
+
 import numpy as np
 import pymatching
 import pytest
@@ -8,12 +10,29 @@ from lightstim import Evaluation
 from lightstim.evaluation import ComplementaryGap, GapRejection
 from lightstim.noise import NoiseConfig
 from lightstim.simulation.complementary_gap import GapResult
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection, registry
+from lightstim.simulation.decoder_backend import (
+    DecoderConfig, PipelineConfig, SimulationPipeline, apply_post_selection, registry,
+)
 from lightstim.simulation.decoder_backend.external import ExternalDecoder
 
 from .test_evaluation_pipeline import _rotated_memory
+from .test_simulation_sampling import _gauge_circuit, _observable_circuit, _pipeline
 
 pytestmark = pytest.mark.smoke
+
+
+def test_pipeline_gap_annotations_resolve_at_runtime():
+    for obj in (PipelineConfig, SimulationPipeline.__init__):
+        assert get_type_hints(obj)["soft_postselection"] == GapRejection | None
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_gap_respects_pipeline_gauge_option(workers):
+    circuit = _gauge_circuit() + _observable_circuit()
+    # Hiding both columns leaves one logical-only mechanism with gap log(3).
+    rule = GapRejection(0.5, gap=ComplementaryGap(detector_indices=[]))
+    stats = _pipeline(workers, allow_gauge_detectors=True, soft_postselection=rule).run(circuit)
+    assert stats.shots == stats.pre_decode_shots == stats.post_selected_shots == 256
 
 
 def test_inclusive_threshold_distinguishes_tie_lower_bound_and_unresolved():

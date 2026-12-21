@@ -53,7 +53,9 @@ class GapRejection:
             keep &= result.exact
         return keep
 
-    def compile(self, model: stim.Circuit | stim.DetectorErrorModel) -> Callable[[np.ndarray], np.ndarray]:
+    def compile(
+        self, model: stim.Circuit | stim.DetectorErrorModel, *, allow_gauge_detectors: bool = False,
+    ) -> Callable[[np.ndarray], np.ndarray]:
         """Build a detector-only predicate once per worker."""
-        solver = self.gap.compile(model)
+        solver = self.gap.compile(model, allow_gauge_detectors=allow_gauge_detectors)
         return lambda detectors: self.keep(solver.compute(detectors))

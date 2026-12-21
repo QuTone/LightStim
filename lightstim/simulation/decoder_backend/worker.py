@@ -2,15 +2,13 @@
 
 import os
 from multiprocessing import Manager
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import stim
 
+from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
-
-if TYPE_CHECKING:
-    from ..complementary_gap import GapRejection
 
 
 def _decode_worker_cpu(
@@ -39,7 +37,7 @@ def _decode_worker_cpu(
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
     seed: int = 0,
     observable_failure_mode: str = "any",
-    soft_postselection: Optional["GapRejection"] = None,
+    soft_postselection: Optional["complementary_gap.GapRejection"] = None,
 ) -> None:
     """
     Single worker process: reserve shots -> sample -> post-select -> decode.
@@ -66,7 +64,10 @@ def _decode_worker_cpu(
         ignore_decomposition_failures=allow_gauge_detectors,
     )
     compiled = decoder.compile_decoder_for_dem(dem=dem)
-    soft_filter = soft_postselection.compile(circuit) if soft_postselection is not None else None
+    soft_filter = (
+        soft_postselection.compile(circuit, allow_gauge_detectors=allow_gauge_detectors)
+        if soft_postselection is not None else None
+    )
     # Reserve a stream even if the shot budget is already exhausted.
     size = int(batch_size)
     max_batches = max(1, (int(max_shots) + size - 1) // size)

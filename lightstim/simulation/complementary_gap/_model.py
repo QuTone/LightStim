@@ -11,7 +11,7 @@ from numbers import Integral
 import numpy as np
 import stim
 
-from ..decoder_backend.config import DecoderConfig
+from .. import decoder_backend
 from ._result import GapResult
 
 
@@ -55,11 +55,13 @@ class ComplementaryGap:
 
     Compile once per model and call `compute` on each batch. PyMatching uses
     independent graphlike components and rounds gaps to nine decimal places.
-    MWPF retains complete hyperedges and can report certified lower bounds.
+    MWPF retains complete hyperedges and can report lower bounds within
+    native solver precision. Identical projected signatures are merged
+    using their odd-parity probability.
     """
 
     observable: int = 0
-    decoder: DecoderConfig | str = "pymatching"
+    decoder: decoder_backend.DecoderConfig | str = "pymatching"
     detector_indices: Sequence[int] | None = None
 
     def __post_init__(self):
@@ -71,15 +73,17 @@ class ComplementaryGap:
             object.__setattr__(self, "detector_indices", ids)
         decoder = self.decoder
         if isinstance(decoder, str):
-            decoder = DecoderConfig(decoder)
-        if not isinstance(decoder, DecoderConfig):
+            decoder = decoder_backend.DecoderConfig(decoder)
+        if not isinstance(decoder, decoder_backend.DecoderConfig):
             raise TypeError("decoder must be a name or DecoderConfig")
         if decoder.backend != "cpu" or decoder.name.lower() not in ("pymatching", "mwpm", "mwpf"):
             raise ValueError("Complementary gap requires CPU PyMatching or MWPF")
         object.__setattr__(self, "decoder", deepcopy(decoder))
 
-    def compile(self, model: stim.Circuit | stim.DetectorErrorModel) -> CompiledComplementaryGap:
-        """Compile a circuit or DEM. Only matching needs a graphlike decomposition."""
+    def compile(
+        self, model: stim.Circuit | stim.DetectorErrorModel, *, allow_gauge_detectors: bool = False,
+    ) -> CompiledComplementaryGap:
+        """Compile a circuit or DEM. Gauge handling applies to circuit conversion."""
         native = self.decoder.name.lower() == "mwpf"
         if native:
             from ._mwpf import compile_mwpf as compile_solver
@@ -87,7 +91,13 @@ class ComplementaryGap:
             from ._mwpm import compile_mwpm as compile_solver
 
         if isinstance(model, stim.Circuit):
-            model = model.detector_error_model(decompose_errors=not native)
+            # An undecomposed hyperedge can become graphlike when hidden
+            # columns are removed. Matching checks the projected graph.
+            model = model.detector_error_model(
+                decompose_errors=not native,
+                allow_gauge_detectors=allow_gauge_detectors,
+                ignore_decomposition_failures=not native,
+            )
         if not isinstance(model, stim.DetectorErrorModel):
             raise TypeError("Expected a Stim circuit or detector error model")
         ids = self.detector_indices

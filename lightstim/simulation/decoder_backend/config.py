@@ -3,12 +3,10 @@
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
+from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SAMPLER_BACKENDS, SamplerBackend
-
-if TYPE_CHECKING:
-    from ..complementary_gap import GapRejection
 
 
 def normalize_decoder(name: str, backend: str | None = None) -> tuple[str, str]:
@@ -129,13 +127,11 @@ class PipelineConfig:
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER
     seed: int = field(default=0, kw_only=True)
     observable_failure_mode: Literal["any", "parity"] = field(default="any", kw_only=True)
-    soft_postselection: Optional["GapRejection"] = field(default=None, kw_only=True)
+    soft_postselection: Optional["complementary_gap.GapRejection"] = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if self.soft_postselection is not None:
-            from ..complementary_gap import GapRejection
-
-            if not isinstance(self.soft_postselection, GapRejection):
+            if not isinstance(self.soft_postselection, complementary_gap.GapRejection):
                 raise TypeError("soft_postselection must be a GapRejection")
         if type(self.seed) is not int or not 0 <= self.seed < 2**64:
             raise ValueError("seed must be an unsigned 64-bit integer")

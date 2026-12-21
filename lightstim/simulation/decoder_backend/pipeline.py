@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import stim
 
+from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 from ._accounting import count_batch
 from .config import DecoderConfig, PipelineConfig, SimulationStats
@@ -21,7 +22,6 @@ from .worker import _decode_worker_cpu
 
 
 if TYPE_CHECKING:
-    from ..complementary_gap import GapRejection
     from lightstim.analysis.faults import FaultReport, QuantumLimits
     from lightstim.analysis.faults._scoring import BranchLoss
 
@@ -76,7 +76,7 @@ class SimulationPipeline:
         sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
         seed: int = 0,
         observable_failure_mode: Literal["any", "parity"] = "any",
-        soft_postselection: Optional["GapRejection"] = None,
+        soft_postselection: Optional["complementary_gap.GapRejection"] = None,
     ):
         # A list/tuple of configs means multi-level decoding: each stage
         # re-decodes the shots the previous stage failed on (Chen-style
@@ -342,7 +342,10 @@ class SimulationPipeline:
         )
         compiled = decoder_instance.compile_decoder_for_dem(dem=dem)
         policy = self.config.soft_postselection
-        soft_filter = policy.compile(circuit) if policy is not None else None
+        soft_filter = (
+            policy.compile(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
+            if policy is not None else None
+        )
 
         total_shots = 0
         pre_decode_shots = 0
