@@ -157,7 +157,7 @@ def build_distillation_circuit(d, rounds_init=None, rounds_gate=1):
         builder.apply_unitary_block(cnot_circuit)
         do_se(rounds_gate)
 
-    # Step 4: Teleportation CNOT(W_i, M_i) + noiseless S on W0
+    # Step 4: Teleportation CNOTs and the W0 verification fold share a tick.
     tele_cnot = stim.Circuit()
     for i in range(1, 8):
         c_qubits = sorted(gp[f'W{i}'].data_indices)
@@ -166,13 +166,15 @@ def build_distillation_circuit(d, rounds_init=None, rounds_gate=1):
         for c, t in zip(c_qubits, t_qubits):
             targets.extend([c, t])
         tele_cnot.append("CNOT", targets)
+    # Only the output basis change is ideal. Keep noise on the CNOTs,
+    # the following syndrome extraction and the final readout.
     diag_s, diag_sdag, mirror_pairs_w0 = _get_fold_yx_pairs(system, lp['W0'])
     if diag_s:
-        tele_cnot.append("S", sorted(diag_s))
+        tele_cnot.append("S", sorted(diag_s), tag="noiseless")
     if diag_sdag:
-        tele_cnot.append("S_DAG", sorted(diag_sdag))
+        tele_cnot.append("S_DAG", sorted(diag_sdag), tag="noiseless")
     for a, b in mirror_pairs_w0:
-        tele_cnot.append("CZ", [a, b])
+        tele_cnot.append("CZ", [a, b], tag="noiseless")
     builder.apply_unitary_block(tele_cnot)
     do_se(rounds_gate)
 
