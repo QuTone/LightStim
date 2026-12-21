@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
+from ..simulator_backend import DEFAULT_SAMPLER, SAMPLER_BACKENDS, SamplerBackend
+
 
 def normalize_decoder(name: str, backend: str | None = None) -> tuple[str, str]:
     """Separate a CLI decoder name from its backend, translating legacy names."""
@@ -121,7 +123,7 @@ class PipelineConfig:
     progress_file_max_bytes: int = 10_000_000
     progress_file_backup_count: int = 5
     print_progress: bool = True
-    sampler_backend: Literal["stim", "clifft"] = "stim"
+    sampler_backend: SamplerBackend = DEFAULT_SAMPLER
     seed: int = field(default=0, kw_only=True)
     observable_failure_mode: Literal["any", "parity"] = field(default="any", kw_only=True)
 
@@ -130,8 +132,9 @@ class PipelineConfig:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if self.observable_failure_mode not in ("any", "parity"):
             raise ValueError("observable_failure_mode must be 'any' or 'parity'")
-        if self.sampler_backend not in ("stim", "clifft"):
-            raise ValueError(f"sampler_backend must be 'stim' or 'clifft', got {self.sampler_backend!r}")
+        if self.sampler_backend not in SAMPLER_BACKENDS:
+            choices = " or ".join(map(repr, SAMPLER_BACKENDS))
+            raise ValueError(f"sampler_backend must be {choices}, got {self.sampler_backend!r}")
         if self.decoder is None:
             self.decoder = DecoderConfig("pymatching", backend="cpu")
         if self.output_filename is None and self.output_dir is not None:

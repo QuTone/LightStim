@@ -5,6 +5,8 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
+from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SAMPLER_BACKENDS
+
 from . import Evaluation
 
 
@@ -58,7 +60,7 @@ def main(argv=None):
     compare.add_argument("right", type=Path)
     run = actions.add_parser("run", parents=[common], help="verify, then sample a fixed number of attempts")
     run.add_argument("--shots", type=int, required=True)
-    run.add_argument("--sampler", default="stim", choices=("stim", "clifft"))
+    run.add_argument("--sampler", default=DEFAULT_SAMPLER, choices=SAMPLER_BACKENDS)
     run.add_argument("--decoder", default="pymatching", help="decoder name, or none to score raw flips")
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--batch-size", type=int, default=10_000)

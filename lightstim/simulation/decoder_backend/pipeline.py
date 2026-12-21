@@ -11,8 +11,8 @@ import numpy as np
 import pandas as pd
 import stim
 
+from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 from ._accounting import count_batch
-from ._sampling import _compile_sampler
 from .config import DecoderConfig, PipelineConfig, SimulationStats
 from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
@@ -70,7 +70,7 @@ class SimulationPipeline:
         progress_file_max_bytes: int = 10_000_000,
         progress_file_backup_count: int = 5,
         *,
-        sampler_backend: Literal["stim", "clifft"] = "stim",
+        sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
         seed: int = 0,
         observable_failure_mode: Literal["any", "parity"] = "any",
     ):
@@ -339,7 +339,7 @@ class SimulationPipeline:
         errors = 0
         batch_size = self.config.batch_size
 
-        with _compile_sampler(
+        with compile_sampler(
             circuit,
             backend=self.config.sampler_backend,
             seed=self.config.seed,

@@ -17,7 +17,8 @@ from lightstim.qec_code.surface_code.unrotated import (
     UnrotatedSurfaceCodeExtractionBlock,
 )
 from lightstim.simulation.decoder_backend import SimulationPipeline
-from lightstim.simulation.decoder_backend._sampling import _clifft_lines
+from lightstim.simulation.simulator_backend import compile_sampler
+from lightstim.simulation.simulator_backend.clifft_backend import _clifft_lines
 
 from .test_clifft_backend import clifft_python
 
@@ -130,12 +131,10 @@ def test_unavailable_clifft_does_not_fall_back_to_stim(monkeypatch, tmp_path):
 
 @pytest.mark.usefixtures("clifft_python")
 def test_adjacent_run_seeds_give_distinct_clifft_batches():
-    from lightstim.simulation.decoder_backend._sampling import _compile_sampler
-
     circuit = stim.Circuit("R 0\nX_ERROR(0.25) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]")
 
     def batches(seed):
-        with _compile_sampler(circuit, backend="clifft", seed=seed) as sample:
+        with compile_sampler(circuit, backend="clifft", seed=seed) as sample:
             return [sample(512)[1].tobytes() for _ in range(2)]
 
     first = batches(7)
