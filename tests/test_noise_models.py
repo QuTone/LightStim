@@ -8,6 +8,23 @@ from lightstim.noise.config import NoiseConfig
 from lightstim.noise.injector import NoiseInjector
 
 
+def test_overlapping_gate_pairs_receive_noise_in_execution_order():
+    clean = stim.Circuit("CX[layer] 0 1 0 2")
+    injector = NoiseInjector.from_circuit_level(NoiseConfig(p_2q=0.05), [0, 1, 2])
+    assert injector.inject_noise(clean) == stim.Circuit("""
+        CX[layer] 0 1
+        DEPOLARIZE2(0.05) 0 1
+        CX[layer] 0 2
+        DEPOLARIZE2(0.05) 0 2
+    """)
+
+
+def test_measure_reset_starts_an_active_lifetime_for_tagged_idle_noise():
+    clean = stim.Circuit("MR 0\nTICK[SE_start]")
+    injector = NoiseInjector.from_code_capacity(NoiseConfig(p_idle=0.25), [0])
+    assert injector.inject_noise(clean) == clean + stim.Circuit("DEPOLARIZE1(0.25) 0")
+
+
 def test_xz_biased_model_uses_z_dominant_gate_and_idle_channels():
     cfg = NoiseInjector.compute_XZ_biased_params(
         p_1q=0.01,
