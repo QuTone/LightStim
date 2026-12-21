@@ -7,6 +7,8 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 import stim
 
+from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
+
 
 def _decode_worker_cpu(
     circuit: stim.Circuit,
@@ -31,7 +33,7 @@ def _decode_worker_cpu(
     allow_gauge_detectors: bool = False,
     *,
     pre_decode_counter=None,
-    sampler_backend: str = "stim",
+    sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
     seed: int = 0,
     observable_failure_mode: str = "any",
 ) -> None:
@@ -47,7 +49,6 @@ def _decode_worker_cpu(
     reserved — work. At termination the two are equal.
     """
     from ._accounting import count_batch
-    from ._sampling import _compile_sampler
     from .registry import get_decoder
     from .post_select import apply_post_selection
 
@@ -61,14 +62,13 @@ def _decode_worker_cpu(
         ignore_decomposition_failures=allow_gauge_detectors,
     )
     compiled = decoder.compile_decoder_for_dem(dem=dem)
-    if sampler_backend == "clifft":
-        # ClifftSampler increments its seed per batch. Reserve disjoint ranges.
-        max_batches = (max_shots + batch_size - 1) // batch_size
-        stream_offset = worker_id * max_batches
-    else:
-        stream_offset = worker_id
-
-    with _compile_sampler(circuit, backend=sampler_backend, seed=seed, stream_offset=stream_offset) as sample:
+    # Reserve a stream even if the shot budget is already exhausted.
+    size = int(batch_size)
+    max_batches = max(1, (int(max_shots) + size - 1) // size)
+    with compile_sampler(
+        circuit, backend=sampler_backend, seed=seed, worker_id=worker_id,
+        max_batches=max_batches,
+    ) as sample:
         while True:
             with lock:
                 if shots_counter.value >= max_shots or errors_counter.value >= max_errors:

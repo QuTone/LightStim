@@ -16,7 +16,7 @@ import stim
 
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_batch
-from lightstim.simulation.decoder_backend._sampling import _compile_sampler
+from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
@@ -360,10 +360,10 @@ class Evaluation:
             other = Evaluation.from_stim(other)
         return compare_spaces(self._circuit, self._index, other._circuit, other._index)
 
-    def _sample_raw(self, shots: int, sampler: str, seed: int, batch_size: int) -> EvaluationMetrics:
+    def _sample_raw(self, shots: int, sampler: SamplerBackend, seed: int, batch_size: int) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
         accepted = errors = 0
-        with _compile_sampler(self._circuit, backend=sampler, seed=seed) as sample:
+        with compile_sampler(self._circuit, backend=sampler, seed=seed) as sample:
             for start in range(0, shots, batch_size):
                 det, obs = sample(min(batch_size, shots - start))
                 _, kept = apply_post_selection(det, obs, list(self._detectors), list(self._observables))
@@ -380,7 +380,7 @@ class Evaluation:
         return EvaluationMetrics(shots, accepted, errors)
 
     def run(
-        self, *, shots: int, sampler: Literal["stim", "clifft"] = "stim",
+        self, *, shots: int, sampler: SamplerBackend = DEFAULT_SAMPLER,
         decoder: str | DecoderConfig | None = "pymatching",
         seed: int = 0, batch_size: int = 10_000,
         evaluation_mode: _EvaluationMode = "diagnostic",

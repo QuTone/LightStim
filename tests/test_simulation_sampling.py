@@ -3,6 +3,7 @@
 from threading import Lock
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import stim
 
@@ -98,7 +99,8 @@ def test_tag_selects_final_observable_flip_per_circuit(num_workers):
     assert override.run(circuit).post_selected_shots == 256
 
 
-def test_parallel_worker_does_not_sample_dem(forbid_dem_sampling):
+@pytest.mark.parametrize("budget", [256, 0, np.int64(128)])
+def test_parallel_worker_does_not_sample_dem(forbid_dem_sampling, budget):
     # Invoke the worker directly so the guard also works on spawn-based platforms.
     shots, kept, errors, completed = [SimpleNamespace(value=0) for _ in range(4)]
     _decode_worker_cpu(
@@ -107,7 +109,7 @@ def test_parallel_worker_does_not_sample_dem(forbid_dem_sampling):
         decoder_params={},
         decoder_backend="cpu",
         batch_size=64,
-        max_shots=256,
+        max_shots=budget,
         max_errors=257,
         post_select_indices=[],
         post_select_observable_indices=None,
@@ -119,7 +121,7 @@ def test_parallel_worker_does_not_sample_dem(forbid_dem_sampling):
         lock=Lock(),
         completed_counter=completed,
     )
-    assert shots.value == completed.value == kept.value == 256
+    assert shots.value == completed.value == kept.value == budget
     assert errors.value == 0
 
 
