@@ -21,6 +21,7 @@ from .worker import _decode_worker_cpu
 
 
 if TYPE_CHECKING:
+    from ..complementary_gap import GapRejection
     from lightstim.analysis.faults import FaultReport, QuantumLimits
     from lightstim.analysis.faults._scoring import BranchLoss
 
@@ -41,6 +42,8 @@ class SimulationPipeline:
     across CPU/GPU, post-selection on/off, and single/multi-process modes.
     Detector and raw observable selections each default to the circuit's
     post-select tags. An explicit list, including [], replaces that selection.
+    Optional gap rejection runs after these checks and before final recovery.
+    Use Evaluation for live record availability checks.
     """
 
     def __init__(
@@ -73,6 +76,7 @@ class SimulationPipeline:
         sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
         seed: int = 0,
         observable_failure_mode: Literal["any", "parity"] = "any",
+        soft_postselection: Optional["GapRejection"] = None,
     ):
         # A list/tuple of configs means multi-level decoding: each stage
         # re-decodes the shots the previous stage failed on (Chen-style
@@ -107,6 +111,7 @@ class SimulationPipeline:
             sampler_backend=sampler_backend,
             seed=seed,
             observable_failure_mode=observable_failure_mode,
+            soft_postselection=soft_postselection,
         )
         self._status_logger = None
         if self.config.progress_output in ("logging", "both"):
@@ -165,6 +170,8 @@ class SimulationPipeline:
         """
         from lightstim.analysis.faults import FaultEnumerator
 
+        if self.config.soft_postselection is not None:
+            raise NotImplementedError("Fault enumeration does not yet support gap rejection")
         experiment = FaultEnumerator(
             circuit, backend=backend, decoder_config=self.config.decoder, decoder_model=decoder_model,
             allow_gauge_detectors=self.config.allow_gauge_detectors,
@@ -209,6 +216,7 @@ class SimulationPipeline:
             post_observables = get_post_select_observable_indices(circuit)
         has_post_selection = (len(post_select_indices) > 0 or
                               bool(post_observables) or
+                              self.config.soft_postselection is not None or
                               bool(self.config.post_select_corrected_observable_indices))
 
         if self.config.num_workers <= 1:
@@ -260,6 +268,7 @@ class SimulationPipeline:
                 ),
                 kwargs={
                     "pre_decode_counter": pre_decode_counter,
+                    "soft_postselection": self.config.soft_postselection,
                     "allow_gauge_detectors": self.config.allow_gauge_detectors,
                     "sampler_backend": self.config.sampler_backend,
                     "seed": self.config.seed,
@@ -332,6 +341,8 @@ class SimulationPipeline:
             ignore_decomposition_failures=self.config.allow_gauge_detectors,
         )
         compiled = decoder_instance.compile_decoder_for_dem(dem=dem)
+        policy = self.config.soft_postselection
+        soft_filter = policy.compile(circuit) if policy is not None else None
 
         total_shots = 0
         pre_decode_shots = 0
@@ -351,6 +362,7 @@ class SimulationPipeline:
                 det_filtered, obs_filtered = apply_post_selection(
                     det_data, obs_data, post_select_indices,
                     post_select_observable_indices=post_observables,
+                    soft_filter=soft_filter,
                 )
                 kept = det_filtered.shape[0]
                 pre_decode_shots += kept

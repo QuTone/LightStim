@@ -1,7 +1,7 @@
 """Post-selection utilities for detector and observable data."""
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 import stim
@@ -70,6 +70,8 @@ def apply_post_selection(
     obs_data: np.ndarray,
     post_select_indices: List[int],
     post_select_observable_indices: Optional[List[int]] = None,
+    *,
+    soft_filter: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Filter samples by post-selection: keep only rows where all
@@ -81,6 +83,8 @@ def apply_post_selection(
         post_select_indices: Detector column indices used for post-selection.
         post_select_observable_indices: Observable column indices for post-selection.
             Shots where any of these observables is flipped are discarded.
+        soft_filter: Compiled detector-only predicate on the hard survivors.
+            The final decoder receives all columns of the retained rows.
 
     Returns:
         (filtered_det_data, filtered_obs_data) - only rows passing post-selection.
@@ -92,5 +96,12 @@ def apply_post_selection(
 
     if post_select_observable_indices:
         mask &= np.all(obs_data[:, post_select_observable_indices] == 0, axis=1)
+
+    if soft_filter is not None and mask.any():
+        selected = det_data[mask]
+        keep = np.asarray(soft_filter(selected))
+        if keep.shape != (len(selected),) or keep.dtype.kind != "b":
+            raise ValueError("soft_filter must return one boolean per selected shot")
+        mask[mask] = keep
 
     return det_data[mask], obs_data[mask]

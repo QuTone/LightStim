@@ -2,12 +2,15 @@
 
 import os
 from multiprocessing import Manager
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import numpy as np
 import stim
 
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
+
+if TYPE_CHECKING:
+    from ..complementary_gap import GapRejection
 
 
 def _decode_worker_cpu(
@@ -36,10 +39,11 @@ def _decode_worker_cpu(
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
     seed: int = 0,
     observable_failure_mode: str = "any",
+    soft_postselection: Optional["GapRejection"] = None,
 ) -> None:
     """
     Single worker process: reserve shots -> sample -> post-select -> decode.
-    Updates shared counters under lock. pre_decode_counter tracks raw passes
+    Updates shared counters under lock. pre_decode_counter tracks accepted shots
     independently of decoder flags and corrected observable filters.
 
     ``shots_counter`` reserves work units up front (before decoding) to cap total
@@ -62,6 +66,7 @@ def _decode_worker_cpu(
         ignore_decomposition_failures=allow_gauge_detectors,
     )
     compiled = decoder.compile_decoder_for_dem(dem=dem)
+    soft_filter = soft_postselection.compile(circuit) if soft_postselection is not None else None
     # Reserve a stream even if the shot budget is already exhausted.
     size = int(batch_size)
     max_batches = max(1, (int(max_shots) + size - 1) // size)
@@ -82,6 +87,7 @@ def _decode_worker_cpu(
             det_filtered, obs_filtered = apply_post_selection(
                 det_data, obs_data, post_select_indices,
                 post_select_observable_indices=post_select_observable_indices,
+                soft_filter=soft_filter,
             )
             kept = det_filtered.shape[0]
             if kept == 0:
