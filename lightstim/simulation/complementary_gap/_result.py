@@ -11,7 +11,8 @@ class GapResult:
 
     For valid rows, gap is the separation of minimum sector costs in natural
     log units, or a certified lower bound when exact is false. Exactness
-    concerns the compiled model only. Ignore gap and preferred_sector on
+    concerns the compiled model, including any weight discretization by
+    the solver. Near ties may change sector. Ignore gap and preferred_sector on
     invalid rows. An exact tie has a valid zero gap and favors sector zero.
     """
 

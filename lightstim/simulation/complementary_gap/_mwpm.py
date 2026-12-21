@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from math import isfinite
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
@@ -29,6 +30,8 @@ def _matching_graph(dem: stim.DetectorErrorModel) -> tuple[pymatching.Matching, 
         if instruction.type != "error":
             continue
         probability, = instruction.args_copy()
+        if not isfinite((1 - probability) / probability):
+            raise ValueError("Error probability too small for finite MWPM log odds")
         for group in instruction.target_groups():
             detectors = [t.val for t in group if t.is_relative_detector_id()]
             logical = int(any(t.is_logical_observable_id() for t in group))
@@ -94,8 +97,9 @@ def compile_mwpm(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callabl
     """Compile the independent-edge approximation used by standard PyMatching.
 
     Suggested components are independent and PyMatching combines equivalent
-    parallel edges. Exactness refers to this graph. Gap values use natural
-    log-odds weights rounded to nine decimal places after subtraction.
+    parallel edges. Exactness refers to the graph with PyMatching's
+    discretized weights. Near ties can change sector under discretization.
+    Gaps in natural log units are rounded to nine places after subtraction.
     """
     if config.params:
         raise ValueError("MWPM gap does not accept decoder parameters")
