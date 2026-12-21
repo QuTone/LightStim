@@ -15,6 +15,7 @@ import numpy as np
 import stim
 
 from lightstim.noise import NoiseInjector
+from lightstim.simulation.complementary_gap import GapRejection
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
@@ -105,6 +106,8 @@ class VerificationReport:
     tagged_observables: tuple[int, ...] = ()
     observable_postselect_source: Literal["tagged", "explicit"] = "explicit"
     evaluation_mode: _EvaluationMode = "diagnostic"
+    soft_postselection: GapRejection | None = None
+    gap_inputs: AcceptanceAudit | None = None
 
 
 @dataclass(frozen=True)
@@ -112,7 +115,7 @@ class EvaluationMetrics:
     """Counts for one evaluation.
 
     In diagnostic mode accepted counts the final retained shots. In live
-    mode it counts shots passing hard postselection before decoding. A
+    mode it counts shots passing hard and soft selection before final recovery. A
     decoder failure discarded during scoring then contributes to unscored.
     """
 
@@ -259,6 +262,20 @@ class Evaluation:
         """Return the absolute measurement indices behind each parity."""
         return replace(self._index, observable_records=self._index.observable_records.copy())
 
+    @property
+    def available_detector_indices(self) -> tuple[int, ...]:
+        """Detector columns computable from records available at the live boundary.
+
+        Pass these IDs to ComplementaryGap to restrict the input of a live
+        decision while retaining all columns for final recovery.
+        """
+        if self._available is None:
+            raise ValueError("Detector availability requires TICK[live-boundary] or available_measurements")
+        return tuple(
+            i for i, records in enumerate(self._index.detector_records)
+            if all(m < self._available for m in records)
+        )
+
     def estimate_resources(
         self, *, until: Literal["end", "live_boundary"] = "end",
         active_qubits: int | Sequence[int] | None = None,
@@ -292,18 +309,37 @@ class Evaluation:
         """Check direct record availability without sampling or decoding."""
         return self._audit
 
-    def verify(self, *, evaluation_mode: _EvaluationMode = "diagnostic") -> VerificationReport:
+    def verify(
+        self, *, evaluation_mode: _EvaluationMode = "diagnostic",
+        soft_postselection: GapRejection | None = None,
+    ) -> VerificationReport:
         """Check deterministic ideal annotations and postselection inputs.
 
         Stim raises ValueError for a nondeterministic detector or observable.
         A deterministic reference parity may be either zero or one.
         Diagnostic mode warns about late postselection inputs. Live mode
         requires a known boundary and rejects late inputs. Both modes allow
-        terminal records for final scoring, including decoder predictions.
+        terminal records for final recovery. A gap uses all detectors unless
+        the request specifies a subset. Only detector inputs are audited for
+        the gap because the logical label is a hypothesis in the model.
+        Restricting columns leaves the target and its readout noise in the
+        model. Physical decision latency requires separate measurements.
         """
         if evaluation_mode not in ("diagnostic", "live"):
             raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
         audit = self.audit_acceptance()
+        gap_inputs = None
+        if soft_postselection is not None:
+            if not isinstance(soft_postselection, GapRejection):
+                raise TypeError("soft_postselection must be a GapRejection")
+            gap = soft_postselection.gap
+            if gap.observable not in self._index.observable_records:
+                raise ValueError(f"Undeclared gap observable L{gap.observable}")
+            ids = gap.detector_indices
+            gap_inputs = self._index.audit(
+                detector_indices=range(len(self._index.detector_records)) if ids is None else ids,
+                observable_indices=(), available_measurements=self._available,
+            )
         if evaluation_mode == "live":
             if audit.status == "unknown":
                 raise ValueError(
@@ -314,6 +350,15 @@ class Evaluation:
                     f"Live postselection on {audit.violations[0]} "
                     f"before it is available (available_measurements={self._available})."
                 )
+        if gap_inputs is not None and gap_inputs.violations:
+            message = (
+                f"Gap rejection uses a late detector. {gap_inputs.violations[0]} "
+                f"before it is available (available_measurements={self._available}). "
+                "Specify only available detector_indices for live postselection."
+            )
+            if evaluation_mode == "live":
+                raise ValueError(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
         self._circuit.without_noise().detector_error_model(allow_gauge_detectors=False)
         _, references = self._circuit.reference_detector_and_observable_signs()
         tagged = self._index.tagged_detectors
@@ -357,6 +402,7 @@ class Evaluation:
             postselect_detectors=self._detectors, postselect_observables=self._observables,
             target_observables=self._targets, observable_failure_mode=self._failure_mode,
             available_measurements=self._available, direct_postselection=audit,
+            soft_postselection=deepcopy(soft_postselection), gap_inputs=gap_inputs,
             evaluation_mode=evaluation_mode,
         )
 
@@ -393,13 +439,19 @@ class Evaluation:
             other = Evaluation.from_stim(other)
         return compare_spaces(self._circuit, self._index, other._circuit, other._index)
 
-    def _sample_raw(self, shots: int, sampler: SamplerBackend, seed: int, batch_size: int) -> EvaluationMetrics:
+    def _sample_raw(
+        self, shots: int, sampler: SamplerBackend, seed: int, batch_size: int,
+        soft_postselection: GapRejection | None,
+    ) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
         accepted = errors = 0
+        soft_filter = soft_postselection.compile(self._circuit) if soft_postselection is not None else None
         with compile_sampler(self._circuit, backend=sampler, seed=seed) as sample:
             for start in range(0, shots, batch_size):
                 det, obs = sample(min(batch_size, shots - start))
-                _, kept = apply_post_selection(det, obs, list(self._detectors), list(self._observables))
+                _, kept = apply_post_selection(
+                    det, obs, list(self._detectors), list(self._observables), soft_filter=soft_filter,
+                )
                 # Use the decoder pipeline's scoring rules with a zero prediction.
                 count, failed = count_batch(
                     obs_filtered=kept,
@@ -417,10 +469,13 @@ class Evaluation:
         decoder: str | DecoderConfig | None = "pymatching",
         seed: int = 0, batch_size: int = 10_000,
         evaluation_mode: _EvaluationMode = "diagnostic",
+        soft_postselection: GapRejection | None = None,
     ) -> EvaluationResult:
         """Verify and run a fixed number of attempts with one worker.
 
-        Use decoder=None to score raw flips after hard postselection.
+        Use decoder=None to count raw flips after all selection. Optional gap
+        rejection uses its own decoder on the hard survivors, even when
+        recovery is disabled.
         The circuit snapshot, including any noise injected at construction, is used unchanged.
         In live mode the acceptance decision uses only records available
         at the boundary. The decoder still sees the full syndrome for
@@ -432,9 +487,10 @@ class Evaluation:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if not self._targets:
             raise ValueError("Scoring requires at least one target observable")
-        verification = self.verify(evaluation_mode=evaluation_mode)
+        verification = self.verify(evaluation_mode=evaluation_mode, soft_postselection=soft_postselection)
+        policy = verification.soft_postselection
         if decoder is None:
-            metrics = self._sample_raw(shots, sampler, seed, batch_size)
+            metrics = self._sample_raw(shots, sampler, seed, batch_size, policy)
         else:
             if isinstance(decoder, str):
                 decoder = DecoderConfig(decoder)
@@ -447,6 +503,7 @@ class Evaluation:
                 sampler_backend=sampler, decoder_config=decoder, print_progress=False,
                 post_select_detector_indices=list(self._detectors),
                 post_select_observable_indices=list(self._observables),
+                soft_postselection=policy,
             )
             stats = pipeline.run(self._circuit)
             scored = stats.post_selected_shots

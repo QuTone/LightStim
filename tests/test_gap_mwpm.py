@@ -55,6 +55,25 @@ def test_disconnected_shots_and_exact_ties_are_distinct():
     assert model.compute([[0, 0]]).gap[0] == result.gap[0]
 
 
+def test_check_graphlike_after_projection_of_circuit():
+    circuit = stim.Circuit("""
+        R 0 1 2 3
+        E(0.1) X0 X1 X2 X3
+        X_ERROR(0.2) 3
+        M 0 1 2 3
+        DETECTOR rec[-4]
+        DETECTOR rec[-3]
+        DETECTOR rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-1]
+    """)
+    with pytest.raises(ValueError, match="graphlike"):
+        ComplementaryGap().compile(circuit)
+    gap = ComplementaryGap(detector_indices=[0, 1])
+    for source in (circuit, circuit.detector_error_model()):
+        result = gap.compile(source).compute([[0, 0, 0]])
+        assert result.valid[0] and result.gap[0] == pytest.approx(np.log(4))
+
+
 def test_projected_parallel_edges_require_finite_odds():
     dem = stim.DetectorErrorModel("error(1e-309) D0 L0\nerror(1e-309) D1 L0")
     with pytest.raises(ValueError, match="finite MWPM log odds"):

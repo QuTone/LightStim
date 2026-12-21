@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
+from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SAMPLER_BACKENDS, SamplerBackend
 
 
@@ -126,8 +127,12 @@ class PipelineConfig:
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER
     seed: int = field(default=0, kw_only=True)
     observable_failure_mode: Literal["any", "parity"] = field(default="any", kw_only=True)
+    soft_postselection: Optional["complementary_gap.GapRejection"] = field(default=None, kw_only=True)
 
     def __post_init__(self):
+        if self.soft_postselection is not None:
+            if not isinstance(self.soft_postselection, complementary_gap.GapRejection):
+                raise TypeError("soft_postselection must be a GapRejection")
         if type(self.seed) is not int or not 0 <= self.seed < 2**64:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if self.observable_failure_mode not in ("any", "parity"):
@@ -159,8 +164,8 @@ class PipelineConfig:
 class SimulationStats:
     """Statistics from a single simulation run.
 
-    pre_decode_shots counts shots passing detector and raw observable
-    filters. post_selected_shots counts those still scored after decoding,
+    pre_decode_shots counts shots passing hard filters and optional gap
+    rejection. post_selected_shots counts those still scored after decoding,
     including any corrected observable filters and decoder failure policy.
     """
 
