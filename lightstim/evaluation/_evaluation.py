@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,6 +20,7 @@ from lightstim.simulation.decoder_backend._sampling import _compile_sampler
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
+from ._intent import LogicalIntent
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
 from ._resources import ResourceEstimate, estimate_resources
@@ -30,6 +31,17 @@ if TYPE_CHECKING:
 
 
 _EvaluationMode = Literal["diagnostic", "live"]
+
+
+def _count_tagged_ticks(circuit: stim.Circuit, tag: str) -> int:
+    """Count occurrences in execution order without allocating expanded instructions."""
+    count = 0
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            count += op.repeat_count * _count_tagged_ticks(op.body_copy(), tag)
+        elif op.name == "TICK" and op.tag == tag:
+            count += 1
+    return count
 
 
 def _circuit_digest(circuit: stim.Circuit) -> str:
@@ -121,6 +133,10 @@ class Evaluation:
     A TICK[live-boundary] marks the records available for hard postselection.
     For unmarked circuits, available_measurements supplies the count starting
     with record zero. The audit does not restrict decoding.
+
+    Optional logical_intent declares a state target for separate expectation
+    analysis. It leaves OBS selection, acceptance and run() unchanged. A bare
+    circuit cannot establish the logical address mapping or certify the state.
     """
 
     def __init__(
@@ -132,6 +148,7 @@ class Evaluation:
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
         available_measurements: int | None = None,
+        logical_intent: LogicalIntent | Mapping | None = None,
     ):
         if isinstance(source, stim.Circuit):
             self._circuit = source.copy()
@@ -147,6 +164,17 @@ class Evaluation:
 
         index = analyze_records(self._circuit)
         self._index = index
+        if isinstance(logical_intent, Mapping):
+            logical_intent = LogicalIntent(**logical_intent)
+        if logical_intent is not None:
+            if not isinstance(logical_intent, LogicalIntent):
+                raise TypeError("logical_intent must be a LogicalIntent or a mapping")
+            tick = logical_intent.delivery_tick
+            if isinstance(tick, int) and tick >= self._circuit.num_ticks:
+                raise ValueError("delivery_tick is outside the expanded circuit's TICK range")
+            if isinstance(tick, str) and _count_tagged_ticks(self._circuit, tick) != 1:
+                raise ValueError(f"delivery_tick must identify exactly one TICK[{tick}]")
+        self._logical_intent = logical_intent
         detectors = range(len(index.detector_records))
         self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
         if isinstance(postselect_detectors, str):
@@ -183,6 +211,11 @@ class Evaluation:
     def from_stim(cls, source: stim.Circuit | str | Path, **settings) -> Evaluation:
         """Load a circuit or local file using the same settings as Evaluation()."""
         return cls(source, **settings)
+
+    @property
+    def logical_intent(self) -> LogicalIntent | None:
+        """The optional handoff declaration for planning and evaluating fidelity."""
+        return self._logical_intent
 
     @property
     def circuit(self) -> stim.Circuit:
