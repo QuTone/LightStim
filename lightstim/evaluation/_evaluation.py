@@ -322,6 +322,8 @@ class Evaluation:
         terminal records for final recovery. A gap uses all detectors unless
         the request specifies a subset. Only detector inputs are audited for
         the gap because the logical label is a hypothesis in the model.
+        Restricting columns leaves the target and its readout noise in the
+        model. Physical decision latency requires separate measurements.
         """
         if evaluation_mode not in ("diagnostic", "live"):
             raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
@@ -350,7 +352,7 @@ class Evaluation:
                 )
         if gap_inputs is not None and gap_inputs.violations:
             message = (
-                f"Gap rejection depends on {gap_inputs.violations[0]} "
+                f"Gap rejection uses a late detector. {gap_inputs.violations[0]} "
                 f"before it is available (available_measurements={self._available}). "
                 "Specify only available detector_indices for live postselection."
             )
