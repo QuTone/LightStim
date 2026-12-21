@@ -33,6 +33,17 @@ if TYPE_CHECKING:
 _EvaluationMode = Literal["diagnostic", "live"]
 
 
+def _count_tagged_ticks(circuit: stim.Circuit, tag: str) -> int:
+    """Count occurrences in execution order without allocating expanded instructions."""
+    count = 0
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            count += op.repeat_count * _count_tagged_ticks(op.body_copy(), tag)
+        elif op.name == "TICK" and op.tag == tag:
+            count += 1
+    return count
+
+
 def _circuit_digest(circuit: stim.Circuit) -> str:
     # Stim text rounds floating-point arguments. Include their full values for
     # in-memory inputs so nearby physical error rates have distinct digests.
@@ -161,10 +172,8 @@ class Evaluation:
             tick = logical_intent.delivery_tick
             if isinstance(tick, int) and tick >= self._circuit.num_ticks:
                 raise ValueError("delivery_tick is outside the expanded circuit's TICK range")
-            if isinstance(tick, str):
-                matches = sum(op.name == "TICK" and op.tag == tick for op in self._circuit.flattened())
-                if matches != 1:
-                    raise ValueError(f"delivery_tick must identify exactly one TICK[{tick}]")
+            if isinstance(tick, str) and _count_tagged_ticks(self._circuit, tick) != 1:
+                raise ValueError(f"delivery_tick must identify exactly one TICK[{tick}]")
         self._logical_intent = logical_intent
         detectors = range(len(index.detector_records))
         self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"

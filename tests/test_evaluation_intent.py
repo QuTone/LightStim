@@ -40,6 +40,23 @@ def test_named_and_numbered_ticks_use_expanded_separators():
             Evaluation(circuit, logical_intent=LogicalIntent("T", delivery_tick=tick))
 
 
+def test_tag_lookup_counts_nested_repeats_without_flattening(monkeypatch):
+    circuit = stim.Circuit("""
+        REPEAT 2 {
+            REPEAT 3 {
+                TICK[round]
+            }
+        }
+        REPEAT 1 {
+            TICK[handoff]
+        }
+    """)
+    monkeypatch.setattr(stim.Circuit, "flattened", lambda self: pytest.fail("expanded circuit"))
+    assert Evaluation(circuit, logical_intent=LogicalIntent("T", delivery_tick="handoff"))
+    with pytest.raises(ValueError, match="exactly one"):
+        Evaluation(circuit, logical_intent=LogicalIntent("T", delivery_tick="round"))
+
+
 def test_subset_addresses_and_target_are_snapshots():
     outputs = [["b", 4], ["b", 1], ["other", 4]]
     target = {"product": ["-Y", "T", "+Y"]}
