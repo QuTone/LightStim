@@ -15,13 +15,16 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import RLock, Thread
-from typing import TextIO
+from typing import Literal, TextIO
 
 import numpy as np
 import stim
 
 
-_TAG = re.compile(r"(?m)^([ \t]*[A-Za-z_][A-Za-z_0-9]*)\[[^\]\r\n]*\]")
+# Brackets on these Clifft instructions identify tables or transitions.
+_TAG = re.compile(
+    r"(?im)^([ \t]*(?!(?:CONTROL_TABLE|MCONTROL|LEVEL_TRANSITION)\[)[a-z_][a-z_0-9]*)\[[^\]\r\n]*\]"
+)
 _SEED_RANGE = 1 << 64
 
 
@@ -41,6 +44,8 @@ class ClifftSampler:
     Use as a context manager or call ``close()`` when finished. Detector and
     observable columns are raw XORs of the declared records. Each call uses
     ``seed + batch_index`` modulo 2**64, starting with batch index zero.
+    ``runtime_frame="auto"`` enables record-controlled Clifford gates such as
+    conditional S. ``clifft_version`` reports the worker's actual runtime.
     """
 
     def __init__(
@@ -50,11 +55,14 @@ class ClifftSampler:
         python_executable: str | os.PathLike[str] | None = None,
         seed: int = 0,
         threads: int = 1,
+        runtime_frame: bool | Literal["auto"] = "auto",
         max_peak_rank: int = 24,
         timeout: float = 300.0,
     ) -> None:
         if not isinstance(circuit_text, str):
             raise TypeError("circuit_text must be Clifford+T circuit text")
+        if not isinstance(runtime_frame, bool) and runtime_frame != "auto":
+            raise ValueError("runtime_frame must be True, False, or 'auto'")
         for name, value, minimum in (
             ("seed", seed, 0), ("threads", threads, 1), ("max_peak_rank", max_peak_rank, 0)
         ):
@@ -84,6 +92,7 @@ class ClifftSampler:
             config_path.write_text(json.dumps({
                 "circuit_text": _TAG.sub(r"\1", circuit_text),
                 "threads": threads,
+                "runtime_frame": runtime_frame,
                 "max_peak_rank": max_peak_rank,
             }), encoding="utf-8")
             worker = Path(__file__).with_name("_clifft_worker.py")
@@ -103,6 +112,7 @@ class ClifftSampler:
             self._reader = Thread(target=self._read_responses, args=(self._process.stdout,), daemon=True)
             self._reader.start()
             response = self._receive("compilation", "widths")
+            self.clifft_version: str = response["clifft_version"]
             self._widths = response["widths"]
         except BaseException:
             self.close()

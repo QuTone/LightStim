@@ -31,6 +31,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+clifft = [
+    "clifft==0.15.0; python_version >= '3.12'",
+]
 plot = [
     "matplotlib",
     "seaborn",
