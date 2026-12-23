@@ -378,6 +378,47 @@ while preserving record parities, and maps the state back. Repeated rounds
 use `REPEAT` only after both detector records and the tableau transition are
 verified to repeat; otherwise Builder executes them explicitly.
 
+#### Unitary encoding of a triangular color code
+
+`ColorCodeLogicalOpSet.encode` maps a single physical input to the patch's
+logical qubit. With `logical_basis="X"`, `"Y"` or `"Z"`, it prepares the
+positive eigenstate on the input and initializes the other data wires.
+For a state already prepared on `ops.encoder_input(patch)`, call
+`ops.encode(builder, patch)` without a basis. This preserves entanglement
+with an external reference. The other data wires must be inactive.
+
+```python
+from lightstim.ir.builder import CircuitBuilder
+from lightstim.ir.qec_system import QECSystem
+from lightstim.ir.tracker import SyndromeTracker
+from lightstim.qec_code.color_code import ColorCode, ColorCodeLogicalOpSet
+
+system = QECSystem()
+patch = system.add_patch(ColorCode(distance=5, lattice_family="488"), name="code")
+builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
+ops = ColorCodeLogicalOpSet()
+wire = ops.encode(builder, patch, logical_basis="Y")
+builder.stabilizer_canonicalization()
+```
+
+Use the global patch returned by `add_patch`. Canonicalize the tracker
+after preparing all active patches and before syndrome extraction.
+The counts below include only two-qubit gates and their parallel layers.
+
+| Family | Layout | Distance | Gates | Layers | Source |
+| --- | --- | ---: | ---: | ---: | --- |
+| 6.6.6 or 4.8.8 | Triangular, also superdense for 6.6.6 | 3 | 9 CZ | 3 | [Sales Rodriguez et al., Fig. 2a](https://arxiv.org/pdf/2412.15165#page=3) |
+| 4.8.8 | Triangular | 5 | 24 CZ | 5 | [Sales Rodriguez et al., Fig. 4a](https://arxiv.org/pdf/2412.15165#page=5) |
+| 6.6.6 | Triangular or superdense | 5 | 29 CX | 5 | [Peham et al., Table I](https://arxiv.org/pdf/2605.15266#page=14) |
+| 4.8.8 | Triangular | 7 | 48 CX | 5 | [Peham et al., Table I](https://arxiv.org/pdf/2605.15266#page=14) |
+
+The CZ circuits preserve the single-qubit rotations and final Pauli
+corrections in [Tsim](https://github.com/QuEraComputing/tsim/blob/b6fbb2dac2268ef4eafc77dcce4fd4675912e9ac/src/tsim/utils/encoder.py#L177-L261).
+The CX circuits use the depth-optimized encoder files in
+[MQT QECC](https://github.com/munich-quantum-toolkit/qecc/tree/24782a883887448ca8de861f105feea8b48cb76d/scripts/encoding_circuits/best_circuits).
+The encoders allow nonlocal gates and include no fault detection. A single fault may
+propagate to multiple data qubits.
+
 #### 4.8.8 middle-out memory
 
 Use `ColorCode(distance=5, lattice_family="488", layout="rectangle")`
