@@ -98,7 +98,12 @@ def test_color_memory_matches_explicit_rounds_exactly(
 
     assert len(accepted_deltas) == 1
     if distance == 5 and basis == "Z":
-        assert len(accepted_deltas[0]) == (rounds - 2) * (distance - 1)
+        # The tracked left-edge Z string splits across the Bell partners
+        # on two faces. Each additional round contributes their Z flags
+        # (q22 and q28) at offsets 10 and 13 of the 36 measurements.
+        assert accepted_deltas[0] == {
+            36 * r + offset for r in range(2, rounds) for offset in (10, 13)
+        }
     assert any(isinstance(instruction, stim.CircuitRepeatBlock)
                for instruction in compressed)
     # This checks all noise locations, detector rows, and observable targets,

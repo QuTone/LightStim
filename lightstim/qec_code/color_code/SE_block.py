@@ -267,12 +267,14 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
 class ColorCodeBellFlaggingBlock(_ColorCodeBlockBase):
     """Standard flag-style color-code block from Fig. 2.
 
-    Each SE round combines an X-check measurement block and a Z-check
-    measurement block. In each block one Bell ancilla accumulates the face
-    stabilizer while the other produces a deterministic flag measurement.
+    Start the cycle with X then Z (Fig. 2 draws the Z half first). In each
+    half one Bell ancilla yields the face stabilizer and the other produces
+    a deterministic flag measurement.
     """
 
-    DATA_SCHEDULE = [(0, 1), (2, 3), (4, 5)]
+    # (Z side, X side) on the superdense grid. Each ancilla visits its
+    # three nearest data neighbors, in the same order as Bell multiplexing.
+    DATA_SCHEDULE = [(2, 1), (3, 0), (4, 5)]
 
     def _build_circuit(self):
         self._require_layout("superdense")
