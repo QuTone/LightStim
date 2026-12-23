@@ -1,8 +1,5 @@
 """Drawing helpers for gross-code Pauli product measurement circuits."""
 
-from io import BytesIO
-from pathlib import Path
-
 import stim
 
 
@@ -35,13 +32,3 @@ def compact_circuit_layout(circuit: stim.Circuit, *, bb_qubits: int) -> stim.Cir
                 continue
         drawing.append(instruction)
     return drawing
-
-
-def write_circuit_preview(svg_path: Path, png_path: Path) -> None:
-    """Rasterize the full SVG at notebook width and keep the embedded PNG small."""
-    from PIL import Image
-    from resvg_py import svg_to_bytes
-
-    png = svg_to_bytes(svg_path=str(svg_path), width=1280, background="white")
-    with Image.open(BytesIO(png)) as image:
-        image.convert("RGB").quantize(colors=32).save(png_path, format="PNG", optimize=True)

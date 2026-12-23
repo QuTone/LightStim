@@ -1,6 +1,8 @@
 """Fixed-shot Relay benchmark accounting, spawn execution, and resume safety."""
 from dataclasses import dataclass
 import json
+import os
+import signal
 from unittest.mock import patch
 
 import numpy as np
@@ -56,6 +58,128 @@ def test_spawn_decode_resume_rechecks_hc_oc_without_repeating_tasks(toy_inputs, 
         runner.decode_saved_inputs(toy_inputs, destination, workers=1)
 
 
+def test_checkpointed_failure_classes_are_rechecked_on_resume(toy_inputs, tmp_path):
+    importorskip_safe("relay_bp")
+    # The single observable is the outcome observable; nothing else can be wrong.
+    scoring = dict(outcome_observables=[0], outcome_mask=[1])
+    destination = tmp_path / "decoded"
+    rows = runner.decode_saved_inputs(toy_inputs, destination, workers=1, scoring=scoring)[0]
+    assert [r["outcome_failure"] for r in rows] == [r["logical_failure"] for r in rows] == [False, True, True, False]
+    assert not any(r["commuting_check_failure"] for r in rows)
+    assert runner.summarize_classes(rows) == dict(
+        outcome_failures=2, converged_outcome_failure=2, unconverged_outcome_failure=0,
+        commuting_check_failures=0, converged_commuting_check_failure=0,
+        unconverged_commuting_check_failure=0, outcome_and_commuting_check_failures=0)
+    with pytest.raises(ValueError, match="Decode configuration changed"):
+        runner.decode_saved_inputs(toy_inputs, destination, workers=1)
+    marker = destination / "per_shot/shot_000001/complete.json"
+    saved = runner._read(marker)
+    saved["row"]["outcome_failure"] = False
+    runner._atomic_json(marker, saved)
+    with pytest.raises(ValueError, match="result flags changed"):
+        runner.decode_saved_inputs(toy_inputs, destination, workers=1, scoring=scoring)
+
+
+def _results(rows):
+    """Rows without the two durations, which differ between two decodes of one shot."""
+    return [{key: value for key, value in row.items() if not key.endswith("seconds")} for row in rows]
+
+
+def _shard_rows(destination):
+    return [json.loads(line)["row"] for path in sorted(destination.glob("shards/rows_*.jsonl"))
+            for line in path.read_text().splitlines(keepends=True) if line.endswith("\n")]
+
+
+def test_compact_checkpoints_keep_a_line_per_shot_and_the_correction_of_a_failure(toy_inputs, tmp_path, monkeypatch):
+    importorskip_safe("relay_bp")
+    expected = runner.decode_saved_inputs(toy_inputs, tmp_path / "per_shot", workers=1)[0]
+    destination = tmp_path / "compact"
+    rows, complete, stopped = runner.decode_saved_inputs(toy_inputs, destination, workers=2, checkpoints="compact")
+    assert complete and not stopped
+    assert _results(rows) == _results(expected)
+    assert sorted(path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file()) == [
+        ".lock", "manifest.json", "payloads/shot_000001.npz", "payloads/shot_000002.npz",
+        "progress.json", "shards/rows_0000.jsonl"]
+    assert [row["logical_failure"] for row in rows] == [False, True, True, False]
+    assert sorted(_shard_rows(destination), key=lambda row: row["shot_index"]) == rows
+
+    monkeypatch.setattr(runner, "ProcessPoolExecutor",
+                        lambda **_: pytest.fail("A fully completed resume must not start any decoder worker"))
+    assert runner.decode_saved_inputs(toy_inputs, destination, workers=1, checkpoints="compact") == (rows, True, False)
+    with pytest.raises(ValueError, match="Decode configuration changed"):
+        runner.decode_saved_inputs(toy_inputs, destination, workers=1)
+    # The correction is part of the checkpoint of a failed shot.
+    (destination / "payloads/shot_000002.npz").write_bytes(
+        (destination / "payloads/shot_000001.npz").read_bytes())
+    with pytest.raises(ValueError, match="Shot checkpoint identity changed"):
+        runner.decode_saved_inputs(toy_inputs, destination, workers=1, checkpoints="compact")
+
+
+def test_interrupted_compact_run_resumes_each_missing_shot_once(toy_inputs, tmp_path, monkeypatch):
+    importorskip_safe("relay_bp")
+    expected = runner.decode_saved_inputs(toy_inputs, tmp_path / "uninterrupted", workers=1,
+                                          checkpoints="compact")[0]
+    destination = tmp_path / "interrupted"
+    write = runner._atomic_json
+
+    def stop_after_first_progress(path, value):
+        write(path, value)
+        if path.name == "progress.json" and value["completed"] == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(runner, "_atomic_json", stop_after_first_progress)
+    rows, complete, stopped = runner.decode_saved_inputs(toy_inputs, destination, workers=1, checkpoints="compact")
+    monkeypatch.undo()
+    assert stopped and not complete and [row["shot_index"] for row in rows] == [0]
+    assert runner._read(destination / "manifest.json")["status"] == "paused"
+    # A crash during the next append leaves a line without its end.
+    first = destination / "shards/rows_0000.jsonl"
+    line = runner._shard_line(destination, "unused", dict(expected[3]), None)
+    first.write_bytes(first.read_bytes() + line[:len(line) // 2].encode())
+    before = first.read_bytes()
+
+    resumed, complete, stopped = runner.decode_saved_inputs(toy_inputs, destination, workers=2, checkpoints="compact")
+    assert complete and not stopped
+    assert resumed[0] == rows[0] and _results(resumed) == _results(expected)
+    # The first shard is not reopened; the second holds the three other shots.
+    assert first.read_bytes() == before
+    assert sorted(row["shot_index"] for row in _shard_rows(destination)) == [0, 1, 2, 3]
+    assert len((destination / "shards/rows_0001.jsonl").read_text().splitlines()) == 3
+    assert not list(destination.rglob("running.json")) and not (destination / "per_shot").exists()
+
+    second = destination / "shards/rows_0001.jsonl"
+    saved = second.read_bytes()
+    for damaged, message in (
+            (saved.replace(b'"logical_failure":true', b'"logical_failure":false', 1), "identity changed"),
+            (saved + saved.splitlines(keepends=True)[0], "identity changed"),
+            (saved.splitlines(keepends=True)[0][:-10] + b"\n" + saved, "identity changed")):
+        second.write_bytes(damaged)
+        with pytest.raises(ValueError, match=message):
+            runner.decode_saved_inputs(toy_inputs, destination, workers=1, checkpoints="compact")
+    second.write_bytes(saved)
+    assert runner.decode_saved_inputs(toy_inputs, destination, workers=1, checkpoints="compact")[0] == resumed
+
+
+def test_outcome_classes_split_the_headline_with_the_timelike_mask():
+    # Observable 3 is the outcome; the tracker also wrote its factor into 0 and 2.
+    native = dict(outcome_observables=[3], outcome_mask=[1, 0, 1, 1])
+
+    def classes(*wrong, scoring=native):
+        vector = np.zeros(4, dtype=np.uint8)
+        vector[list(wrong)] = 1
+        return tuple(runner.outcome_classes(vector, scoring).values())
+
+    assert classes() == (False, False)
+    assert classes(0, 2, 3) == (True, False)  # the reported bit alone is wrong
+    assert classes(0) == classes(1) == (False, True)
+    assert classes(2, 3) == classes(1, 3) == (True, True)
+    # A compiled plan reports the parity of several outcome observables and has no mask.
+    compiled = dict(outcome_observables=[1, 3], outcome_mask=None)
+    assert classes(1, scoring=compiled) == (True,)
+    assert classes(1, 3, scoring=compiled) == classes(0, scoring=compiled) == (False,)
+    assert classes(0, scoring=None) == ()
+
+
 def test_input_hash_and_parameter_changes_refused_before_workers(toy_inputs, tmp_path, monkeypatch):
     destination = tmp_path / "decode"
     with patch.object(runner, "ProcessPoolExecutor", side_effect=AssertionError("unexpected worker")):
@@ -101,19 +225,41 @@ class _ToyPlan:
     target: str = "Z"
 
 
+class _ToyBit:
+    """A reported bit that is one record of the circuit."""
+    def __init__(self, record):
+        self.record = record
+
+    def evaluate(self, samples):
+        return samples[:, self.record]
+
+
 @pytest.fixture
 def toy_experiment(monkeypatch):
     class ToyExperiment:
+        """One noisy qubit, whose readout is the reported bit, and an ideal reference qubit."""
+        physical_num_qubits = 1
+        reference_qubits = (1,)
+        logical_checks = dict(num_observables=1, outcome_observables=[0], outcome_mask=None)
+        ppm_outcomes = {0: _ToyBit(1)}
+        reference_outcomes = {0: _ToyBit(0)}
+
         def __init__(self, code, sequence, *, plans=None, **kwargs):
             self.plans = tuple(plans) if plans is not None else (_ToyPlan(),)
 
         def build(self):
-            return stim.Circuit("R 0\nTICK\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]")
-
-        @property
-        def noise_schedule(self):
-            return self.build()
-    monkeypatch.setattr("lightstim.protocols.bb_ppm.BBPPMExperiment", ToyExperiment)
+            return stim.Circuit("""
+                R[noiseless] 1
+                TICK[noiseless]
+                M[noiseless] 1
+                TICK[noiseless]
+                R 0
+                TICK
+                M 0
+                DETECTOR rec[-1]
+                OBSERVABLE_INCLUDE(0) rec[-2] rec[-1]
+            """)
+    monkeypatch.setattr("lightstim.protocols.bb_ppm.BBPPMReferenceExperiment", ToyExperiment)
     return ToyExperiment
 
 
@@ -138,37 +284,87 @@ def test_campaign_publication_plot_contract_and_resume(toy_experiment, tmp_path,
         runner.run_campaign(**dict(arguments, run_dir=tmp_path / "another_run"))
 
 
+def test_samples_depend_on_the_seed_and_not_on_the_decoder_parameters(toy_experiment, tmp_path):
+    """A campaign repeated with other Relay-BP settings decodes the samples of the first one."""
+    importorskip_safe("relay_bp")
+
+    def campaign(name, **changes):
+        """The number of relay legs that the manifest records, and by noise point the circuit and its samples."""
+        arguments = dict(dict(p_values=(.3, .4), shots=(70, 50), seed=923), **changes)
+        runner.run_campaign(workers=1, batch_size=20, run_dir=tmp_path / name,
+                            output=tmp_path / name / "results.csv", **arguments)
+        inputs = [tmp_path / name / f"point_{index:03d}/inputs" for index in range(2)]
+        return (runner._read(tmp_path / name / "results.manifest.json")["decoder"]["parameters"]["num_sets"],
+                {p: (source / "circuit.stim").read_bytes() for p, source in zip(arguments["p_values"], inputs)},
+                {p: [(source / file).read_bytes() for file in runner.SAMPLE_FILES]
+                 for p, source in zip(arguments["p_values"], inputs)})
+
+    legs, circuits, samples = campaign("default")
+    assert legs == runner.DEFAULT_DECODER_PARAMS["num_sets"] != 300
+    assert campaign("fewer_legs", decoder_params={"num_sets": 300}) == (300, circuits, samples)
+    # The comparison can fail: another seed, or another order of the noise points, gives other samples
+    # of the same circuits.
+    for name, changes in (("seed", dict(seed=924)), ("order", dict(p_values=(.4, .3), shots=(50, 70)))):
+        _, same_circuits, other_samples = campaign(name, **changes)
+        assert same_circuits == circuits
+        assert all(other_samples[p] != samples[p] for p in (.3, .4))
+
+
 def test_prepared_point_from_another_configuration_is_rejected(toy_experiment, tmp_path):
     importorskip_safe("relay_bp")
     clean = toy_experiment(None, []).build()
     point = tmp_path / "point"
-    runner._prepare_point(clean, point, p=.001, shots=3, seed=41, point_index=0, batch_size=2)
+    fixed = dict(seed=41, point_index=0, batch_size=2, noise_qubits=1)
+    runner._prepare_point(clean, point, p=.001, shots=3, **fixed)
     with pytest.raises(ValueError, match="Prepared point differs"):
-        runner._prepare_point(clean, point, p=.002, shots=3, seed=41, point_index=0, batch_size=2)
+        runner._prepare_point(clean, point, p=.002, shots=3, **fixed)
     with pytest.raises(ValueError, match="Prepared point differs"):
-        runner._prepare_point(clean, point, p=.001, shots=4, seed=41, point_index=0, batch_size=2)
+        runner._prepare_point(clean, point, p=.001, shots=4, **fixed)
 
 
-def test_classical_frame_schedule_preserves_idle_noise_and_removes_markers(tmp_path):
+def test_prepared_point_idles_a_qubit_without_a_physical_operation(tmp_path):
     importorskip_safe("relay_bp")
     from lightstim.noise.config import NoiseConfig
     from lightstim.noise.injector import NoiseInjector
-    from lightstim.qec_code.BB_code.ppm.frame import strip_frame_activity
 
-    schedule = stim.Circuit(
-        "R 0 1\nTICK\nH 1\nI[noiseless] 0\nTICK\nM 0 1\n"
+    # Qubit 0 has no operation in the middle moment, so it idles there.
+    clean = stim.Circuit(
+        "R 0 1\nTICK\nH 1\nTICK\nM 0 1\n"
         "DETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-2]")
-    clean = strip_frame_activity(schedule)
     point = tmp_path / "point"
-    runner._prepare_point(clean, point, p=.001, shots=3, seed=41,
-                          point_index=0, batch_size=2, noise_schedule=schedule)
+    runner._prepare_point(clean, point, p=.001, shots=3, seed=41, point_index=0, batch_size=2,
+                          noise_qubits=2)
     config = NoiseConfig(p_1q=.001, p_2q=.001, p_meas=.001, p_reset=.001, p_idle=.001)
-    injector = NoiseInjector.from_circuit_level_with_idling(config, [0, 1])
     actual = stim.Circuit.from_file(point / "inputs/circuit.stim")
-    assert actual == strip_frame_activity(injector.inject_noise(schedule))
-    assert actual != injector.inject_noise(clean)
+    assert actual == NoiseInjector.from_circuit_level_with_idling(config, [0, 1]).inject_noise(clean)
     assert actual.without_noise() == clean
-    assert all(instruction.name != "I" for instruction in actual)
+    middle = stim.Circuit(str(actual).split("TICK")[1])
+    assert 0 in {target.value for instruction in middle if instruction.name == "DEPOLARIZE1"
+                 for target in instruction.targets_copy()}
+
+
+def test_prepared_point_keeps_noise_off_the_qubits_beyond_noise_qubits(tmp_path):
+    importorskip_safe("relay_bp")
+    # Qubit 1 stands for an ideal reference qubit: it idles while qubit 0 is operated.
+    # As in the reference experiment, its reset and readout stand in ideal moments, not in noisy ones.
+    clean = stim.Circuit(
+        "R[noiseless] 1\nTICK\nR 0\nTICK\nH 0\nTICK\nH 0\nTICK\nM 0\nTICK\nM[noiseless] 1\n"
+        "DETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-2]")
+    fixed = dict(p=.001, shots=1, seed=0, point_index=0, batch_size=1)
+
+    def noisy_qubits(point, noise_qubits):
+        runner._prepare_point(clean, point, noise_qubits=noise_qubits, **fixed)
+        return {target.value for instruction in stim.Circuit.from_file(point / "inputs/circuit.stim")
+                if instruction.name in ("DEPOLARIZE1", "X_ERROR", "Z_ERROR")
+                for target in instruction.targets_copy()}
+
+    assert noisy_qubits(tmp_path / "physical", 1) == {0}
+    # Taking every qubit of the circuit as physical lets the reference idle.
+    assert noisy_qubits(tmp_path / "all", 2) == {0, 1}
+    # A reference qubit under an operation that is not ideal is refused.
+    clean = stim.Circuit(str(clean).replace("H 0", "H 0 1"))
+    with pytest.raises(ValueError, match="DEPOLARIZE1 puts noise on a reference qubit"):
+        noisy_qubits(tmp_path / "refused", 1)
 
 
 def test_stop_after_complete_point_does_not_sample_next_point(toy_experiment, tmp_path, monkeypatch):
@@ -207,6 +403,8 @@ def test_output_reservation_recovers_csv_manifest_crash_and_rejects_other_owner(
 @pytest.mark.parametrize("arguments", [
     ["--workers", "0"], ["--p-values", "nan"], ["--p-values", "0"],
     ["--shots", "0"], ["--target", "X13"], ["--p-values", ".001", ".001"],
+    ["--rounds", "2"], ["--checkpoints", "none"],
+    ["--decoder-params", "{"], ["--decoder-params", "[1]"], ["--decoder-params", '{"seed": 1}'],
 ])
 def test_cli_rejects_invalid_configuration(arguments):
     with pytest.raises(SystemExit) as error:
@@ -219,3 +417,12 @@ def test_cli_accepts_both_target_forms_and_explicit_quick_overrides():
     second = parse_args(["--target", "X2", "Z7", "X12", "--quick", "--shots", "3"])
     assert first.target == second.target == ["X2", "Z7", "X12"]
     assert first.shots == [3, 3]
+    assert (first.decoder_params, first.checkpoints) == ({}, "per_shot")
+
+
+def test_cli_selects_the_rounds_basis_checkpoints_and_decoder_parameters():
+    args = parse_args(["--basis", "Z", "--rounds", "3", "--checkpoints", "compact",
+                       "--decoder-params", '{"num_sets": 100, "gamma_dist_interval": [-0.2, 0.4]}'])
+    assert (args.rounds, args.checkpoints, args.basis) == (3, "compact", "Z")
+    assert runner.normalize_decoder_params(args.decoder_params) == dict(
+        runner.DEFAULT_DECODER_PARAMS, num_sets=100, gamma_dist_interval=(-.2, .4))

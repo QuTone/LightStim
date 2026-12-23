@@ -120,12 +120,36 @@ low-error points are not benchmark data.
 ### Gross-code Pauli product measurements
 
 The [BB PPM notebook](../../notebooks/LogicalOps/logical_PPM_BB_code.ipynb)
-builds the logical `Y1` measurement and plots the recorded full-circuit error
-rates. At `p = 0.0005`, `0.001`, and `0.002`, Relay-BP produced 4 failures
-in 1,000,000 shots, 19 in 1,000,000, and 116 in 100,000, respectively.
-The [recorded counts](reference/bb_ppm/y1_large_20261124/results.csv) and
-[run configuration](reference/bb_ppm/y1_large_20261124/results.manifest.json)
-are included in the repository.
+builds the logical `Y1` measurement and shows the recorded full-circuit error
+rates. Under the benchmark described below, at `p = 0.001`, `0.002`, `0.003`
+and `0.004`, Relay-BP produced 26 failures in 1,500,000 shots, 29 in 40,000,
+39 in 3,000 and 67 in 1,000, respectively; 23, 8, 4 and 13 of them are on
+shots where Relay-BP did not converge.
+The [recorded counts](reference/bb_ppm/y1_bell_reference_20261221/results.csv) and
+[run configuration](reference/bb_ppm/y1_bell_reference_20261221/results.manifest.json)
+are included in the repository. The decoder was Relay-BP 0.2.2 with the
+runner's default settings, `alpha = 1.0`, `gamma0 = 0.125`, `pre_iter = 80`,
+`num_sets = 600`, `set_max_iter = 60`, `gamma_dist_interval = (-0.05, 0.70)`
+and `stop_nconv = 5`. They are Table 7 of the paper except for
+`gamma_dist_interval`, which a search chose on the circuits the code builds
+now. [Logical error rate](../../docs/api/bb_ppm.md#logical-error-rate) sets
+the rates beside the paper's simulation and gives the reading of Table 7 and
+the commands that repeat the sweep.
+
+The benchmark builds `BBPPMReferenceExperiment`: every logical qubit starts in
+a Bell pair with an ideal reference qubit. A shot fails if any Bell check is
+mispredicted; for a native target these are the 23 checks that commute with
+the target plus the reported bit against its reference. The result manifest
+also reports, per noise point, how many shots reported the wrong bit
+(`outcome_failures`) and, for a native target, how many failed one of the
+other 23 checks (`commuting_check_failures`), each also by decoder
+convergence; the two classes are exact for converged shots. Nonconverged
+failures include errors that Relay-BP with the default parameters does not
+decode and BP+OSD does, see
+[Logical error rate](../../docs/api/bb_ppm.md#logical-error-rate). The runner
+takes a single PPM and needs `--rounds` of at least 3; with fewer rounds the
+Relay adapter cannot represent the readout errors that change the reported
+bit.
 
 To run a five-shot check using the same target and noise model, install
 `relay-bp[stim]==0.2.2` and run the following from the repository root.
@@ -136,8 +160,55 @@ python benchmarks/logical_ops/run_bb_ppm.py --target Y1 --p-values 0.001 --shots
     --output benchmarks/logical_ops/results/bb_y1_check/results.csv
 ```
 
-The runner checkpoints completed shots. Use a new run directory when changing
-the target, noise points, shot budgets, or decoder configuration.
+`--decoder-params '{"num_sets": 1200}'` overrides default Relay-BP settings
+with a JSON object, here the number of relay legs. The runner checkpoints
+completed shots. Use a new run directory when changing the target, noise
+points, shot budgets, or decoder configuration.
+
+To add shots to a noise point, run it again with another `--seed` and merge the
+results, which must have the same circuit, scoring and decoder settings:
+
+```bash
+python benchmarks/logical_ops/merge_bb_ppm.py first.csv second.csv --output merged.csv
+```
+
+`--checkpoints` selects what a decoded shot leaves in the run directory. A
+resumed run does not decode a checkpointed shot again in either mode. Once
+decoding has started, a run directory keeps its mode.
+
+| Mode | Per shot | Disk per shot |
+|------|----------|---------------|
+| `per_shot` (default) | a directory with `running.json`, `correction.npz` and `complete.json` | about 17 kB |
+| `compact` | one line in an append-only `shards/rows_NNNN.jsonl`, one file per decoding attempt; `payloads/shot_NNNNNN.npz` holds the correction only if the shot failed or did not converge | about 0.4 kB |
+
+The disk figures were measured in a 96-shot run of `Y1` with ten rounds, on a
+file system with 4 kB blocks. Both modes also keep the sampled syndromes,
+about 0.4 kB per shot. Extrapolated to the 1.5 million shots of the recorded
+sweep, this is about 26 GB with `per_shot` and under 1.5 GB with `compact`.
+
+The circuits follow the protocol of Tour de gross with a schedule of their
+own, so an error rate measured here is not the paper's number for the same
+instruction. One timestep is one TICK-delimited moment of the built circuit.
+
+| | Built here | Paper |
+|---|---|---|
+| LPU round | 12 to 15 timesteps by target: 12 for `X1`, `Z1`, `X7`, `Z7`; 13 for `Y1`, `Y7`, `X1 X7`, `Z1 Z7`; 14 for `X1 Z7`, `Z1 X7`; 15 for `X1 Y7`, `Y1 X7`, `Y1 Y7`, `Y1 Z7`, `Z1 Y7` | 12 |
+| Check qubits of an LPU round | each reset in the timestep before its first gate and measured in the one after its last; of 959 idle locations per round of `Y1`, 27 lie between two gates | initialized as late and measured as early as possible |
+| LPU edge reset | a timestep of its own, through which the 144 data qubits idle | no timestep counted |
+| After the LPU edge readout | one noisy BB round of 11 timesteps, then the ideal final round | 120 timesteps = ten cycles of 12 (Table 2, App. A.5), although Sec. 2.3 counts a return cycle of the BB code in the duration; its noise is not stated; the simulated circuit ends with a noise-free cycle (Sec. 2.6) |
+| BB round | 11 timesteps, with two layers of 72 Hadamard gates that have gate noise | 8 timesteps, no single-qubit gate |
+| Basic shift | 7 + 11 = 18 timesteps, the first a reset of the 144 check qubits | 6 + 8 = 14 |
+| Idle noise | on every physical qubit without an operation, also when it is not in use (10,450 of 25,742 idle locations of `Y1`, none with an effect on a detector or observable) | not stated for qubits that are not in use |
+
+For `Y1` with ten rounds the circuit has 462,212 faults of probability `p/15`
+that flip a detector or an observable (627,630 in all), 1.155 times the
+`N = 400,117` of the paper's Table 6, if `N` counts only faults with an
+effect (the paper does not say). If the paper's return cycle is noise-free,
+the rows on the LPU round, the edge reset and the edge readout account for
+the excess to about 0.2 %: after subtracting estimates of their shares, at
+least 399,290 remain, 0.998 `N`. If it is noisy, the share of the edge-readout
+row is not subtracted and about 431,000 remain, 1.08 `N`. Details are in
+[Schedule and noise compared with the paper](../../docs/api/bb_ppm.md#schedule-and-noise-compared-with-the-paper).
 
 ### State injection
 

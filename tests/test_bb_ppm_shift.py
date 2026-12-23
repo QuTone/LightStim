@@ -4,6 +4,7 @@ import pytest
 import stim
 
 from lightstim.qec_code.BB_code import BBCode
+from lightstim.qec_code.BB_code.ppm.experiment import check_one_operation_per_timestep
 from lightstim.qec_code.BB_code.ppm.shift import (
     basic_shift_recipes,
     build_tour_de_gross_code,
@@ -171,6 +172,27 @@ def test_physical_shift_preserves_entanglement_with_all_reference_qubits(gross):
             assert sim.peek_observable_expectation(pauli) == 1
     assert circuit.num_ticks == 6
     assert all(inst.name != 'SWAP' for inst in circuit)
+
+
+def test_transfer_circuit_is_a_functional_reference_and_not_a_schedule(gross):
+    """What the docstring says: nobody may read timesteps or noise off this helper."""
+    recipe = basic_shift_recipes(gross)[0]
+    reference = recipe.transfer_circuit()
+    # The reset of the 144 destinations shares a moment with the first CX layer.
+    with pytest.raises(RuntimeError, match='Moment 0 holds two physical operations on 144 qubits'):
+        check_one_operation_per_timestep(reference)
+    # The tracked corrections are written as gates: one per readout, all ideal.
+    feedback = [instruction for instruction in reference
+                if any(target.is_measurement_record_target for target in instruction.targets_copy())]
+    assert [(instruction.name, instruction.tag, len(instruction.targets_copy()))
+            for instruction in feedback] == [('CX', 'noiseless', 288)] * 2
+    # Without them and without the reset, the six transfer steps remain.
+    physical = stim.Circuit()
+    for pairs in (recipe.first_pairs, recipe.second_pairs):
+        physical += two_cnot_transfer_circuit(pairs, clear_vacated_frame=False)
+    assert [instruction.name for instruction in physical if instruction.name != 'TICK'] == [
+        'CX', 'CX', 'M', 'CX', 'CX', 'M']
+    assert physical.num_ticks == 6
 
 
 def test_named_preset_does_not_change_existing_memory_basis():

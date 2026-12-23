@@ -1,4 +1,5 @@
 """Signed physical-flow and channel checks for the paper gross LPU."""
+from dataclasses import replace
 from itertools import product
 
 import numpy as np
@@ -77,17 +78,139 @@ def test_checks_have_correct_rank_target_and_physical_backprop(label, natives, g
 
 
 def test_subgraphs_and_fixed_allocation(natives):
-    for label in ("XI", "IZ", "XZ", "IX", "ZI", "ZX"):
+    # The merged vertex keeps its Fig. 5(a) wiring in a half LPU: 342 holds the
+    # X1/Z1 site and 377 the X7/Z7 site, so only X1 and X7 fit on one of them.
+    merged_check_qubits = {"XI": (342,), "IX": (377,), "IZ": (342, 377),
+                           "XZ": (342, 377), "ZI": (342, 377), "ZX": (342, 377)}
+    for label, expected in merged_check_qubits.items():
         n = natives[label]
         assert len(n.graph_vertices) == 12
         assert len(n.graph_edges) == 18
-        assert not n.bell_pairs
-    for label in set(LABELS) - {"XI", "IZ", "XZ", "IX", "ZI", "ZX"}:
+        [merged] = [ch for ch in n.checks if set(ch.ancillas) & {342, 377}]
+        assert merged.ancillas == expected
+        assert n.bell_pairs == (((342, 377),) if len(expected) == 2 else ())
+    for label in set(LABELS) - set(merged_check_qubits):
         n = natives[label]
         assert len(n.graph_vertices) == 23
         assert len(n.graph_edges) == 47
-        assert len(n.bell_pairs) == 1
+        assert n.bell_pairs == ((342, 377),)
     assert len({tuple(n.auxiliary_roles.items()) for n in natives.values()}) == 1
+
+
+def test_schedule_depth_of_each_mode(natives):
+    """TICKs inside one LPU round: one after the resets and one per gate layer.
+
+    The depth sets the idle noise of every benchmark, so it changes only on
+    purpose. These are the counts of this scheduler, not of the paper; a
+    better schedule fails here and should fail nowhere else.
+    """
+    ticks = {"IX": 11, "XI": 11, "IZ": 11, "ZI": 11, "XZ": 13, "ZX": 13,
+             "IY": 12, "XX": 12, "YI": 12, "ZZ": 12,
+             "XY": 14, "YX": 14, "YY": 14, "YZ": 14, "ZY": 14}
+    assert {label: native.round_circuit.num_ticks for label, native in natives.items()} == ticks
+
+
+def test_bell_preparation_shares_the_tick_of_the_first_gate_layer(natives):
+    for native in natives.values():
+        moments, gates = [[]], [[]]
+        for inst in native.round_circuit:
+            if inst.name == "TICK":
+                moments.append([])
+                gates.append([])
+            else:
+                moments[-1] += [t.value for t in inst.targets_copy()]
+                if stim.gate_data(inst.name).is_unitary:
+                    gates[-1] += [t.value for t in inst.targets_copy()]
+        # One tick after the resets and one per gate layer, none for the Bell CNOT.
+        assert len(moments) - 1 == len(native.gate_layers) + 1
+        assert all(len(set(used)) == len(used) for used in moments)
+        assert sorted(gates[1]) == sorted(
+            [q for _, a, b in native.gate_layers[0] for q in (a, b)]
+            + [q for pair in native.bell_pairs for q in pair])
+
+
+def test_round_prepares_and_reads_its_check_qubits_in_x_but_one(natives):
+    """docs/api/bb_ppm.md, item 5: the Z-prepared partner of the Bell check is the one exception.
+
+    The round has no single-qubit gate in any mode.
+    """
+    for label, native in natives.items():
+        resets, readouts, gates = {}, {}, set()
+        for inst in native.round_circuit:
+            data = stim.gate_data(inst.name)
+            qubits = {t.value for t in inst.targets_copy()}
+            if data.is_reset:
+                resets.setdefault(inst.name, set()).update(qubits)
+            elif data.produces_measurements:
+                readouts.setdefault(inst.name, set()).update(qubits)
+            elif data.is_unitary:
+                gates.add(inst.name)
+        checks = set(native.syndrome_qubits)
+        partner = {b for _, b in native.bell_pairs}
+        assert partner == (set() if label in ("XI", "IX") else {377}), label
+        assert resets == {"RX": checks - partner, **({"R": partner} if partner else {})}, label
+        assert readouts == {"MX": checks}, label
+        assert gates <= {"CX", "CY", "CZ"}, label
+
+
+def test_check_qubits_are_reset_late_and_read_out_early(natives):
+    """App. A.5: check qubits are initialized as late and measured as early as possible.
+
+    Each check qubit is reset in the timestep just before its first gate of the
+    round and read out in the timestep just after its last one, so no idle
+    location lies between its reset and its readout but those between two of
+    its gates. The readouts keep the order of ``syndrome_qubits``.
+    """
+    for label, native in natives.items():
+        moment, first, last, reset_at, read_at, order = 0, {}, {}, {}, {}, []
+        for inst in native.round_circuit:
+            if inst.name == "TICK":
+                moment += 1
+                continue
+            data = stim.gate_data(inst.name)
+            qubits = [t.value for t in inst.targets_copy()]
+            if data.is_reset:
+                reset_at.update((q, moment) for q in qubits)
+            elif data.produces_measurements:
+                read_at.update((q, moment) for q in qubits)
+                order += qubits
+            else:
+                for q in qubits:
+                    first.setdefault(q, moment)
+                    last[q] = moment
+        checks = set(native.syndrome_qubits)
+        assert set(reset_at) == set(read_at) == checks, label
+        assert {q: reset_at[q] for q in checks} == {q: first[q] - 1 for q in checks}, label
+        assert {q: read_at[q] for q in checks} == {q: last[q] + 1 for q in checks}, label
+        assert tuple(order) == native.syndrome_qubits, label
+
+
+def test_first_gate_layer_must_leave_the_bell_pair_free(natives):
+    native = natives["YI"]
+    busy = {q for _, a, b in native.gate_layers[0] for q in (a, b)}
+    gate = next(g for layer in native.gate_layers for g in layer
+                if g[1] in (342, 377) and g[2] not in busy)
+    layers = (native.gate_layers[0] + (gate,),) + native.gate_layers[1:]
+    with pytest.raises(ValueError, match="first gate layer uses a Bell check qubit"):
+        replace(native, gate_layers=layers).validate()
+
+
+@pytest.mark.parametrize("label", LABELS)
+def test_emitted_round_measures_and_preserves_every_check(label, natives):
+    """Signed Stim flows of the round as emitted, an oracle apart from validate()."""
+    native = natives[label]
+    record = {q: i - len(native.syndrome_qubits) for i, q in enumerate(native.syndrome_qubits)}
+    flows = []
+    for ch in native.checks:
+        flows.append(stim.Flow(input=ch.pauli, measurements=[record[q] for q in ch.ancillas]))
+        flows.append(stim.Flow(input=ch.pauli, output=ch.pauli))
+    assert native.round_circuit.has_all_flows(flows, unsigned=False)
+    # One half of a Bell pair alone reveals nothing about its check.
+    for ch in native.checks:
+        if len(ch.ancillas) == 2:
+            assert not any(native.round_circuit.has_flow(
+                stim.Flow(input=ch.pauli, measurements=[record[q]]), unsigned=True)
+                for q in ch.ancillas)
 
 
 @pytest.mark.parametrize("label", LABELS)

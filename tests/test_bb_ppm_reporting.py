@@ -1,16 +1,20 @@
-"""Check the compact drawing and the full circuit shown in the BB PPM example."""
+"""Check the compact drawing and the circuit diagram shown in the BB PPM example."""
 
-import base64
+import ast
 import json
-import struct
-import xml.etree.ElementTree as ET
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import stim
 
-from lightstim.qec_code.BB_code.ppm.reporting import compact_circuit_layout, write_circuit_preview
+from lightstim.protocols.bb_ppm import BBPPMExperiment
+from lightstim.qec_code.BB_code.ppm import build_tour_de_gross_code
+from lightstim.qec_code.BB_code.ppm.reporting import compact_circuit_layout
+from tests.test_bb_ppm_reference import _case
+
+NOTEBOOK = Path(__file__).resolve().parents[1] / 'notebooks/LogicalOps/logical_PPM_BB_code.ipynb'
 
 
 def test_circuit_layout_moves_lpu_and_its_detector_together():
@@ -43,58 +47,113 @@ def test_circuit_layout_moves_lpu_and_its_detector_together():
     assert compact_circuit_layout(circuit, bb_qubits=4) == original
 
 
+def test_y1_lpu_attach_ticks_reset_the_lpu_and_prepare_the_bell_pair():
+    """Ticks 12 to 14 of Y1, which the notebook draws: edge reset; the reset of the check qubits that act
+    in the first gate layer, 377 in Z; that layer with the Bell CNOT. A check qubit is reset in the tick
+    before its first gate. The LPU qubits, numbered after the BB patch, have no operation before."""
+    experiment, circuit, _ = _case('y1', BBPPMExperiment)
+    native = experiment._natives['Y', 'I']
+    first_layer = {a for _, a, _ in native.gate_layers[0]} | {q for pair in native.bell_pairs for q in pair}
+    bb_qubits = build_tour_de_gross_code().num_qubits
+    moments = [[]]
+    for instruction in circuit.flattened():
+        if instruction.name == 'TICK':
+            moments.append([])
+        elif instruction.name not in ('QUBIT_COORDS', 'DETECTOR', 'OBSERVABLE_INCLUDE', 'SHIFT_COORDS'):
+            moments[-1] += [(instruction.name, [target.value for target in instruction.targets_copy()])]
+    assert not [q for moment in moments[:12] for _, qubits in moment for q in qubits if q >= bb_qubits]
+    edge_reset, check_reset, gates = moments[12:15]
+    [(name, edge)] = edge_reset
+    assert name == 'R' and len(edge) == 47 and min(edge) >= bb_qubits
+    assert sorted((name, len(qubits)) for name, qubits in check_reset) == [('R', 1), ('RX', 23)]
+    assert ('R', [377]) in check_reset
+    assert {q for _, qubits in check_reset for q in qubits} == first_layer
+    assert not set(edge) & {q for _, qubits in check_reset for q in qubits}
+    pairs = {tuple(qubits[k:k + 2]) for name, qubits in gates if name == 'CX'
+             for k in range(0, len(qubits), 2)}
+    assert (342, 377) in pairs
+
+
 @pytest.fixture(scope='module')
-def circuit_diagram_cell():
-    root = Path(__file__).resolve().parents[1]
-    notebook_path = root / 'notebooks/LogicalOps/logical_PPM_BB_code.ipynb'
-    notebook = json.loads(notebook_path.read_text(encoding='utf-8'))
-    [cell] = [c for c in notebook['cells']
-              if c['cell_type'] == 'code' and 'detslice-with-ops-svg' in ''.join(c['source'])]
-    return cell
+def notebook():
+    return json.loads(NOTEBOOK.read_text(encoding='utf-8'))
 
 
-def png_size(data):
-    assert data.startswith(b'\x89PNG\r\n\x1a\n')
-    assert data[12:16] == b'IHDR'
-    return struct.unpack('>II', data[16:24])
+@pytest.fixture(scope='module')
+def circuit_diagram_cell(notebook):
+    """The diagram cell and the heading above it."""
+    [index] = [i for i, cell in enumerate(notebook['cells'])
+               if cell['cell_type'] == 'code' and 'detslice-with-ops-svg' in ''.join(cell['source'])]
+    return notebook['cells'][index - 1], notebook['cells'][index]
 
 
-def test_notebook_embeds_full_circuit_preview(circuit_diagram_cell):
-    [preview] = [out for out in circuit_diagram_cell['outputs'] if 'image/png' in out.get('data', {})]
-    data = base64.b64decode(''.join(preview['data']['image/png']))
-    assert png_size(data) == (1280, 11558)
-    assert preview['metadata']['image/png']['width'] == 1000
+def _ticks(svg):
+    return sorted(int(tick) for tick in re.findall(r'id="tick_border:[^"]*:(\d+)"', svg))
 
 
-def test_diagram_cell_renders_every_tick_without_reference_files(circuit_diagram_cell, tmp_path):
-    pytest.importorskip('resvg_py')
-    ipython = pytest.importorskip('IPython.display')
+def _content(svg):
+    """What a diagram shows, without its styling: its element ids and its text."""
+    return (sorted(re.findall(r'id="([^"]+)"', svg)),
+            sorted(text.strip() for text in re.findall(r'>([^<>]+)<', svg) if text.strip()))
+
+
+def test_notebook_shows_ticks_12_to_14_inline_and_no_png_of_the_circuit(notebook, circuit_diagram_cell):
+    heading, cell = circuit_diagram_cell
+    assert ''.join(heading['source']) == '## 2. Circuit Diagram, Ticks 12–14'
+    # The cell shows the value of its last statement; the full diagram is a commented-out line after it.
+    source = ''.join(cell['source'])
+    assert ast.unparse(ast.parse(source).body[-1]) == "drawing.diagram('detslice-with-ops-svg', tick=range(12, 15))"
+    assert source.splitlines()[-1].startswith('# drawing.diagram("detslice-with-ops-svg")  # uncomment')
+    [svg] = [''.join(out['data']['image/svg+xml']) for out in cell['outputs'] if 'image/svg+xml' in out.get('data', {})]
+    assert _ticks(svg) == [12, 13, 14]
+    assert svg.count('id="qubit_dot:') == 3 * 378
+    assert len(svg.encode()) < 800_000
+    # The only raster image is the figure of the logical error rates.
+    [png_cell] = [cell for cell in notebook['cells'] if any('image/png' in out.get('data', {}) for out in cell.get('outputs', []))]
+    assert 'plt.show()' in ''.join(png_cell['source'])
+    assert NOTEBOOK.stat().st_size < 2_000_000
+
+
+def test_saved_diagram_shows_the_circuit_built_now(circuit_diagram_cell):
+    _, cell = circuit_diagram_cell
+    [svg] = [''.join(out['data']['image/svg+xml']) for out in cell['outputs'] if 'image/svg+xml' in out.get('data', {})]
+    _, circuit, _ = _case('y1', BBPPMExperiment)
+    bb_qubits = build_tour_de_gross_code().num_qubits
+    drawing = compact_circuit_layout(circuit, bb_qubits=bb_qubits)
+    fresh = str(drawing.diagram('detslice-with-ops-svg', tick=range(12, 15)))
+    assert _content(svg) == _content(fresh)
+
+
+def test_full_diagram_is_drawn_only_when_its_line_is_uncommented(circuit_diagram_cell):
+    """Run the cell on a small circuit whose LPU qubits 2 and 3 attach in ticks 12 to 14."""
+    _, cell = circuit_diagram_cell
     circuit = stim.Circuit("""
         QUBIT_COORDS(0, 0) 0
         QUBIT_COORDS(1, 0) 1
-        R 0 1
+        QUBIT_COORDS(0, 1) 2
+        QUBIT_COORDS(1, 1) 3
+    """ + "H 0\nTICK\n" * 12 + """
+        R 2
         TICK
-        H 0
+        R 3
         TICK
-        CX 0 1
+        CX 2 3
         TICK
-        M 0 1
+        M 0 1 2 3
     """)
-    displayed = []
-    exec(''.join(circuit_diagram_cell['source']), {
-        'circuit': circuit, 'gross': SimpleNamespace(num_qubits=circuit.num_qubits),
-        'ROOT': tmp_path, 'OUTPUT': tmp_path, 'compact_circuit_layout': compact_circuit_layout,
-        'write_circuit_preview': write_circuit_preview, 'display': displayed.append, 'Image': ipython.Image,
-    })
+    source = ''.join(cell['source'])
 
-    assert stim.Circuit.from_file(tmp_path / 'full_circuit.stim') == circuit
-    svg = (tmp_path / 'full_circuit.svg').read_text(encoding='utf-8')
-    panels = circuit.num_ticks + 1
-    assert svg.count('id="qubit_dot:') == panels * circuit.num_qubits
-    assert svg.count('id="tick_border:') == panels
-    _, _, w, h = map(float, ET.fromstring(svg).attrib['viewBox'].split())
-    [image] = displayed
-    assert image.data == (tmp_path / 'full_circuit.png').read_bytes()
-    width, height = png_size(image.data)
-    assert width == 1280
-    assert height == pytest.approx(width * h / w, abs=1)
+    def shown(source):
+        """What Jupyter shows for the cell: the value of its last statement."""
+        *body, last = ast.parse(source).body
+        namespace = {'circuit': circuit, 'gross': SimpleNamespace(num_qubits=2),
+                     'compact_circuit_layout': compact_circuit_layout}
+        exec(compile(ast.Module(body=body, type_ignores=[]), 'cell', 'exec'), namespace)
+        return str(eval(compile(ast.Expression(body=last.value), 'cell', 'eval'), namespace))
+
+    assert _ticks(shown(source)) == [12, 13, 14]
+    # Uncommented, the full diagram is the last statement and Jupyter shows it: every tick, every qubit.
+    [full] = [line for line in source.splitlines() if line.startswith('# drawing.diagram(')]
+    drawn = shown(source.replace(full, full.removeprefix('# ')))
+    assert _ticks(drawn) == list(range(circuit.num_ticks + 1))
+    assert drawn.count('id="qubit_dot:') == (circuit.num_ticks + 1) * circuit.num_qubits

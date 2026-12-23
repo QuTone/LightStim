@@ -41,8 +41,10 @@ def apply_native_round(experiment, native):
     # It is included in the round's physical resets and is not an extra qubit.
     if right:
         builder.initialize({q: 'Z' for q in sorted(right)}, tracker.num_qubits)
+    # The tracker reads the round in its sequential form; the physical round,
+    # with late resets and early readouts, replaces it at export.
     block = stim.Circuit()
-    for ins in native.round_circuit:
+    for ins in native.sequential_round_circuit:
         if ins.name == 'MX':
             for a, b in native.bell_pairs:
                 block.append('CX', [a, b], tag='bb_basis_closure')

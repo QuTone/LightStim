@@ -1,24 +1,31 @@
 """Validate recorded scientific statistics and portable BB PPM plotting."""
-import base64
+import contextlib
 import copy
 import csv
 import hashlib
+import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-from xml.etree import ElementTree
+from types import SimpleNamespace
 
+import jsonschema
 import pytest
 
 from benchmarks.logical_ops import plot_bb_ppm as plot
 
+SCHEMA = plot.REFERENCE_DIR / "manifest.schema.json"
+NOTEBOOK = Path(__file__).resolve().parents[1] / "notebooks/LogicalOps/logical_PPM_BB_code.ipynb"
+
 
 @pytest.fixture
 def portable_results(tmp_path):
-    shutil.copyfile(plot.DEFAULT_RESULTS, tmp_path / "results.csv")
-    shutil.copyfile(plot.DEFAULT_RESULTS.with_suffix(".manifest.json"), tmp_path / "manifest.json")
+    """A copy of the recorded results outside the repository."""
+    shutil.copyfile(plot.BELL_REFERENCE_RESULTS, tmp_path / "results.csv")
+    shutil.copyfile(plot.BELL_REFERENCE_RESULTS.with_suffix(".manifest.json"), tmp_path / "manifest.json")
     return tmp_path / "results.csv"
 
 
@@ -37,6 +44,17 @@ def rewrite(path, *, change_rows=None, change_manifest=None):
     manifest_path.write_text(json.dumps(manifest))
 
 
+def list_the_rows_as_one_run(manifest):
+    """Write ``points`` and the failure classes for the present rows, as bb_ppm_runner does for a single run."""
+    rows = {row["p"]: row for row in manifest["rows"]}
+    manifest["points"] = [dict(p=p, source_manifest="run/inputs.json", decoder_manifest="run/decoding.json",
+                               **{key: row[key] for key in plot.HASH_FIELDS}) for p, row in rows.items()]
+    manifest["scoring"]["counts"] = [entry for entry in manifest["scoring"]["counts"] if entry["p"] in rows]
+    for entry in manifest["scoring"]["counts"]:
+        if rows[entry["p"]]["logical_failures"] == 0:
+            entry.update({key: 0 for key in entry if key not in ("p", "shots")})
+
+
 @pytest.fixture
 def zero_first_point_results(portable_results):
     """Exercise zero-count plotting independently of the recorded sample draw."""
@@ -48,40 +66,178 @@ def zero_first_point_results(portable_results):
                        ler_95_exact_two_sided_low=0.0,
                        ler_95_exact_two_sided_high=1 - .025 ** (1 / n),
                        ler_95_one_sided_upper=1 - .05 ** (1 / n))
-    rewrite(portable_results, change_rows=zero_first)
+    rewrite(portable_results, change_rows=zero_first, change_manifest=list_the_rows_as_one_run)
     return portable_results
 
 
 def test_recorded_results_are_portable_and_exact(portable_results):
     data = plot.read_results(portable_results)
-    assert [(r["p"], r["shots"]) for r in data["results"]] == [
-        (.0005, 1_000_000), (.001, 1_000_000), (.002, 100_000)]
+    # Noise point, shots, failures, and the failures on shots where Relay-BP did not converge.
+    assert [(row["p"], row["shots"], row["logical_failures"], row["unconverged_logical_failure"])
+            for row in data["results"]] == [
+        (.001, 1_500_000, 26, 23), (.002, 40_000, 29, 8), (.003, 3_000, 39, 4), (.004, 1_000, 67, 13)]
     assert data["manifest"]["raw_shots_in_repository"] is False
     assert "/home/" not in json.dumps(data["manifest"])
     assert plot.read_results(portable_results.with_name("manifest.json")) == data
 
 
-def test_published_notebook_identifies_its_displayed_results():
-    root = Path(__file__).resolve().parents[1]
-    notebook_path = root / "notebooks/LogicalOps/logical_PPM_BB_code.ipynb"
-    notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
-    results = plot.read_results(
-        expected_experiment={"target": "Y1"},
-        shots_by_p={.0005: 1_000_000, .001: 1_000_000, .002: 100_000},
-    )
-    outputs = [out["data"] for cell in notebook["cells"] for out in cell.get("outputs", [])
-               if "data" in out]
-    expected_png = plot.DEFAULT_RESULTS.with_name("ler.png").read_bytes()
-    assert any(base64.b64decode("".join(out["image/png"])) == expected_png
-               for out in outputs if "image/png" in out)
+def test_failure_classes_are_read_and_checked(portable_results):
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-    tables = ["".join(out["text/html"]) for out in outputs if "text/html" in out]
-    ler_table, = [table for table in tables if "LER (95% CI)" in table]
-    body = ler_table.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
-    rows = ElementTree.fromstring(f"<tbody>{body}</tbody>").findall("tr")
-    assert [[cell.text for cell in row.findall("td")] for row in rows] == (
-        plot.result_table(results).astype(str).values.tolist()
-    )
+    recorded = portable_results.with_name("manifest.json").read_text()
+    data = plot.read_results(portable_results)
+    assert data["failure_classes"][.002]["outcome_failures"] == 13
+    table = plot.result_table(data)
+    assert list(table["Outcome failures"]) == [8, 13, 11, 24]
+    assert list(table["Commuting-check failures"]) == [26, 20, 30, 52]
+    figure = plot.create_figure(data)
+    figure.set_dpi(100)  # An 8-inch figure at 800 px.
+    canvas = FigureCanvasAgg(figure)
+    canvas.draw()
+    caption, = figure.texts
+    assert "The reported bit is one of the checks." in caption.get_text()
+    bounds = caption.get_window_extent(canvas.get_renderer())
+    assert figure.bbox.contains(*bounds.min) and figure.bbox.contains(*bounds.max)
+    for change in (
+        lambda m: m["scoring"]["counts"][0].update(commuting_check_failures=27, unconverged_commuting_check_failure=24),
+        lambda m: m["scoring"]["counts"][0].update(outcome_failures=5),
+        lambda m: m["scoring"]["counts"][0].update(converged_outcome_failure=4, unconverged_outcome_failure=4),
+        lambda m: m["scoring"]["counts"][0].update(outcome_and_commuting_check_failures=7),
+        lambda m: m["scoring"]["counts"][2].update(shots=1),
+        lambda m: m["scoring"]["counts"].pop(),
+        lambda m: m["scoring"].update(benchmark="other"),
+        lambda m: [entry.pop("outcome_failures") for entry in m["scoring"]["counts"]],
+        lambda m: m.pop("scoring"),
+    ):
+        portable_results.with_name("manifest.json").write_text(recorded)
+        rewrite(portable_results, change_manifest=change)
+        with pytest.raises(ValueError, match="scor|Failure-class"):
+            plot.read_results(portable_results)
+
+
+@pytest.mark.parametrize("change,match", [
+    (lambda experiment: experiment.pop("benchmark"), "identity is incomplete"),
+    (lambda experiment: experiment.update(benchmark="other"), "identity: benchmark"),
+])
+def test_results_of_another_benchmark_are_refused(portable_results, change, match):
+    """A failure means something else there, so its counts must not be shown as these."""
+    rewrite(portable_results, change_manifest=lambda manifest: change(manifest["experiment"]))
+    with pytest.raises(ValueError, match=match):
+        plot.read_results(portable_results)
+
+
+def test_reference_manifests_validate_against_the_schema():
+    manifests = sorted(plot.REFERENCE_DIR.glob("*/*.manifest.json"))
+    assert plot.BELL_REFERENCE_RESULTS.with_suffix(".manifest.json") in manifests
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    for path in manifests:
+        validator.validate(json.loads(path.read_text(encoding="utf-8")))
+        plot.read_results(path)
+
+
+def test_schema_describes_the_scoring_block(portable_results):
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    manifest = json.loads(portable_results.with_name("manifest.json").read_text())
+    validator.validate(manifest)
+    for change in (
+        lambda m: m.pop("scoring"),
+        lambda m: m["scoring"]["counts"][0].pop("unconverged_outcome_failure"),
+        lambda m: m["scoring"]["counts"][0].pop("outcome_failures"),
+        lambda m: m["scoring"]["counts"][0].update(commuting_check_failures=-1),
+        lambda m: m["scoring"]["counts"][0].update(shots_with_a_reference=1),
+        lambda m: m["scoring"].update(benchmark="other"),
+        lambda m: m["scoring"].update(outcome_observables=[]),
+        lambda m: m["scoring"].update(outcome_mask=[2] * 24),
+        lambda m: m["experiment"].update(benchmark="other"),
+        lambda m: m["experiment"].pop("benchmark"),
+        lambda m: m["execution"].update(checkpoints="other"),
+    ):
+        broken = copy.deepcopy(manifest)
+        change(broken)
+        assert not validator.is_valid(broken)
+
+
+def _printed_by(source, namespace):
+    """What a notebook cell prints when it runs in ``namespace``."""
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        exec(source, namespace)
+    return output.getvalue()
+
+
+def test_published_notebook_prints_and_draws_the_recorded_results(monkeypatch):
+    import matplotlib
+    import matplotlib.pyplot as plt
+    from lightstim.protocols.bb_ppm import BBPPMExperiment
+    from tests.test_bb_ppm_reference import _case
+
+    notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    # The notebook is saved as one run from top to bottom. It prints lines, shows the circuit
+    # diagram as SVG and the figure as PNG.
+    code = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    assert [cell["execution_count"] for cell in code] == list(range(1, len(code) + 1))
+    outputs = [output for cell in code for output in cell["outputs"]]
+    assert {output.get("name", output["output_type"]) for output in outputs} == {
+        "stdout", "execute_result", "display_data"}
+    assert {kind for output in outputs for kind in output.get("data", {})} == {
+        "text/plain", "image/svg+xml", "image/png"}
+    printed = ["".join("".join(output["text"]) for output in cell["outputs"] if output["output_type"] == "stream")
+               for cell in code]
+    printed = [text for text in printed if text]
+    # The circuit built now and its noiseless shots.
+    _, circuit, _ = _case("y1", BBPPMExperiment)
+    assert printed[:2] == [
+        f"{circuit.num_qubits} physical qubits, {circuit.num_ticks} ticks, {circuit.num_detectors} detectors, "
+        f"{circuit.num_observables} observables\n",
+        "p=0 silent: True\n",
+    ]
+    # The result cell prints and draws the recorded results: run it again on them.
+    [ler_cell] = ["".join(cell["source"]) for cell in code if "plt.show()" in "".join(cell["source"])]
+    results = plot.read_results(plot.BELL_REFERENCE_RESULTS)
+    monkeypatch.setattr(plt, "show", lambda: None)
+    with matplotlib.rc_context():
+        assert printed[2:] == [_printed_by(ler_cell, {"results": results})]
+        figure = plt.gcf()
+        [ax] = figure.axes
+        rows = sorted(results["results"], key=lambda row: row["p"])
+        p_values = [row["p"] for row in rows]
+        # One curve on log-log axes, one point per noise point, and no error bars.
+        assert (ax.get_xscale(), ax.get_yscale()) == ("log", "log") and not ax.containers
+        [line] = ax.get_lines()
+        assert list(line.get_xdata()) == p_values
+        assert list(line.get_ydata()) == [row["ler"] for row in rows]
+        assert list(ax.get_xticks()) == p_values
+        plt.close(figure)
+    # Each printed row holds the rate and the counts of its noise point.
+    table = printed[2].splitlines()[2:]
+    assert [line.split()[:2] for line in table] == [[f"{row['p']:.0e}", f"{row['ler']:.3e}"] for row in rows]
+    assert [f"({row['logical_failures']} / {row['shots']:,})" in line for row, line in zip(rows, table)] == [True] * len(rows)
+
+
+def test_result_cell_checks_the_recorded_results_against_the_circuit_it_builds(monkeypatch):
+    """Run the cell that reads the results, with an experiment and a reader that only take notes."""
+    import lightstim.protocols.bb_ppm as protocol
+    from benchmarks.logical_ops.bb_ppm_runner import compiled_plan_sha256
+    from tests.test_bb_ppm_reference import _case
+
+    notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    [source] = ["".join(cell["source"]) for cell in notebook["cells"]
+                if cell["cell_type"] == "code" and "BELL_REFERENCE_RESULTS" in "".join(cell["source"])]
+    experiment, clean, _ = _case("y1")
+    built, read = [], []
+    monkeypatch.setattr(protocol, "BBPPMReferenceExperiment", lambda *args, **kwargs: built.append((args, kwargs))
+                        or SimpleNamespace(plans=experiment.plans, build=lambda: clean))
+    monkeypatch.setattr(plot, "read_results", lambda path, **checks: read.append((path, checks)) or path)
+    exec(source, {"gross": "the code", "sequence": "the sequence", "ROUNDS": 10,
+                  "INITIAL_BASIS": "X", "FINAL_BASIS": "X"})
+    # The reference experiment of the notebook's measurement, and the recorded results of its circuit.
+    assert built == [(("the code", "the sequence"), dict(rounds=10, initial_states="X", final_measure_states="X"))]
+    assert read == [
+        (plot.BELL_REFERENCE_RESULTS, dict(
+            expected_plan_sha256=compiled_plan_sha256(experiment.plans),
+            expected_experiment={"benchmark": "bell_reference",
+                                 "clean_circuit_sha256": hashlib.sha256(str(clean).encode()).hexdigest()})),
+    ]
 
 
 def test_csv_digest_and_manifest_rows_are_both_verified(zero_first_point_results):
@@ -140,11 +296,14 @@ def test_matching_configuration_accepts_tuple_interval(portable_results):
 
 
 def test_partial_run_does_not_invent_missing_points(portable_results):
-    rewrite(portable_results, change_rows=lambda rows: rows.pop(),
-            change_manifest=lambda m: m.update(status="partial"))
+    def stopped(manifest):
+        list_the_rows_as_one_run(manifest)
+        manifest["status"] = "partial"
+
+    rewrite(portable_results, change_rows=lambda rows: rows.pop(), change_manifest=stopped)
     data = plot.read_results(portable_results,
-                             shots_by_p={.0005: 1_000_000, .001: 1_000_000, .002: 100_000})
-    assert len(data["results"]) == 2
+                             shots_by_p={.001: 1_500_000, .002: 40_000, .003: 3_000, .004: 1_000})
+    assert [row["p"] for row in data["results"]] == [.001, .002, .003]
     rewrite(portable_results, change_manifest=lambda m: m.update(status="complete"))
     with pytest.raises(ValueError, match="missing"):
         plot.read_results(portable_results)
@@ -152,7 +311,7 @@ def test_partial_run_does_not_invent_missing_points(portable_results):
 
 def test_csv_sidecar_manifest_supported(portable_results):
     portable_results.with_name("manifest.json").rename(portable_results.with_suffix(".manifest.json"))
-    assert len(plot.read_results(portable_results)["results"]) == 3
+    assert len(plot.read_results(portable_results)["results"]) == 4
 
 
 def test_connected_figure_preserves_zero_and_style(zero_first_point_results):
@@ -166,7 +325,7 @@ def test_connected_figure_preserves_zero_and_style(zero_first_point_results):
     assert len(figure.axes) == 1
     axes = figure.axes[0]
     points = axes.containers[0].lines[0]
-    assert list(points.get_xdata()) == [.0005, .001, .002]
+    assert list(points.get_xdata()) == [.001, .002, .003, .004]
     assert list(points.get_ydata()) == [row["ler"] for row in data["results"]]
     assert points.get_ydata()[0] == 0
     assert points.get_linestyle() == "-"
@@ -207,6 +366,7 @@ def test_linear_noise_axis_and_rendered_tick_spacing(grid):
         assert ax.get_ylabel() == "Logical Error Rate (LER)"
         assert ax.get_legend().get_texts()[0].get_text() == r"$\bar{Y}_{1}$"
         caption, = figure.texts
+        assert "wrong logical check" in caption.get_text()
         assert "two-sided 95% Clopper–Pearson" in caption.get_text()
         bounds = caption.get_window_extent(canvas.get_renderer())
         assert figure.bbox.contains(*bounds.min) and figure.bbox.contains(*bounds.max)
@@ -224,7 +384,7 @@ def test_linear_noise_axis_and_rendered_tick_spacing(grid):
     if grid == "recorded":
         assert [tick.label1.get_text() for tick in ax.xaxis.get_major_ticks()
                 if left <= tick.get_loc() <= right] == [
-            "5 × 10⁻⁴", "1 × 10⁻³", "1.5 × 10⁻³", "2 × 10⁻³",
+            "1 × 10⁻³", "2 × 10⁻³", "3 × 10⁻³", "4 × 10⁻³",
         ]
     ticks = ax.xaxis.get_major_ticks() + ax.xaxis.get_minor_ticks()
     labels = [tick.label1.get_window_extent(canvas.get_renderer()) for tick in ticks
@@ -234,6 +394,23 @@ def test_linear_noise_axis_and_rendered_tick_spacing(grid):
     assert len(labels) >= 2
     assert all(left_box.x1 + 2 < right_box.x0 for left_box, right_box
                in zip(labels, labels[1:]))
+
+
+def test_figures_do_not_need_seaborn():
+    code = """
+import sys
+sys.modules['seaborn'] = None  # importing seaborn now raises ImportError
+from benchmarks.logical_ops import plot_bb_ppm as plot
+assert plot.create_figure(plot.read_results()).axes
+try:
+    import seaborn
+except ImportError:
+    pass
+else:
+    raise AssertionError('seaborn was importable in this check')
+"""
+    subprocess.run([sys.executable, "-c", code], check=True,
+                   cwd=Path(__file__).resolve().parents[1])
 
 
 def test_import_does_not_change_environment_or_import_science_backends():

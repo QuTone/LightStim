@@ -159,8 +159,6 @@ def test_example_uses_multiple_rotations_and_uncomputes_in_reverse_time_order(co
 def test_mixed_pauli_example_records_one_signed_rotation_and_correct_projector(sign):
     # A single shared plan connects the notebook's derivation to its physical
     # experiment. Check the actual projector on entangled reference data too.
-    # The notebook starts with a fresh compiler; cached seed frontiers can
-    # select a different equally valid path for this target.
     compiler = BBPPMCompiler(logical_shift_tableaus())
     target = sign + "IXIIIIZIIIIX"  # +/- X2 Z7 X12
     plan = _check_plan(compiler, target, seed=29)
@@ -370,7 +368,7 @@ def test_search_trace_counts_complete_first_layer_not_only_selected_path(compile
     assert expanded.meeting_pauli == _letters(stim.PauliString(plan.path[-1].after))
 
 
-def test_search_trace_both_sides_cache_and_warmed_initialization(compiler):
+def test_search_trace_both_sides_cache_and_fresh_native_seeds(compiler):
     fresh = BBPPMCompiler(compiler.shift_maps)
     target = "IXIIIIIXXIII"
     plan = fresh.compile(target, prefix="trace")
@@ -408,13 +406,25 @@ def test_search_trace_both_sides_cache_and_warmed_initialization(compiler):
     assert repeated.path == plan.path and repeated.operations == plan.operations
     assert repeated.output == plan.output
 
-    native_total, native_frontier = len(fresh._seed_parents), len(fresh._seed_frontier)
-    assert native_total > len(fresh.native_rotations)
-    warmed = fresh.compile("IXIIIIZIIIIX")
-    assert warmed.search_status == "searched"
-    assert warmed.search_trace[0].native_total == native_total
-    assert warmed.search_trace[0].native_frontier == native_frontier
-    assert warmed.search_trace[0].target_total == 1
+    # The next search starts from the native seeds again, not from the native
+    # layers that this one expanded.
+    assert len(seen["native"]) > len(fresh.native_rotations)
+    following = fresh.compile("IXIIIIZIIIIX")
+    assert following.search_status == "searched"
+    initial = following.search_trace[0]
+    assert initial.native_total == initial.native_frontier == len(fresh.native_rotations)
+    assert initial.target_total == 1
+
+
+@pytest.mark.parametrize("target", [
+    "IXIIIIZIIIIX",  # X2 Z7 X12
+    "IIXZIZIIIIII",  # X3 Z4 Z6
+    "IXIIIIIXIIII",  # X2 X8
+])
+def test_plan_does_not_depend_on_what_the_compiler_searched_before(compiler, target):
+    used = BBPPMCompiler(compiler.shift_maps)
+    used.compile("IXIIIIIXXIII")  # X2 X8 X9
+    assert used.compile(target) == BBPPMCompiler(compiler.shift_maps).compile(target)
 
 
 @pytest.mark.parametrize("target,status", [("-XIIIIIIIIIII", "native"), ("I" * 12, "identity")])

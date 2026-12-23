@@ -1,4 +1,4 @@
-"""BB Pauli frame and compatibility with LightStim's existing noise schedule."""
+"""Classical Pauli frame for BB PPM circuits; frame updates emit no instruction."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -178,6 +178,13 @@ class BBFrameAdapter:
 
     Effective record IDs stay stable. Protocol outcomes alone must be expanded
     with effective_parity before exposure to raw sampled measurements.
+
+    The builder holds the construction buffer of the experiment, which is not
+    its physical circuit: a native round stands there in the tracker's
+    Bell-readout form until ``finalize_native_basis`` restores the physical
+    one. ``circuit`` and ``to_stim_circuit()`` give that buffer. Noise belongs
+    to the circuit that ``BBPPMExperiment.build()`` returns, so
+    ``build_noisy_circuit`` is refused here.
     """
     def __init__(self, builder):
         self._builder = builder
@@ -232,37 +239,37 @@ class BBFrameAdapter:
         return self._call('apply_mid_data_readout', *args, **kwargs)
 
     def apply_pauli_feedback(self, pauli, records, invert=False):
+        """Track a Pauli correction in software; the circuit is left unchanged.
+
+        A tracked correction is not a physical operation and takes no
+        timestep, so it must not decide which qubits idle: noise placement
+        sees physical operations only.
+        """
         self._sync()
-        records = tuple(records)
         self.frame.virtual_feedback(pauli, records, invert)
-        if pauli and (records or invert):
-            # Preserve the historical feedback slot's operated-qubit mask for
-            # MomentIdling. These identities enact no Pauli correction and are
-            # removed after the existing NoiseInjector has consumed the mask.
-            self.circuit.append('I', sorted(pauli), tag='noiseless')
 
     def effective_parity(self, records, constant=False):
         self._sync()
         return unpack(self.frame.effective_parity(records, constant))
+
+    def build_noisy_circuit(self, *args, **kwargs):
+        """Refuse CircuitBuilder's noise entry point for a BB PPM experiment.
+
+        It would put noise into the construction buffer. For a native
+        measurement with a Bell pair the buffer has one more timestep per LPU
+        round than the physical circuit, a CX that the physical circuit does
+        not contain and a second reset of one Bell check qubit. With a
+        logical shift the result would lack the outcome flips that
+        ``inject_noise`` gives the reused readouts. The default model of that
+        method is ``circuit_level``, which a BB PPM experiment refuses.
+        """
+        raise RuntimeError(
+            'The builder of a BB PPM experiment holds its construction buffer, not the '
+            'physical circuit; noise injected there is not the noise of the experiment. '
+            'Use BBPPMExperiment.build_noisy_circuit.')
 
     def finalize(self):
         self._sync()
         # History relations must be exported in the tracker's record basis,
         # before the native Bell-readout map is applied by the caller.
         return self._builder.to_stim_circuit().copy()
-
-
-def strip_frame_activity(circuit):
-    """Remove BB-owned identities after noise placement, or for clean output.
-
-    This BB schedule does not otherwise use I[noiseless] instructions. The
-    identities retain only feedback-slot activity, never an actual correction.
-    """
-    output = stim.Circuit()
-    for instruction in circuit:
-        if isinstance(instruction, stim.CircuitRepeatBlock):
-            output.append(stim.CircuitRepeatBlock(
-                instruction.repeat_count, strip_frame_activity(instruction.body_copy())))
-        elif instruction.name != 'I' or instruction.tag != 'noiseless':
-            output.append(instruction)
-    return output

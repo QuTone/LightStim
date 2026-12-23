@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import stim
 
-from lightstim.noise.config import NoiseConfig
-from lightstim.protocols.bb_ppm import BBPPMExperiment, BBPPMOutcome, BBPPMStep
-from lightstim.qec_code.BB_code.ppm.frame import unpack, strip_frame_activity
+from lightstim.noise.config import NOISE_MODELS, NoiseConfig
+from lightstim.protocols.bb_ppm import BBPPMExperiment, BBPPMOutcome, BBPPMReferenceExperiment, BBPPMStep
+from lightstim.qec_code.BB_code.ppm.frame import unpack
 from lightstim.qec_code.BB_code.ppm.native_round import rewrite_parity
 from lightstim.qec_code.BB_code.ppm.shift import build_tour_de_gross_code, logical_shift_tableaus
 from lightstim.qec_code.BB_code.ppm.lowering import (
@@ -78,6 +78,51 @@ def test_invalid_experiment_options_are_rejected(options):
         BBPPMExperiment(None, [], **options)
 
 
+@pytest.fixture(scope='module')
+def built_for_noise():
+    """One built experiment of each class, to put every noise model on."""
+    experiments = [BBPPMExperiment(None, [BBPPMStep(((1, 'Z'),))], rounds=1),
+                   BBPPMReferenceExperiment(None, [BBPPMStep(((1, 'Z'),))], rounds=1)]
+    return [(experiment, _build(experiment)) for experiment in experiments]
+
+
+@pytest.mark.parametrize('noise_model', NOISE_MODELS)
+def test_every_lightstim_noise_model_can_be_selected(noise_model, built_for_noise):
+    config = NoiseConfig(p_idle=1e-3, p_1q=1e-3, p_2q=1e-3, p_meas=1e-3, p_reset=1e-3)
+    for experiment, clean in built_for_noise:
+        noisy = experiment.build_noisy_circuit(config, noise_model=noise_model)
+        assert noisy.without_noise() == clean and noisy != clean
+        assert noisy.detector_error_model().num_errors > 0
+        # The ideal reference qubits stay without noise under every model.
+        assert all(target.value < experiment.physical_num_qubits for instruction in noisy.flattened()
+                   if stim.gate_data(instruction.name).is_noisy_gate and not stim.gate_data(instruction.name).produces_measurements
+                   for target in instruction.targets_copy() if target.is_qubit_target)
+        # The model given at construction is the default of build_noisy_circuit.
+        assert type(experiment)(None, experiment.ppm_sequence, rounds=1, noise_model=noise_model).noise_model == noise_model
+        chosen, experiment.noise_model = experiment.noise_model, noise_model
+        try:
+            assert experiment.build_noisy_circuit(config) == noisy
+        finally:
+            experiment.noise_model = chosen
+
+
+def test_data_idle_noise_of_the_other_models_covers_the_lpu_edge_qubits(built_for_noise):
+    # The edge qubits are data qubits of the code that a native measurement deforms the gross code into.
+    for experiment, _ in built_for_noise:
+        [native] = experiment._natives.values()
+        noisy = experiment.build_noisy_circuit(NoiseConfig(p_idle=1e-3), noise_model='code_capacity')
+        idle = {target.value for instruction in noisy.flattened() if instruction.name == 'DEPOLARIZE1'
+                for target in instruction.targets_copy()}
+        assert idle == set(experiment.code.data_indices) | set(native.edge_qubits)
+
+
+def test_unknown_noise_model_is_refused(built_for_noise):
+    with pytest.raises(ValueError, match="Unknown LightStim noise model 'no_such_model'"):
+        BBPPMExperiment(None, [BBPPMStep(((1, 'Z'),))], noise_model='no_such_model')
+    with pytest.raises(ValueError, match="Unknown LightStim noise model 'no_such_model'"):
+        built_for_noise[0][0].build_noisy_circuit(NoiseConfig(), noise_model='no_such_model')
+
+
 def test_experiment_requires_steps_and_paper_preset():
     with pytest.raises(TypeError):
         BBPPMExperiment(None, [[(1, 'Z')]])
@@ -110,6 +155,17 @@ def test_precompiled_plan_is_used_without_searching(monkeypatch, mixed_ppm_plan)
     experiment = _experiment([((2, 'X'), (7, 'Z'), (12, 'X'))],
                              plans=[mixed_ppm_plan])
     assert experiment.plans[0] is mixed_ppm_plan
+
+
+def test_plan_does_not_depend_on_earlier_experiments(monkeypatch):
+    # Experiments compile with one shared compiler, as in a notebook session.
+    shared = BBPPMCompiler(logical_shift_tableaus())
+    monkeypatch.setattr('lightstim.qec_code.BB_code.ppm.experiment._gross_compiler',
+                        lambda: shared)
+    _experiment([((2, 'X'), (8, 'X'), (9, 'X'))])
+    target = ((2, 'X'), (7, 'Z'), (12, 'X'))
+    plan, = _experiment([target]).plans
+    assert plan == BBPPMCompiler(logical_shift_tableaus()).compile(target, prefix='ppm0')
 
 
 @pytest.mark.parametrize('case', ['count', 'type', 'target', 'negative_target'])
@@ -192,7 +248,9 @@ def test_precompiled_mixed_ppm_build_preserves_joint_projection(monkeypatch, mix
         assert sim.peek_observable_expectation(logical_product(((12, 'Z'),))) == 0
 
 
-def test_outcome_bit_is_record_parity_not_a_failure_definition():
+def test_outcome_bit_is_the_uncorrected_record_parity():
+    # evaluate() applies no decoding: it is the PPM result for noiseless
+    # records only. tests/test_bb_ppm_reference.py scores the bit under noise.
     samples = np.array([[0, 0, 0], [1, 0, 1], [0, 0, 1]], dtype=bool)
     outcome = BBPPMOutcome(0, ((1, 'Z'),), (0, 2), True)
     assert outcome.evaluate(samples).tolist() == [True, True, False]
@@ -432,27 +490,26 @@ def test_noncommuting_native_sequence_has_expected_random_outcomes():
     assert set(experiment.ppm_outcomes[2].evaluate(raw)) == {False, True}
 
 
-def test_noise_sweep_preserves_frame_slot_activity_and_is_repeatable():
+def test_noise_sweep_injects_into_the_clean_circuit_and_is_repeatable():
     from lightstim.noise.injector import NoiseInjector
+    from tests.test_bb_ppm_idle_noise import _with_flips_before_readouts
 
     experiment = _experiment([((2, 'Z'),)])
-    clean = _build(experiment)
-    schedule = experiment.noise_schedule
-    assert strip_frame_activity(schedule) == clean
-    assert schedule != clean
-    schedule.clear()
-    assert experiment.noise_schedule.num_measurements == clean.num_measurements
+    returned = _build(experiment)
+    assert not any(inst.name == 'I' for inst in returned.flattened())
+    clean = returned.copy()
+    returned.clear()  # build() hands out a copy of the circuit that receives the noise
 
     for p in (0.001, 0.0005):
         config = NoiseConfig(p_1q=p, p_2q=p, p_meas=p, p_reset=p, p_idle=p)
         noisy = experiment.build_noisy_circuit(config)
         assert noisy == experiment.build_noisy_circuit(config)
         assert noisy.without_noise() == clean
-        assert not any(inst.name == 'I' and inst.tag == 'noiseless'
-                       for inst in noisy.flattened())
         noisy.detector_error_model()
-        # Omitting the schedule metadata changes which targets receive idle
-        # noise, even though the omitted identities enact no physical gate.
+        # No hidden schedule: the frame updates leave nothing behind that
+        # could change which targets receive idle noise. The stock model
+        # differs only in the readout whose qubits the shift uses again:
+        # its flip before the measurement is a flip of the outcome here.
         direct = NoiseInjector.from_circuit_level_with_idling(
             config, list(range(clean.num_qubits))).inject_noise(clean)
-        assert direct != noisy
+        assert direct == _with_flips_before_readouts(noisy) != noisy

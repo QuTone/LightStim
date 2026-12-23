@@ -4,6 +4,9 @@ This deliberately uses Relay's detailed API instead of changing the generic
 SimulationPipeline's failure accounting. A logical failure is an observable
 mismatch; an independently checked unsatisfied syndrome is reported separately.
 No result from a completion-ordered subset is published as a final LER.
+
+Every logical qubit is paired with an ideal reference qubit, so that a wrong
+reported bit is a logical failure as well, see ``BENCHMARK_DESCRIPTION``.
 """
 from __future__ import annotations
 
@@ -26,14 +29,31 @@ import time
 import uuid
 
 
+# Table 7 of Tour de gross read as relay-bp arguments, which is an inference,
+# except gamma_dist_interval: the interval of its row for Y1 is (-0.24, 0.66),
+# and this one was chosen for these circuits by a search. docs/api/bb_ppm.md
+# gives the mapping. Every result records its decoder settings in its manifest.
 DEFAULT_DECODER_PARAMS = dict(
-    alpha=0.8, gamma0=0.5, pre_iter=320, num_sets=600, set_max_iter=60,
-    gamma_dist_interval=(-0.1, 0.5), stop_nconv=5,
+    alpha=1.0, gamma0=0.125, pre_iter=80, num_sets=600, set_max_iter=60,
+    gamma_dist_interval=(-0.05, 0.70), stop_nconv=5,
     stopping_criterion="nconv", logging=False, seed=0,
 )
 DEFAULT_P_VALUES = (0.0001, 0.0005, 0.001)
 DEFAULT_OUTPUT = Path(__file__).parent / "results/bb_ppm_results.csv"
 DEFAULT_RUN_DIR = Path(__file__).parent / "results/bb_ppm_run"
+BENCHMARK = "bell_reference"
+BENCHMARK_DESCRIPTION = (
+    "Every logical qubit starts in a Bell pair with an ideal reference qubit "
+    "(BBPPMReferenceExperiment). The observables are the Bell checks that commute "
+    "with the target, as in the Choi-style test of the native measurements, plus the "
+    "reported bit against the reference partner of the target: 23 + 1 for a native "
+    "target. A shot is a logical failure if any of them is mispredicted."
+)
+CLASS_FIELDS = ("outcome_failure", "commuting_check_failure")
+# per_shot: one directory per shot with its correction, about 17 kB on disk.
+# compact: one line per shot in append-only shards, about 0.4 kB; the
+# correction is kept only for a shot that failed or did not converge.
+CHECKPOINTS = ("per_shot", "compact")
 MATRIX_FILES = ("check_matrix.npz", "observable_matrix.npz", "error_priors.npy")
 SAMPLE_FILES = ("detectors.npy", "observables.npy")
 CSV_FIELDS = (
@@ -130,7 +150,7 @@ def available_workers():
 
 
 def normalize_decoder_params(overrides=None):
-    """Validate the modern Relay profile; restore JSON arrays to Rust tuples."""
+    """Return DEFAULT_DECODER_PARAMS with ``overrides`` applied and validated; JSON arrays become tuples."""
     overrides = {} if overrides is None else overrides
     _require(isinstance(overrides, dict) and not set(overrides) - set(DEFAULT_DECODER_PARAMS),
              "Unknown Relay parameter; use the documented detailed-decoder settings")
@@ -245,24 +265,36 @@ def _verify_inputs(source):
     return manifest, H, O, priors, detectors, observables
 
 
-def _prepare_point(clean, point, *, p, shots, seed, point_index, batch_size,
-                   noise_schedule=None):
+def _require_ideal_references(noisy, noise_qubits):
+    """Refuse a noisy circuit in which noise reaches a qubit beyond the physical ones."""
+    import stim
+    for instruction in noisy.flattened():
+        data = stim.gate_data(instruction.name)
+        # A measurement is noisy only if it carries a flip probability.
+        if data.is_noisy_gate and (instruction.gate_args_copy() or not data.produces_measurements):
+            _require(all(target.qubit_value is None or target.qubit_value < noise_qubits
+                         for target in instruction.targets_copy()),
+                     f"{instruction.name} puts noise on a reference qubit")
+
+
+def _prepare_point(clean, point, *, p, shots, seed, point_index, batch_size, noise_qubits):
     import numpy as np
     import scipy.sparse as sparse
     import stim
     from lightstim.noise.config import NoiseConfig
-    from lightstim.noise.injector import NoiseInjector
-    from lightstim.qec_code.BB_code.ppm.frame import strip_frame_activity
+    from lightstim.qec_code.BB_code.ppm.experiment import inject_noise
     source = point / "inputs"
     source.mkdir(parents=True, exist_ok=True)
     config = NoiseConfig(p_1q=p, p_2q=p, p_meas=p, p_reset=p, p_idle=p)
-    schedule = clean if noise_schedule is None else noise_schedule
-    _require(strip_frame_activity(schedule) == clean,
-             "Noise schedule differs from the clean BB circuit")
-    noisy = NoiseInjector.from_circuit_level_with_idling(
-        config, list(range(clean.num_qubits))).inject_noise(schedule)
-    noisy = strip_frame_activity(noisy)
+    # The function that build_noisy_circuit of the experiment calls: idle
+    # locations follow from the physical operations of the clean circuit alone,
+    # on the physical qubits, and a readout whose qubit is used again without a
+    # reset has an outcome flip as its error. The number of physical qubits
+    # comes from campaign.json and not from the circuit, whose ideal reference
+    # qubits would otherwise idle, also in a resumed run.
+    noisy = inject_noise(clean, config, noise_qubits)
     _require(noisy.without_noise() == clean, "Noise injection changed the clean circuit")
+    _require_ideal_references(noisy, noise_qubits)
     _require(stim.Circuit(str(noisy)) == noisy, "Circuit text roundtrip changed a noise argument")
     circuit_bytes = str(noisy).encode("utf-8")
     if (source / "manifest.json").exists():
@@ -320,11 +352,42 @@ def _prepare_point(clean, point, *, p, shots, seed, point_index, batch_size,
     return manifest
 
 
-def decode_one(H, O, priors, syndrome, truth, decoder_params=None):
+def outcome_classes(wrong, scoring):
+    """Split the mispredicted observables of one shot into failure classes.
+
+    ``wrong`` marks the observables whose decoder prediction differs from the
+    sample; any nonzero entry is the headline logical failure. ``scoring``
+    names the outcome observables, whose parity is the reported bit against
+    its reference: ``outcome_failure`` says that the shot reported the wrong
+    result. The tracker also writes that factor into other observables. For a
+    native target the timelike mask is their pattern, so removing it leaves
+    the checks that commute with the target, and ``commuting_check_failure``
+    says that one of those is wrong.
+
+    Both classes are exact if the correction satisfies the syndrome. If it
+    does not, they depend on the records that represent each observable, as
+    the headline does. In Y1 the outcome observable is written with the
+    first round: an unexplained readout error in the last rounds corrupts
+    the reported bit and still counts under the commuting checks alone.
+    """
+    import numpy as np
+    classes = {}
+    if scoring is not None:
+        outcome = bool(wrong[scoring["outcome_observables"]].sum() % 2)
+        classes["outcome_failure"] = outcome
+        if scoring["outcome_mask"] is not None:
+            mask = np.asarray(scoring["outcome_mask"], dtype=np.uint8)
+            classes["commuting_check_failure"] = bool((wrong ^ outcome * mask).any())
+    return classes
+
+
+def decode_one(H, O, priors, syndrome, truth, decoder_params=None, scoring=None):
     """Decode one saved input, independently recomputing Hc and Oc.
 
     This small API also supports paired regression against historical samples;
     it never samples a circuit. Call in a worker for single-thread isolation.
+    ``scoring`` is the block of that name in campaign.json; with it the row
+    also holds the classes of ``outcome_classes``.
     """
     import numpy as np
     import relay_bp
@@ -352,13 +415,13 @@ def decode_one(H, O, priors, syndrome, truth, decoder_params=None):
     row = dict(converged=bool(result.converged), logical_failure=bool(wrong.any()),
                syndrome_residual_weight=int(residual.sum()), wrong_observable_count=int(wrong.sum()),
                total_bp_iterations=iterations, posterior_nonfinite_count=int((~np.isfinite(physical.posterior_ratios)).sum()),
-               decode_seconds=seconds, decode_cpu_seconds=cpu_seconds)
+               decode_seconds=seconds, decode_cpu_seconds=cpu_seconds, **outcome_classes(wrong, scoring))
     payload = dict(correction_packed=np.packbits(correction, bitorder="little"),
                    predicted_observables=predicted_obs, syndrome_residual=residual)
     return row, payload
 
 
-def _worker_init(source, destination, identity, parameters):
+def _worker_init(source, destination, identity, parameters, scoring, compact):
     # The helper has no numerical imports at module scope. A spawned worker
     # sets its environment before importing NumPy, SciPy or the Rayon library.
     for name in ("RAYON_NUM_THREADS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
@@ -374,74 +437,159 @@ def _worker_init(source, destination, identity, parameters):
                    priors=np.load(source / MATRIX_FILES[2], allow_pickle=False),
                    detectors=np.load(source / SAMPLE_FILES[0], mmap_mode="r", allow_pickle=False),
                    observables=np.load(source / SAMPLE_FILES[1], mmap_mode="r", allow_pickle=False),
-                   destination=Path(destination), identity=identity, parameters=parameters)
+                   destination=Path(destination), identity=identity, parameters=parameters,
+                   scoring=scoring, compact=compact)
 
 
 def _worker(shot):
     import numpy as np
     state = _WORKER
     folder = state["destination"] / "per_shot" / f"shot_{shot:06d}"
-    folder.mkdir(parents=True, exist_ok=True)
-    _atomic_json(folder / "running.json", dict(shot_index=shot, pid=os.getpid(), started_utc=_utc()))
+    if not state["compact"]:
+        folder.mkdir(parents=True, exist_ok=True)
+        _atomic_json(folder / "running.json", dict(shot_index=shot, pid=os.getpid(), started_utc=_utc()))
     syndrome = np.unpackbits(state["detectors"][shot], bitorder="little")[:state["H"].shape[0]]
     truth = np.unpackbits(state["observables"][shot], bitorder="little")[:state["O"].shape[0]]
-    row, payload = decode_one(state["H"], state["O"], state["priors"], syndrome, truth, state["parameters"])
+    row, payload = decode_one(state["H"], state["O"], state["priors"], syndrome, truth,
+                              state["parameters"], state["scoring"])
     row["shot_index"] = shot
+    if state["compact"]:
+        # The parent appends the row to its shard. It needs the correction
+        # only as the evidence of a failure or of a missed syndrome.
+        return row, None if row["converged"] and not row["logical_failure"] else payload
     _atomic_npz(folder / "correction.npz", **payload)
     _atomic_json(folder / "complete.json", dict(identity=state["identity"], row=row,
                  payload_sha256=_sha(folder / "correction.npz"), finished_utc=_utc()))
-    return row
+    return row, None
 
 
-def _read_checkpoint(folder, shot, identity, H, O, detectors, observables):
+def _check_flags(row, residual, wrong, scoring):
+    """Compare a saved row with the syndrome residual and the mispredicted observables of its shot."""
+    _require(type(row["converged"]) is bool and row["converged"] == (not residual.any()) and
+             type(row["logical_failure"]) is bool and row["logical_failure"] == bool(wrong.any()) and
+             row["syndrome_residual_weight"] == int(residual.sum()) and
+             row["wrong_observable_count"] == int(wrong.sum()) and
+             {key: row[key] for key in CLASS_FIELDS if key in row} == outcome_classes(wrong, scoring) and
+             all(type(row[key]) is bool for key in CLASS_FIELDS if key in row),
+             "Saved Hc/Oc or result flags changed")
+    _require(math.isfinite(row["decode_cpu_seconds"]) and row["decode_cpu_seconds"] >= 0,
+             "Invalid saved CPU duration")
+
+
+def _check_correction(row, path, shot, H, O, detectors, observables, scoring):
+    """Recompute Hc and Oc from a saved correction and compare the saved row with them."""
     import numpy as np
-    marker = folder / "complete.json"
-    if not marker.exists():
-        return None
-    saved = _read(marker)
-    _require(saved["identity"] == identity and saved["row"]["shot_index"] == shot and
-             saved["payload_sha256"] == _sha(folder / "correction.npz"), "Shot checkpoint identity changed")
-    with np.load(folder / "correction.npz", allow_pickle=False) as payload:
+    with np.load(path, allow_pickle=False) as payload:
         packed = payload["correction_packed"]
         _require(packed.dtype == np.uint8 and packed.shape == ((H.shape[1] + 7) // 8,), "Invalid saved correction")
         correction = np.unpackbits(packed, bitorder="little")[:H.shape[1]]
         obs = np.asarray(O @ correction, dtype=np.uint8).ravel() % 2
         residual = (np.asarray(H @ correction, dtype=np.uint8).ravel() % 2) ^ np.unpackbits(detectors[shot], bitorder="little")[:H.shape[0]]
         wrong = obs ^ np.unpackbits(observables[shot], bitorder="little")[:O.shape[0]]
-        row = saved["row"]
         _require(np.array_equal(obs, payload["predicted_observables"]) and
-                 np.array_equal(residual, payload["syndrome_residual"]) and
-                 type(row["converged"]) is bool and row["converged"] == (not residual.any()) and
-                 type(row["logical_failure"]) is bool and row["logical_failure"] == bool(wrong.any()) and
-                 row["syndrome_residual_weight"] == int(residual.sum()) and
-                 row["wrong_observable_count"] == int(wrong.sum()), "Saved Hc/Oc or result flags changed")
-    _require(math.isfinite(row["decode_cpu_seconds"]) and row["decode_cpu_seconds"] >= 0,
-             "Invalid saved CPU duration")
-    return row
+                 np.array_equal(residual, payload["syndrome_residual"]), "Saved Hc/Oc or result flags changed")
+    _check_flags(row, residual, wrong, scoring)
 
 
-def decode_saved_inputs(source, destination, *, decoder_params=None, workers=None, print_progress=False):
-    """Return (rows, complete, stop_requested) after one prepared spawn-pool run."""
+def _read_checkpoint(folder, shot, identity, H, O, detectors, observables, scoring):
+    marker = folder / "complete.json"
+    if not marker.exists():
+        return None
+    saved = _read(marker)
+    _require(saved["identity"] == identity and saved["row"]["shot_index"] == shot and
+             saved["payload_sha256"] == _sha(folder / "correction.npz"), "Shot checkpoint identity changed")
+    _check_correction(saved["row"], folder / "correction.npz", shot, H, O, detectors, observables, scoring)
+    return saved["row"]
+
+
+def _shard_line(destination, identity, row, payload):
+    """One line of a shard: the row, the digest of its correction if kept, and a digest of both."""
+    digest = None
+    if payload is not None:
+        path = destination / "payloads" / f"shot_{row['shot_index']:06d}.npz"
+        _atomic_npz(path, **payload)
+        digest = _sha(path)
+    record = dict(row=row, payload_sha256=digest)
+    return _canonical(dict(record, sha256=_fingerprint([identity, record]))) + "\n"
+
+
+def _read_shards(destination, shots, identity, H, O, detectors, observables, scoring):
+    """Return the checkpointed rows of a compact run by shot.
+
+    One decoding attempt writes one shard and no later attempt reopens it. A
+    crash can cut its last line short. Such a line has no newline and is
+    ignored, so that shot is decoded again. Every complete line must carry
+    its digest, and a shot must not occur twice.
+    """
+    import numpy as np
+    clean = np.zeros(H.shape[0], dtype=np.uint8), np.zeros(O.shape[0], dtype=np.uint8)
+    done = {}
+    for path in sorted((destination / "shards").glob("rows_*.jsonl")):
+        with path.open("rb") as stream:
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                try:
+                    record = json.loads(line)
+                    digest, row, kept = record.pop("sha256"), record["row"], record["payload_sha256"]
+                    shot = row["shot_index"]
+                    valid = (digest == _fingerprint([identity, record]) and type(shot) is int
+                             and 0 <= shot < shots and shot not in done)
+                except (ValueError, KeyError, TypeError):
+                    valid = False
+                _require(valid, "Shot checkpoint identity changed")
+                if kept is None:
+                    # Without a correction the row can only say that nothing went wrong.
+                    _check_flags(row, *clean, scoring)
+                else:
+                    payload = destination / "payloads" / f"shot_{shot:06d}.npz"
+                    _require(kept == _sha(payload), "Shot checkpoint identity changed")
+                    _check_correction(row, payload, shot, H, O, detectors, observables, scoring)
+                done[shot] = row
+    return done
+
+
+def decode_saved_inputs(source, destination, *, decoder_params=None, workers=None, print_progress=False,
+                        scoring=None, checkpoints="per_shot"):
+    """Return (rows, complete, stop_requested) after one prepared spawn-pool run.
+
+    ``scoring`` is the block of that name in campaign.json; it selects the
+    failure classes that each row records besides the headline.
+
+    ``checkpoints`` selects what a finished shot leaves on disk, see
+    ``CHECKPOINTS``. In both modes a checkpointed shot is not decoded again
+    and an interrupted one is. With ``per_shot`` each worker writes the
+    directory of its shot. With ``compact`` the workers write nothing: this
+    process appends the row to the shard of the attempt and syncs it before
+    it reports progress.
+    """
     source, destination = Path(source), Path(destination)
     parameters = normalize_decoder_params(decoder_params)
     workers = available_workers() if workers is None else workers
     _require(type(workers) is int and 1 <= workers <= available_workers(), "Invalid worker CPU budget")
+    _require(checkpoints in CHECKPOINTS, f"checkpoints must be one of: {', '.join(CHECKPOINTS)}")
+    compact = checkpoints == "compact"
     manifest, H, O, _, detectors, observables = _verify_inputs(source)
     destination.mkdir(parents=True, exist_ok=True)
     with _lock(destination / ".lock"):
         identity = dict(input_manifest_sha256=_sha(source / "manifest.json"),
                         parameters=json.loads(_canonical(parameters)), versions=_versions(),
-                        source_sha256=_sha(__file__), input_hashes=manifest["artifact_hashes"])
+                        source_sha256=_sha(__file__), input_hashes=manifest["artifact_hashes"],
+                        scoring=scoring, checkpoints=checkpoints)
         identity_sha = _fingerprint(identity)
         path = destination / "manifest.json"
         previous = _read(path) if path.exists() else {}
         _require(not previous or previous["identity"] == identity, "Decode configuration changed; use a new run directory")
-        done = {}
-        for shot in range(manifest["shots"]):
-            row = _read_checkpoint(destination / "per_shot" / f"shot_{shot:06d}", shot,
-                                   identity_sha, H, O, detectors, observables)
-            if row is not None:
-                done[shot] = row
+        if compact:
+            done = _read_shards(destination, manifest["shots"], identity_sha, H, O, detectors,
+                                observables, scoring)
+        else:
+            done = {}
+            for shot in range(manifest["shots"]):
+                row = _read_checkpoint(destination / "per_shot" / f"shot_{shot:06d}", shot,
+                                       identity_sha, H, O, detectors, observables, scoring)
+                if row is not None:
+                    done[shot] = row
         if len(done) == manifest["shots"] and previous.get("status") == "complete":
             # Verification is not a new decoding attempt. Keep the published
             # provenance hash stable when no work was required.
@@ -457,11 +605,17 @@ def decode_saved_inputs(source, destination, *, decoder_params=None, workers=Non
                    completed=len(done), attempts=previous.get("attempts", []) + [
                        dict(started_utc=_utc(), worker_processes=workers, threads_per_worker=1, start_method="spawn")])
         _atomic_json(path, run)
+        shard = None
         try:
             if len(done) < manifest["shots"]:
+                if compact:
+                    for name in ("shards", "payloads"):
+                        (destination / name).mkdir(exist_ok=True)
+                    number = len(list((destination / "shards").glob("rows_*.jsonl")))
+                    shard = (destination / "shards" / f"rows_{number:04d}.jsonl").open("x", encoding="utf-8")
                 with ProcessPoolExecutor(max_workers=min(workers, manifest["shots"] - len(done)),
                         mp_context=multiprocessing.get_context("spawn"), initializer=_worker_init,
-                        initargs=(str(source), str(destination), identity_sha, parameters)) as pool:
+                        initargs=(str(source), str(destination), identity_sha, parameters, scoring, compact)) as pool:
                     active = {}
                     exhausted = False
                     last_print = time.monotonic()
@@ -478,10 +632,16 @@ def decode_saved_inputs(source, destination, *, decoder_params=None, workers=Non
                         for future in finished:
                             shot = active.pop(future)
                             try:
-                                done[shot] = future.result()
+                                row, payload = future.result()
+                                if compact:
+                                    shard.write(_shard_line(destination, identity_sha, row, payload))
+                                done[shot] = row
                             except Exception as exc:
                                 errors.append(dict(shot_index=shot, error=repr(exc)))
                                 stop[0] = True
+                        if compact:
+                            shard.flush()
+                            os.fsync(shard.fileno())
                         _atomic_json(destination / "progress.json", dict(updated_utc=_utc(), completed=len(done),
                             total=manifest["shots"], active=len(active), runtime_errors=errors, stop_requested=stop[0]))
                         if print_progress and time.monotonic() - last_print >= 10:
@@ -492,13 +652,16 @@ def decode_saved_inputs(source, destination, *, decoder_params=None, workers=Non
                        updated_utc=_utc(), runtime_errors=errors)
             if errors:
                 run["status"] = "failed"
-            _atomic_json(destination / "shots.json", rows)
+            if not compact:
+                _atomic_json(destination / "shots.json", rows)
             _atomic_json(path, run)
             _verify_inputs(source)
             if errors:
                 raise RuntimeError(f"Decoding failed; saved checkpoints remain resumable: {errors}")
             return rows, run["status"] == "complete", stop[0]
         finally:
+            if shard is not None:
+                shard.close()
             for sig, handler in old_handlers.items():
                 signal.signal(sig, handler)
 
@@ -521,6 +684,79 @@ def summarize(rows, requested):
                 sum_decode_cpu_seconds=math.fsum(r["decode_cpu_seconds"] for r in rows))
 
 
+def summarize_classes(rows):
+    """Count the failure classes that the rows record, in total and by decoder convergence.
+
+    The headline count of ``summarize`` is their union: the outcome failures
+    plus the commuting-check failures minus the shots that are both.
+    """
+    names = [name for name in CLASS_FIELDS if rows and name in rows[0]]
+    counts = {}
+    for name in names:
+        split = Counter(r["converged"] for r in rows if r[name])
+        counts.update({f"{name}s": split[True] + split[False],
+                       f"converged_{name}": split[True], f"unconverged_{name}": split[False]})
+    if len(names) == 2:
+        counts["outcome_and_commuting_check_failures"] = sum(all(r[name] for name in names) for r in rows)
+    return counts
+
+
+def _readout_records(circuit, qubit):
+    """Absolute records of the MX readouts of one qubit."""
+    records, cursor = [], 0
+    for instruction in circuit.flattened():
+        if instruction.name == "MX":
+            records += [cursor + offset for offset, target in enumerate(instruction.targets_copy())
+                        if target.value == qubit]
+        cursor += instruction.num_measurements
+    return records
+
+
+def _scoring(experiment, clean, shots=256):
+    """Facts that campaign.json keeps for noise and scoring, after noiseless self-tests.
+
+    A resumed run reads them back and does not rebuild the experiment. The
+    campaign starts only if the clean circuit scores the reported bit. The bit
+    must equal its reference in every noiseless shot.
+    For a native target, a readout error of any vertex check in every round
+    must also flip the bit and, in the pattern of the timelike mask, the
+    outcome observable, without a detection event. A compiled plan has no
+    such mask and gets the first test alone.
+    """
+    import numpy as np
+    noise_qubits = experiment.physical_num_qubits
+    references = list(experiment.reference_qubits)
+    _require(list(range(noise_qubits)) + references == list(range(clean.num_qubits)),
+             "The physical qubits, then the reference qubits, must be the qubits of the circuit")
+    checks = experiment.logical_checks
+    outcome, mask = checks["outcome_observables"], checks["outcome_mask"]
+    _require(checks["num_observables"] == clean.num_observables and len(set(outcome)) == len(outcome) > 0 and
+             all(type(k) is int and 0 <= k < clean.num_observables for k in outcome) and
+             (mask is None or (len(outcome) == 1 and len(mask) == clean.num_observables and
+                               set(mask) <= {0, 1} and mask[outcome[0]] == 1)),
+             "Invalid outcome observables or timelike mask")
+    samples = clean.compile_sampler(seed=0).sample(shots)
+    reported, reference = experiment.ppm_outcomes[0], experiment.reference_outcomes[0]
+    _require(np.array_equal(reported.evaluate(samples), reference.evaluate(samples)),
+             "Self-test failed: the reported bit differs from its reference without noise")
+    if mask is not None:
+        converter = clean.compile_m2d_converter()
+        vertex = experiment.vertex_check_qubits()
+        _require(len(vertex) > 0, "Self-test failed: the native measurement names no vertex check")
+        for qubit in vertex:
+            records = _readout_records(clean, qubit)
+            flipped = samples.copy()
+            flipped[:, records] ^= True
+            detectors, observables = converter.convert(measurements=flipped, separate_observables=True)
+            _require(len(records) == experiment.rounds and not detectors.any() and
+                     (observables == np.array(mask, dtype=bool)).all() and
+                     (reported.evaluate(flipped) != reference.evaluate(flipped)).all(),
+                     f"Self-test failed: a readout error of check qubit {qubit} in every round must flip "
+                     "the reported bit and the outcome observable without a detection event")
+    return dict(benchmark=BENCHMARK, noise_qubits=noise_qubits, reference_qubits=references,
+                outcome_observables=list(outcome), outcome_mask=mask)
+
+
 def _claim_output(output, campaign):
     """Reserve output ownership before scientific work, including crash recovery."""
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -538,7 +774,7 @@ def _claim_output(output, campaign):
                                         campaign_identity=campaign["identity_sha256"]))
 
 
-def _publish(output, campaign, rows, workers, points):
+def _publish(output, campaign, rows, execution, points, classes):
     # Caller holds the output lock for the complete campaign, including setup.
     _claim_output(output, campaign)
     manifest_path = output.with_suffix(".manifest.json")
@@ -556,8 +792,10 @@ def _publish(output, campaign, rows, workers, points):
         campaign_identity=campaign["identity_sha256"], run_id=campaign["run_id"],
         results_csv=dict(path=output.name, sha256=_sha(output)),
         experiment=campaign["experiment"], resources=campaign["resources"],
+        scoring=dict(campaign["scoring"], description=BENCHMARK_DESCRIPTION,
+                     counts=classes),
         decoder=dict(name="relay-bp", parameters=campaign["identity"]["decoder_params"], version=campaign["identity"]["versions"]["relay-bp"]),
-        execution=dict(worker_processes=workers, threads_per_worker=1, start_method="spawn"),
+        execution=dict(execution, threads_per_worker=1, start_method="spawn"),
         requested_shots_by_p={str(p): n for p, n in zip(campaign["identity"]["p_values"], campaign["identity"]["shots"])},
         sample_seed_policy="SeedSequence([sample_seed, point_index, batch_index]); fresh seed-0 Relay decoder per shot",
         no_outcome_based_stopping=True, points=points, rows=rows, updated_utc=_utc()))
@@ -566,8 +804,16 @@ def _publish(output, campaign, rows, workers, points):
 def run_campaign(*, sequence=None, plans=None, p_values=DEFAULT_P_VALUES, shots=50, workers=None,
                  run_dir=DEFAULT_RUN_DIR, output=DEFAULT_OUTPUT, decoder_params=None, seed=0,
                  rounds=10, initial_states="X", final_measure_states="X", resume=True,
-                 noise_model="circuit_level_with_idling", batch_size=1000, print_progress=False):
-    """Build one BB PPM operation/sequence and run explicit fixed-shot points.
+                 noise_model="circuit_level_with_idling", batch_size=1000, print_progress=False,
+                 checkpoints="per_shot"):
+    """Build one BB PPM and run explicit fixed-shot points.
+
+    ``sequence`` holds a single PPM, read out in the preparation basis, with
+    ``rounds >= 3``. Its reported bit is one of the checks, see
+    ``BENCHMARK_DESCRIPTION``, and the manifest says how often it was wrong.
+
+    ``checkpoints`` is ``per_shot`` or ``compact``, see ``CHECKPOINTS``; once
+    decoding has started, a run directory keeps its mode.
 
     ``plans`` are reused verbatim. Changing scientific settings or source code
     requires a new run directory; changing only the worker budget is allowed.
@@ -576,7 +822,7 @@ def run_campaign(*, sequence=None, plans=None, p_values=DEFAULT_P_VALUES, shots=
     sample streams: choose a new seed for an independent experiment.
     """
     import stim
-    from lightstim.protocols.bb_ppm import BBPPMExperiment, BBPPMStep
+    from lightstim.protocols.bb_ppm import BBPPMReferenceExperiment, BBPPMStep
     from lightstim.qec_code.BB_code.ppm.lowering import Measure, Shift
     parameters = normalize_decoder_params(decoder_params)
     p_values = tuple(float(p) for p in p_values)
@@ -589,12 +835,20 @@ def run_campaign(*, sequence=None, plans=None, p_values=DEFAULT_P_VALUES, shots=
     _require(type(seed) is int and 0 <= seed < 2**64, "Sample seed must be an unsigned 64-bit integer")
     _require(type(batch_size) is int and batch_size > 0, "batch_size must be positive")
     _require(noise_model == "circuit_level_with_idling", "This benchmark preserves circuit_level_with_idling")
+    _require(checkpoints in CHECKPOINTS, f"checkpoints must be one of: {', '.join(CHECKPOINTS)}")
+    # One readout error of a vertex check fires no detector when there is a
+    # single round. With two rounds the two errors fire the same detector, and
+    # only one of them changes the reported bit.
+    _require(type(rounds) is int and rounds >= 3,
+             "The benchmark needs rounds >= 3: with fewer, the Relay adapter cannot represent "
+             "the readout errors that change the reported bit")
     sequence = tuple(sequence) if sequence is not None else (BBPPMStep(((2, "X"), (7, "Z"), (12, "X"))),)
-    experiment = BBPPMExperiment(None, sequence, plans=plans, rounds=rounds,
+    experiment = BBPPMReferenceExperiment(
+        None, sequence, plans=plans, rounds=rounds,
         initial_states=initial_states, final_measure_states=final_measure_states, noise_params=None)
     plan_sha = compiled_plan_sha256(experiment.plans)
     identity = json.loads(_canonical(dict(sequence=[asdict(s) for s in sequence], compiled_plan_sha256=plan_sha,
-        p_values=p_values, shots=counts, rounds=rounds, initial_state=initial_states, final_basis=final_measure_states,
+        benchmark=BENCHMARK, p_values=p_values, shots=counts, rounds=rounds, initial_state=initial_states, final_basis=final_measure_states,
         noise_model=noise_model, noiseless_boundaries=True, rounds_init=1, rounds_final=1, idle_rounds=0,
         decoder_params=parameters, seed=seed, batch_size=batch_size, versions=_versions(), sources=_source_hashes())))
     run_dir, output = Path(run_dir).expanduser().resolve(), Path(output).expanduser().resolve()
@@ -612,45 +866,49 @@ def run_campaign(*, sequence=None, plans=None, p_values=DEFAULT_P_VALUES, shots=
             _require(campaign["identity"] == identity and campaign["clean_sha256"] == _sha(run_dir / "clean.stim"),
                      "Saved clean circuit or campaign identity changed")
             clean = stim.Circuit.from_file(run_dir / "clean.stim")
-            _require(campaign["noise_schedule_sha256"] == _sha(run_dir / "noise_schedule.stim"),
-                     "Saved BB noise schedule changed")
-            noise_schedule = stim.Circuit.from_file(run_dir / "noise_schedule.stim")
+            saved = campaign["scoring"]
+            _require(saved["benchmark"] == BENCHMARK and list(range(saved["noise_qubits"])) +
+                     saved["reference_qubits"] == list(range(clean.num_qubits)),
+                     "Saved scoring facts do not fit the saved clean circuit")
         else:
             clean = experiment.build()
-            noise_schedule = experiment.noise_schedule
             _require(clean.num_observables > 0 and clean.detector_error_model().num_errors == 0,
                      "Clean BB PPM circuit has no evaluation observables or is not silent")
             _require(not clean.compile_detector_sampler(seed=0).sample(8, append_observables=True).any(),
                      "Noiseless detector/observable check failed")
+            scoring = _scoring(experiment, clean)
             (run_dir / "clean.stim").write_bytes(str(clean).encode("utf-8"))
-            (run_dir / "noise_schedule.stim").write_bytes(str(noise_schedule).encode("utf-8"))
             _require(stim.Circuit.from_file(run_dir / "clean.stim") == clean, "Clean circuit roundtrip failed")
             clean_sha = _sha(run_dir / "clean.stim")
             label = "; ".join(" ".join(f"{letter}{q}" for q, letter in step.targets) for step in sequence)
             campaign = dict(identity=identity, identity_sha256=_fingerprint(identity), run_id=uuid.uuid4().hex,
-                clean_sha256=clean_sha, noise_schedule_sha256=_sha(run_dir / "noise_schedule.stim"),
-                experiment=dict(target=label, compiled_plan_sha256=plan_sha,
+                clean_sha256=clean_sha, scoring=scoring,
+                experiment=dict(target=label, benchmark=BENCHMARK, compiled_plan_sha256=plan_sha,
                     clean_circuit_sha256=clean_sha, noise_model=noise_model, rounds=rounds,
                     initial_state=initial_states, final_basis=final_measure_states,
                     measurement_instructions=sum(isinstance(op, Measure) for plan in experiment.plans
                                                  for op in getattr(plan, "operations", ())),
                     shift_instructions=sum(isinstance(op, Shift) for plan in experiment.plans
                                            for op in getattr(plan, "operations", ()))),
-                resources=dict(sequence=label, physical_qubits=clean.num_qubits, ticks=clean.num_ticks,
+                resources=dict(sequence=label, physical_qubits=scoring["noise_qubits"],
+                    reference_qubits=len(scoring["reference_qubits"]), ticks=clean.num_ticks,
                     detectors=clean.num_detectors, observables=clean.num_observables, p0_silent=True,
                     plan_sha256=plan_sha, circuit_sha256=clean_sha))
             _atomic_json(campaign_path, campaign)
         _claim_output(output, campaign)
-        rows, points = [], []
+        scoring = campaign["scoring"]
+        execution = dict(worker_processes=workers, checkpoints=checkpoints)
+        rows, points, classes = [], [], []
         if _read(output.with_suffix(".manifest.json"))["status"] == "preparing":
-            _publish(output, campaign, rows, workers, points)
+            _publish(output, campaign, rows, execution, points, classes)
         for index, (p, n) in enumerate(zip(p_values, counts)):
             point = run_dir / f"point_{index:03d}"
             point.mkdir(exist_ok=True)
             _prepare_point(clean, point, p=p, shots=n, seed=seed, point_index=index,
-                           batch_size=batch_size, noise_schedule=noise_schedule)
+                           batch_size=batch_size, noise_qubits=scoring["noise_qubits"])
             decoded, complete, stopped = decode_saved_inputs(point / "inputs", point / "decoding",
-                decoder_params=parameters, workers=workers, print_progress=print_progress)
+                decoder_params=parameters, workers=workers, print_progress=print_progress, scoring=scoring,
+                checkpoints=checkpoints)
             if not complete:
                 if print_progress:
                     print("Paused; resume the same run directory to finish the fixed sample count.", flush=True)
@@ -661,9 +919,13 @@ def run_campaign(*, sequence=None, plans=None, p_values=DEFAULT_P_VALUES, shots=
             points.append(dict(p=p, source_manifest_sha256=source_sha, decoder_manifest_sha256=decode_sha,
                                source_manifest=os.path.relpath(point / "inputs/manifest.json", output.parent),
                                decoder_manifest=os.path.relpath(point / "decoding/manifest.json", output.parent)))
-            _publish(output, campaign, rows, workers, points)
+            classes.append(dict(p=p, shots=n, **summarize_classes(decoded)))
+            _publish(output, campaign, rows, execution, points, classes)
             if print_progress:
-                print(f"p={p:g}: completed {n} shots, {row['logical_failures']} observable errors, {row['nonconverged']} nonconverged", flush=True)
+                split = ", ".join(f"{classes[-1][name + 's']} {name.replace('_', ' ')}s"
+                                  for name in CLASS_FIELDS if name + "s" in classes[-1])
+                print(f"p={p:g}: completed {n} shots, {row['logical_failures']} observable errors"
+                      f"{split and f' ({split})'}, {row['nonconverged']} nonconverged", flush=True)
             if stopped:
                 break
         return rows

@@ -3,15 +3,20 @@
 This module builds the auxiliary graph and the *physical* controlled-P circuit.
 It deliberately emits neither DETECTOR nor OBSERVABLE_INCLUDE instructions.
 Feed the preparation, measurement and gauge-out boundaries to CircuitBuilder
-and SyndromeTracker.  In particular, prepare the Bell pair outside the syndrome
-measurement block: its two individual readouts are gauge outcomes, whose parity
+and SyndromeTracker.  In particular, keep the Bell-pair preparation apart from
+the syndrome measurement block, although it shares the tick of that block's
+first gate layer: its two individual readouts are gauge outcomes, whose parity
 measures one check.
 
 The graph, reduced cycle basis, and measurement protocol follow arXiv:2506.03094.
 The deterministic scheduler below follows the five graph-coloring stages in
-Appendix A.5, retaining the BB CNOT order.  It is a validated implementation of
+Appendix A.5, retaining the BB CNOT order, and like A.5 it resets each check
+qubit as late and reads it out as early as possible, in the timesteps next to
+its first and its last gate.  It is a validated implementation of
 those ordering constraints, not a claim to reproduce the authors' unpublished
-edge-color assignment or their quoted 12-timestep optimized schedule.
+edge-color assignment.  The 12 timesteps per cycle quoted there are the result
+of that graph coloring ("simple but sub-optimal"); the paper's
+integer-programming schedule, 9C+b timesteps for C cycles, is not implemented.
 """
 
 from __future__ import annotations
@@ -159,22 +164,69 @@ class NativeMeasurement:
     construction: NativeConstructionMetadata
 
     @property
-    def round_circuit(self) -> stim.Circuit:
-        """Standalone raw physical round; use separated phases with the tracker."""
+    def sequential_round_circuit(self) -> stim.Circuit:
+        """The round with every reset before its first gate layer and every readout after its last.
+
+        The tracker builds the checks of a round on this form. Its gates and the
+        order of its readouts are those of ``round_circuit``, the physical round.
+        """
         c = stim.Circuit()
         for basis in ("X", "Z"):
             qs = [q for q, b in self.round_reset_bases.items() if b == basis]
             if qs:
                 c.append("RX" if basis == "X" else "R", qs)
         c.append("TICK", tag="SE_start")
+        # No tick of its own for the Bell CNOT: _schedule keeps the first gate
+        # layer free of both Bell check qubits, so they would only idle in it.
         c += self.bell_prepare_circuit
-        if len(self.bell_prepare_circuit):
-            c.append("TICK")
         c += self.syndrome_circuit
         return c
 
+    @property
+    def round_circuit(self) -> stim.Circuit:
+        """Standalone raw physical round; use separated phases with the tracker.
+
+        App. A.5 initializes and measures check qubits "as late as possible and
+        as early as possible": each check qubit is reset in the timestep before
+        its first gate and read out in the timestep after its last one. The
+        round keeps the timesteps of ``sequential_round_circuit``, and its
+        readouts follow ``syndrome_qubits``, which lists the check qubits by the
+        layer of their last gate.
+        """
+        moments, ticks = [[]], []
+        for ins in self.sequential_round_circuit:
+            if ins.name == "TICK":
+                ticks.append(ins)
+                moments.append([])
+            else:
+                moments[-1].append(ins)
+        resets, gates, (readout,) = moments[0], moments[1:-1], moments[-1]
+        first, last = {}, {}
+        for t, moment in enumerate(gates, start=1):
+            for ins in moment:
+                for target in ins.targets_copy():
+                    first.setdefault(target.value, t)
+                    last[target.value] = t
+        c, order = stim.Circuit(), []
+        for t in range(len(moments)):
+            for ins in gates[t - 1] if 1 <= t <= len(gates) else ():
+                c.append(ins)
+            for ins in resets:
+                qs = [x.value for x in ins.targets_copy() if first.get(x.value, 1) == t + 1]
+                if qs:
+                    c.append(ins.name, qs, tag=ins.tag)
+            qs = [x.value for x in readout.targets_copy() if last.get(x.value, len(gates)) == t - 1]
+            if qs:
+                c.append(readout.name, qs, tag=readout.tag)
+                order += qs
+            if t < len(ticks):
+                c.append(ticks[t])
+        if tuple(order) != self.syndrome_qubits:
+            raise ValueError("syndrome_qubits must list the check qubits in the order of their readouts")
+        return c
+
     def validate(self) -> None:
-        """Check commutation, target product, collisions and actual readout flows."""
+        """Check commutation, target product, collisions, couplers and readout flows."""
         for a, b in combinations(self.checks, 2):
             if not a.pauli.commutes(b.pauli):
                 raise ValueError(f"Noncommuting checks: {a.name}, {b.name}")
@@ -184,10 +236,29 @@ class NativeMeasurement:
                 product *= check.pauli
         if product != self.target_pauli:
             raise ValueError("The vertex product is not the requested logical Pauli")
-        for layer in self.gate_layers:
+        for t, layer in enumerate(self.gate_layers):
             used = [q for _, a, b in layer for q in (a, b)]
             if len(set(used)) != len(used):
                 raise ValueError("Two scheduled gates use the same qubit")
+            # round_circuit emits the Bell CNOT in the tick of the first layer.
+            if t == 0 and set(used) & {q for pair in self.bell_pairs for q in pair}:
+                raise ValueError("The first gate layer uses a Bell check qubit")
+        # A degree bound per mode cannot see a coupling that a mode moved to
+        # another check qubit, so hold every emitted two-qubit gate, Bell
+        # preparation included, against the one mode-independent coupler map.
+        pairs = {frozenset(pair) for pair in self.bell_pairs}
+        pairs |= {frozenset((a, b)) for layer in self.gate_layers for _, a, b in layer}
+        # The physical round has the same gates as its sequential form.
+        for ins in self.prepare_circuit + self.sequential_round_circuit + self.gaugeout_circuit:
+            if stim.gate_data(ins.name).is_two_qubit_gate:
+                qs = [target.value for target in ins.targets_copy()]
+                pairs.update(map(frozenset, zip(qs[::2], qs[1::2])))
+        stray = pairs - lpu_coupler_graph(self.construction.data_sites,
+                                          self.construction.bb_check_sites,
+                                          self.all_lpu_qubits[0])
+        if stray:
+            raise ValueError("Couplings outside the fixed LPU coupler map: "
+                             f"{sorted(map(sorted, stray))}")
         # Full signed back-propagation verifies even the Bell-pair parity.
         small_unitary = stim.Tableau.from_circuit(
             self.bell_prepare_circuit + self.syndrome_circuit,
@@ -207,6 +278,9 @@ class NativeMeasurement:
                 measured[q] = "I"
             if measured != check.pauli:
                 raise ValueError(f"Circuit does not measure check {check.name}")
+        # The physical round moves each reset and readout next to the gates of
+        # its check qubit; its readouts must follow syndrome_qubits.
+        self.round_circuit
 
 
 def _gross_checks(data: Mapping[Site, int], n: int):
@@ -276,6 +350,9 @@ def _graph():
              ("R", 1, 0), ("R", 4, 4), ("L", 8, 0), ("R", 9, 0),
              ("R", 0, 5), ("L", 3, 4), ("L", 1, 1))
     edges += [tuple(sorted((a, b))) for a, b in zip(upper, lower)]
+    if any(merged in edge for edge in edges[36:]):
+        # Its two check qubits are wired to the edges of one half graph each.
+        raise ValueError("The merged vertex must have no bridge edge")
     # Reduced cycles explicitly listed in A.3. The closing vertex is implicit.
     lcycles = [
         (("L", 4, 0), ("R", 3, 2), ("R", 3, 1), ("L", 5, 0)),
@@ -301,6 +378,68 @@ def _graph():
     verts = tuple(dict.fromkeys(canon(q) for q in lv + rv))
     return (lv, rv, verts, tuple(edges), tuple(cycles), edge_checks, merged,
             canon, tuple(cycle_paths))
+
+
+def _index_maps(data_index, bb_check_indices, ancilla_start):
+    """Qubit indices of the paper's data and BB check sites, with defaults.
+
+    They must not collide with each other or with the 90 LPU qubits that
+    start at ``ancilla_start``.
+    """
+    data = dict(data_index) if data_index is not None else {
+        (s, i, j): (0 if s == "L" else 72) + i * 6 + j
+        for s in "LR" for i in range(12) for j in range(6)}
+    bb_ids = dict(bb_check_indices) if bb_check_indices is not None else {
+        (s, i, j): (144 if s == "X" else 216) + i * 6 + j
+        for s in "XZ" for i in range(12) for j in range(6)}
+    if set(data) != {(s, i, j) for s in "LR" for i in range(12) for j in range(6)}:
+        raise ValueError("data_index must map all 144 paper data sites")
+    if set(bb_ids) != {(s, i, j) for s in "XZ" for i in range(12) for j in range(6)}:
+        raise ValueError("bb_check_indices must map all 144 paper check sites")
+    used = [*data.values(), *bb_ids.values(), *range(ancilla_start, ancilla_start + 90)]
+    if min(used) < 0 or len(set(used)) != len(used):
+        raise ValueError("Data, BB checks and LPU indices must be distinct nonnegative integers")
+    return data, bb_ids
+
+
+def lpu_coupler_graph(
+    data_index: Mapping[Site, int] | None = None,
+    bb_check_indices: Mapping[Site, int] | None = None,
+    ancilla_start: int = 288,
+) -> frozenset[frozenset[int]]:
+    """The one physical coupler map that all 15 native measurements share.
+
+    Unordered qubit pairs in the index conventions of
+    ``build_native_measurement``, independent of the measured Pauli. It is
+    derived from the graph alone, not from any measurement's gates, so that
+    ``NativeMeasurement.validate`` can hold every mode against it. The 1156
+    couplers have maximum degree seven and reproduce the Fig. 5(b) census.
+    """
+    data, bb_ids = _index_maps(data_index, bb_check_indices, ancilla_start)
+    lv, rv, vertices, edges, cycles, edge_owners, merged, canon, _ = _graph()
+    edge_ids = {e: ancilla_start + e for e in range(47)}
+    vertex_ids = {q: ancilla_start + 47 + v for v, q in enumerate(vertices)}
+    bell_left, bell_right = vertex_ids[merged], ancilla_start + 89
+    pairs = {(bell_left, bell_right)}
+    for key, check in _gross_checks(data, max(data.values()) + 1).items():
+        pairs.update((bb_ids[key], q) for q in check.pauli_indices())
+    # A vertex check qubit reaches its own site (X port) and the dual site
+    # (Z port). The two sites of the merged vertex, Y1 and Y7 in Fig. 5(a),
+    # are dual to each other; the figure gives one of them, with the edges of
+    # one half graph, to each Bell check qubit.
+    for q in lv + rv:
+        if canon(q) != merged:
+            pairs.update((vertex_ids[q], data[site]) for site in (q, _dual(q)))
+    pairs.update({(bell_left, data[merged]), (bell_right, data[_dual(merged)])})
+    for e, edge in enumerate(edges):
+        for q in edge:
+            pairs.add((edge_ids[e], bell_right if q == merged and e >= 18 else vertex_ids[q]))
+    for half, owners in enumerate(edge_owners):
+        for local, zx_owners in enumerate(owners):
+            pairs.update((edge_ids[18 * half + local], bb_ids[key]) for key in zx_owners)
+    for c, cycle in enumerate(cycles):
+        pairs.update((ancilla_start + 70 + c, edge_ids[e]) for e in cycle)
+    return frozenset(map(frozenset, pairs))
 
 
 def _edge_colors(items):
@@ -461,27 +600,17 @@ def build_native_measurement(
     ``data_index`` keys are ("L"|"R", x, y), 0<=x<12, 0<=y<6;
     ``bb_check_indices`` uses ("X"|"Z", x, y). Defaults place the 144
     data qubits before 144 BB check ancillas.  Ninety fixed LPU qubits start
-    at ``ancilla_start``; subsets are activated for half-LPU measurements.
+    at ``ancilla_start``; half-LPU measurements activate subsets of them and
+    never rewire them, so the merged vertex stays split over its two check
+    qubits as in the full LPU.
     """
     if p1 not in "IXYZ" or len(p1) != 1 or p7 not in "IXYZ" or len(p7) != 1:
         raise ValueError("p1 and p7 must be I, X, Y or Z")
     if p1 == p7 == "I":
         raise ValueError("Identity is not a native measurement instruction")
-    data = dict(data_index) if data_index is not None else {
-        (s, i, j): (0 if s == "L" else 72) + i * 6 + j
-        for s in "LR" for i in range(12) for j in range(6)}
-    bb_ids = dict(bb_check_indices) if bb_check_indices is not None else {
-        (s, i, j): (144 if s == "X" else 216) + i * 6 + j
-        for s in "XZ" for i in range(12) for j in range(6)}
-    if set(data) != {(s, i, j) for s in "LR" for i in range(12) for j in range(6)}:
-        raise ValueError("data_index must map all 144 paper data sites")
-    if set(bb_ids) != {(s, i, j) for s in "XZ" for i in range(12) for j in range(6)}:
-        raise ValueError("bb_check_indices must map all 144 paper check sites")
+    data, bb_ids = _index_maps(data_index, bb_check_indices, ancilla_start)
     all_lpu = tuple(range(ancilla_start, ancilla_start + 90))
-    used = list(data.values()) + list(bb_ids.values()) + list(all_lpu)
-    if min(used) < 0 or len(set(used)) != len(used):
-        raise ValueError("Data, BB checks and LPU indices must be distinct nonnegative integers")
-    n = max(used) + 1
+    n = max(*data.values(), *bb_ids.values(), *all_lpu) + 1
     lv, rv, vertices, edges, cycles, edge_owners, merged, canon, cycle_paths = _graph()
     x1, z1 = p1 in "XY", p1 in "ZY"
     x7, z7 = p7 in "XY", p7 in "ZY"
@@ -543,17 +672,24 @@ def build_native_measurement(
             p[edge_ids[e]] = "X"
         anc = vertex_ids[v]
         if vertices[v] == merged:
-            # Figure 5 Bell check: halves use their own incident graph edges
-            # and one physical overlap site, so neither ancilla has degree 8.
+            # Figure 5(a) wires v_Bell the same way in all 15 modes: check
+            # qubit ``anc`` to the G_l edges and the Y1 site x^4 R,
+            # ``bell_other`` to the G_r edges and the Y7 site x^9 y L. A mode
+            # never moves a coupling to the other check qubit. Half-LPU l
+            # reaches Z7 on the Y7 site and half-LPU r reaches Z1 on the Y1
+            # site, so these still need the Bell pair; only X1 and X7 alone
+            # fit on one check qubit.
             left = {edge_ids[e]: "X" for e in incident if e < 18}
             right = {edge_ids[e]: "X" for e in incident if e >= 18}
             for q, basis in _support(ports[v]).items():
                 (left if q == data[merged] else right)[q] = basis
-            if active_l and active_r:
+            if left and right:
                 ancillas, parts = (anc, bell_other), (left, right)
                 bell_pairs.append(ancillas)
+            elif left:
+                ancillas, parts = (anc,), (left,)
             else:
-                ancillas, parts = (anc,), (_support(p),)
+                ancillas, parts = (bell_other,), (right,)
         else:
             ancillas, parts = (anc,), (_support(p),)
         checks.append(NativeCheck(f"v_{v}", "vertex", p, ancillas, parts))
@@ -568,11 +704,17 @@ def build_native_measurement(
     reset = {q: "X" for check in checks for q in check.ancillas}
     for a, b in bell_pairs:
         reset[b] = "Z"
-    syn_qubits = tuple(reset)
     bell = stim.Circuit()
     for a, b in bell_pairs:
         bell.append("CX", [a, b])
     layers = _schedule(checks, data, bb_ids, {edge_ids[e] for e in ee}, bell_pairs)
+    # A check qubit is read out right after its last gate (round_circuit), so
+    # the readouts, and with them the records of a round, follow that layer.
+    last_layer = {q: 0 for pair in bell_pairs for q in pair}
+    for t, layer in enumerate(layers):
+        last_layer.update((a, t) for _, a, _ in layer)
+    position = {q: i for i, q in enumerate(reset)}
+    syn_qubits = tuple(sorted(reset, key=lambda q: (last_layer.get(q, len(layers)), position[q])))
     syndrome = stim.Circuit()
     for layer in layers:
         for gate in ("CX", "CY", "CZ"):

@@ -107,12 +107,20 @@ class BasicShiftRecipe:
                                 remap_pairs(self.first_pairs), remap_pairs(self.second_pairs))
 
     def transfer_circuit(self, *, reset_targets: bool = True) -> stim.Circuit:
-        """Reference circuit including ideal classical updates of vacated X frames.
+        """Functional reference for the action of the two transfers; not a schedule.
 
-        The record-controlled X operations are tagged noiseless because they
-        represent tracked Pauli-frame updates, not extra physical gates.
-        A protocol must still propagate these frames in its own tracker.
-        Optional initial reset is preparation, outside the six transfer steps.
+        Use it to check on a noiseless simulator what the transfers do to a
+        state. It does not say when anything happens and must not be given to
+        a noise injector. The optional reset of the destinations stands in
+        the moment of the first CX layer. The X correction of each vacated
+        qubit, which an experiment tracks in software and never applies, is
+        written here as a record-controlled gate, tagged noiseless so that a
+        simulator treats it as ideal. ``check_one_operation_per_timestep``
+        refuses the circuit.
+
+        ``BBPPMExperiment`` does not call this method. It emits the same
+        pairs as a schedule of seven timesteps (reset, CX, CX, readout, CX,
+        CX, readout) and keeps the corrections in its classical Pauli frame.
         No DETECTOR or OBSERVABLE_INCLUDE is inserted here.
         """
         circuit = stim.Circuit()
@@ -131,6 +139,11 @@ def two_cnot_transfer_circuit(pairs, *, clear_vacated_frame: bool = True) -> sti
     A noisy outcome 1 leaves a known X frame on the vacated qubit; the
     feedback below clears that frame before it is reused as a destination.
     This is distinct from one-CNOT X-measurement teleportation.
+
+    Like ``BasicShiftRecipe.transfer_circuit`` this is a functional reference
+    and not a schedule: the feedback is a record-controlled gate tagged
+    noiseless, which stands for a correction tracked in software. Pass
+    ``clear_vacated_frame=False`` for the physical operations alone.
     """
     pairs = tuple(pairs)
     occupied = [q for pair in pairs for q in pair]

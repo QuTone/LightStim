@@ -1,7 +1,7 @@
 """Read, validate, and plot recorded BB PPM results without running experiments.
 
 The CSV contains completed fixed-size cohorts. Its adjacent JSON manifest binds
-the table to an experiment and records the provenance of the original archive.
+the table to an experiment and records its provenance.
 This module does not sample, decode, manage processes, or write Notebooks.
 Importing it changes neither thread settings nor plotting defaults.
 
@@ -19,7 +19,9 @@ from pathlib import Path
 import re
 
 
-DEFAULT_RESULTS = Path(__file__).parent / "reference" / "bb_ppm" / "y1_large_20261124" / "results.csv"
+REFERENCE_DIR = Path(__file__).parent / "reference" / "bb_ppm"
+# Y1 with ten rounds, sampled in eight runs and merged with merge_bb_ppm.
+BELL_REFERENCE_RESULTS = REFERENCE_DIR / "y1_bell_reference_20261221" / "results.csv"
 SUPERSCRIPTS = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 COUNT_FIELDS = (
     "shots", "logical_failures", "nonconverged", "converged_correct",
@@ -31,6 +33,8 @@ FLOAT_FIELDS = (
     "ler_95_one_sided_upper", "nonconvergence_rate", "sum_decode_cpu_seconds",
 )
 HASH_FIELDS = ("source_manifest_sha256", "decoder_manifest_sha256")
+BENCHMARK = "bell_reference"  # What a failure is, see bb_ppm_runner.BENCHMARK_DESCRIPTION.
+CLASS_COLUMNS = {"outcome_failure": "Outcome failures", "commuting_check_failure": "Commuting-check failures"}
 CSV_FIELDS = (
     "p", *COUNT_FIELDS, "ler", "ler_95_exact_two_sided_low",
     "ler_95_exact_two_sided_high", "ler_95_one_sided_upper",
@@ -65,10 +69,21 @@ def _budgets(values):
     return result
 
 
-def _validate_rows(rows):
-    """Validate count identities and recompute exact fixed-N binomial intervals."""
+def _rates(n, k, nonconverged):
+    """Rates of ``k`` failures and ``nonconverged`` decodes in ``n`` shots, with exact 95% intervals."""
     from scipy.stats import beta
 
+    return {
+        "ler": k / n,
+        "nonconvergence_rate": nonconverged / n,
+        "ler_95_exact_two_sided_low": 0.0 if k == 0 else float(beta.ppf(.025, k, n-k+1)),
+        "ler_95_exact_two_sided_high": 1.0 if k == n else float(beta.ppf(.975, k+1, n-k)),
+        "ler_95_one_sided_upper": 1.0 if k == n else float(beta.ppf(.95, k+1, n-k)),
+    }
+
+
+def _validate_rows(rows):
+    """Validate count identities and recompute exact fixed-N binomial intervals."""
     seen = set()
     for row in rows:
         for key in COUNT_FIELDS:
@@ -85,14 +100,7 @@ def _validate_rows(rows):
         if (cc + cw + uc + uw != n or cw + uw != k
                 or uc + uw != row["nonconverged"]):
             raise ValueError("Logical-failure and convergence counts are inconsistent.")
-        expected = {
-            "ler": k / n,
-            "nonconvergence_rate": (uc + uw) / n,
-            "ler_95_exact_two_sided_low": 0.0 if k == 0 else beta.ppf(.025, k, n-k+1),
-            "ler_95_exact_two_sided_high": 1.0 if k == n else beta.ppf(.975, k+1, n-k),
-            "ler_95_one_sided_upper": 1.0 if k == n else beta.ppf(.95, k+1, n-k),
-        }
-        for key, value in expected.items():
+        for key, value in _rates(n, k, uc + uw).items():
             if not 0 <= row[key] <= 1 or not math.isclose(
                     row[key], value, rel_tol=1e-10, abs_tol=1e-14):
                 raise ValueError(f"Count-derived rate or exact confidence interval differs: {key}.")
@@ -102,7 +110,57 @@ def _validate_rows(rows):
             _check_hash(row[key], key)
 
 
-def read_results(results_path=DEFAULT_RESULTS, *, manifest_path=None,
+def _run_hash(hashes):
+    """The hash of a single run, or for several runs the SHA256 of their hashes, one per line."""
+    return hashes[0] if len(hashes) == 1 else _sha256("".join(f"{value}\n" for value in hashes).encode())
+
+
+def _validate_runs(points, rows):
+    """Check the rows of merge_bb_ppm against the runs that ``points`` lists; a single run lists no counts there."""
+    if not any("shots" in point for point in points):
+        return
+    try:
+        consistent = {point["p"] for point in points} == {row["p"] for row in rows}
+        for row in rows:
+            runs = [point for point in points if point["p"] == row["p"]]
+            consistent &= (
+                len({(run["seed"], run["point_index"]) for run in runs}) == len(runs)
+                and all(sum(run[key] for run in runs) == row[key] for key in COUNT_FIELDS)
+                and all(_run_hash([run[key] for run in runs]) == row[key] for key in HASH_FIELDS))
+    except KeyError:
+        consistent = False
+    if not consistent:
+        raise ValueError("The merged rows differ from the runs listed in points.")
+
+
+def _failure_classes(manifest, rows):
+    """Return the per-class failure counts of a scoring block by noise point, checked against the rows."""
+    scoring = manifest.get("scoring")
+    if scoring is None:
+        raise ValueError("The manifest does not record how the reported bit was scored.")
+    classes = {entry["p"]: entry for entry in scoring["counts"]}
+    if (scoring.get("benchmark") != BENCHMARK or len(classes) != len(scoring["counts"])
+            or set(classes) != {row["p"] for row in rows}):
+        raise ValueError("The scoring block differs from the recorded experiment or noise points.")
+    for row in rows:
+        entry = classes[row["p"]]
+        names = [name for name in CLASS_COLUMNS if f"{name}s" in entry]
+        if "outcome_failure" not in names:
+            raise ValueError("The manifest does not record how the reported bit was scored.")
+        counted = [entry[key] for name in names
+                   for key in (f"{name}s", f"converged_{name}", f"unconverged_{name}")]
+        both = entry.get("outcome_and_commuting_check_failures", 0)
+        if (entry["shots"] != row["shots"] or any(type(n) is not int or n < 0 for n in (*counted, both))
+                or any(entry[f"{name}s"] != entry[f"converged_{name}"] + entry[f"unconverged_{name}"]
+                       or entry[f"converged_{name}"] > row["converged_logical_failure"]
+                       or entry[f"unconverged_{name}"] > row["unconverged_logical_failure"] for name in names)
+                # The headline counts a shot that fails in either class once.
+                or (len(names) == 2 and sum(entry[f"{name}s"] for name in names) - both != row["logical_failures"])):
+            raise ValueError("Failure-class counts are inconsistent with the recorded statistics.")
+    return classes
+
+
+def read_results(results_path=BELL_REFERENCE_RESULTS, *, manifest_path=None,
                  expected_plan_sha256=None, decoder_params=None, shots_by_p=None,
                  expected_experiment=None):
     """Return verified data; never read raw shots or execute an experiment.
@@ -111,7 +169,9 @@ def read_results(results_path=DEFAULT_RESULTS, *, manifest_path=None,
     ``<stem>.manifest.json`` when present, otherwise ``manifest.json`` beside it.
     ``expected_plan_sha256`` is the *compiled circuit plan* hash, not a campaign
     hash. ``expected_experiment`` may specify any subset of manifest experiment
-    fields, for example target, rounds, initial_state, final_basis, noise_model.
+    fields, for example target, rounds, initial_state, final_basis, noise_model,
+    benchmark. ``failure_classes`` holds the per-class counts of the scoring
+    block by noise point.
     Partial runs expose only completed fixed-N points; expected shot budgets
     are compared against all requested points in the manifest.
     """
@@ -160,9 +220,10 @@ def read_results(results_path=DEFAULT_RESULTS, *, manifest_path=None,
     _validate_rows(rows)
     if rows != sorted(manifest["rows"], key=lambda row: row["p"]):
         raise ValueError("CSV rows differ from the manifest's recorded statistics.")
-    experiment, decoder = manifest["experiment"], manifest["decoder"]
+    _validate_runs(manifest.get("points", []), rows)
+    experiment, decoder = dict(manifest["experiment"]), manifest["decoder"]
     resources = manifest["resources"]
-    required = ("target", "compiled_plan_sha256", "clean_circuit_sha256",
+    required = ("target", "benchmark", "compiled_plan_sha256", "clean_circuit_sha256",
                 "noise_model", "rounds", "initial_state", "final_basis")
     if any(key not in experiment for key in required):
         raise ValueError("The experiment identity is incomplete.")
@@ -172,6 +233,9 @@ def read_results(results_path=DEFAULT_RESULTS, *, manifest_path=None,
     for key in ("target", "noise_model", "initial_state", "final_basis"):
         if not isinstance(experiment[key], str) or not experiment[key]:
             raise ValueError(f"Invalid experiment identity: {key}.")
+    if experiment["benchmark"] != BENCHMARK:
+        raise ValueError("Invalid experiment identity: benchmark.")
+    classes = _failure_classes(manifest, rows)
     for key in ("physical_qubits", "ticks", "detectors", "observables"):
         if type(resources[key]) is not int or resources[key] < (0 if key in {"ticks", "detectors"} else 1):
             raise ValueError(f"Invalid circuit resource: {key}.")
@@ -198,7 +262,7 @@ def read_results(results_path=DEFAULT_RESULTS, *, manifest_path=None,
         raise ValueError("Shot budgets differ from the recorded experiment.")
     return {
         "results": rows, "resources": resources, "parameters": decoder["parameters"],
-        "experiment": experiment, "status": manifest["status"],
+        "experiment": experiment, "failure_classes": classes, "status": manifest["status"],
         "requested_shots_by_p": requested, "manifest": manifest,
         "manifest_sha256": _sha256(manifest_bytes), "csv_sha256": _sha256(csv_bytes),
     }
@@ -264,7 +328,8 @@ def create_figure(data):
         ax.grid(alpha=.25)
         bold_ticks(ax)
         figure.text(.02, .02,
-                    "Points show the fraction of shots with at least one logical observable error after Relay-BP decoding.\n"
+                    "Points show the fraction of shots with a wrong logical check after Relay-BP decoding.\n"
+                    "The reported bit is one of the checks. "
                     "Error bars show two-sided 95% Clopper–Pearson confidence intervals.",
                     fontsize=9, fontweight="normal", va="bottom")
     return figure
@@ -290,6 +355,9 @@ def result_table(data):
             "Valid & correct": row["converged_correct"],
             "95% one-sided upper bound": f"{row['ler_95_one_sided_upper'] / scale:.4g}{power}",
         })
+        entry = data["failure_classes"][row["p"]]
+        rows[-1].update({column: entry[f"{name}s"] for name, column in CLASS_COLUMNS.items()
+                         if f"{name}s" in entry})
     return pd.DataFrame(rows)
 
 
@@ -298,7 +366,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     results_dir = Path(__file__).parent / "results"
-    parser.add_argument("--input", type=Path, default=DEFAULT_RESULTS)
+    parser.add_argument("--input", type=Path, default=BELL_REFERENCE_RESULTS)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output", type=Path, default=results_dir / "fig_bb_ppm.png")
     args = parser.parse_args(argv)

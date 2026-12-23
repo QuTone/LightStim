@@ -99,7 +99,7 @@ class SearchRound:
 
     Counts are unsigned, deduplicated Pauli vertices on each side. A frontier
     contains the current layer awaiting expansion. Round zero's ``new`` counts
-    describe the starting known sets, including a reused native-side cache;
+    describe the starting known sets, the target and the native seeds;
     later rounds count only vertices first discovered on that side in the round.
     The first meeting vertex is retained even though the layer is finished.
     """
@@ -242,8 +242,6 @@ class BBPPMCompiler:
                 rotations.setdefault(axis, measurement)
         self.native_rotations: dict[str, NativeMeasurement] = rotations
         self._axis_words = tuple(sorted(_encode(p) for p in rotations))
-        self._seed_parents = {word: None for word in self._axis_words}
-        self._seed_frontier = list(self._axis_words)
         self._search_cache = {}
         self._search_traces: dict[int, tuple[SearchRound, ...]] = {}
 
@@ -322,8 +320,10 @@ class BBPPMCompiler:
         """Exact bidirectional BFS in the Pauli/transvection graph.
 
         A rotation axis R sends an anticommuting P to the unsigned RP.
-        Right-side layers are cached across requests. The target-side path is
-        retained in chronological order; dagger changes signs but not edges.
+        Every search starts from the target and the native seeds alone, so a
+        plan does not depend on what the compiler searched before; finished
+        paths are cached per target. The target-side path is retained in
+        chronological order; dagger changes signs but not edges.
         A completed search keeps its original trace in ``_search_traces``;
         returning a cached path does not pretend to perform new expansions.
         """
@@ -331,11 +331,12 @@ class BBPPMCompiler:
             return self._search_cache[target]
         left = {target: None}
         frontier = [target]
-        right = self._seed_parents
+        right = {word: None for word in self._axis_words}
+        seed_frontier = list(self._axis_words)
         meet = target if target in right else None
         trace = [SearchRound(
             round=0, expanded_side="initial", target_frontier=len(frontier),
-            native_frontier=len(self._seed_frontier), target_new=len(left),
+            native_frontier=len(seed_frontier), target_new=len(left),
             native_new=len(right), target_total=len(left), native_total=len(right),
             connected=meet is not None,
             meeting_pauli=_decode(meet, self.num_logicals) if meet is not None else None,
@@ -344,11 +345,11 @@ class BBPPMCompiler:
             meet = target
         else:
             meet = None
-            while frontier and self._seed_frontier and meet is None:
-                expand_left = len(frontier) <= len(self._seed_frontier)
+            while frontier and seed_frontier and meet is None:
+                expand_left = len(frontier) <= len(seed_frontier)
                 own = left if expand_left else right
                 other = right if expand_left else left
-                current = frontier if expand_left else self._seed_frontier
+                current = frontier if expand_left else seed_frontier
                 following = []
                 for word in current:
                     for nxt, axis in self._neighbors(word):
@@ -361,10 +362,10 @@ class BBPPMCompiler:
                 if expand_left:
                     frontier = following
                 else:
-                    self._seed_frontier = following
+                    seed_frontier = following
                 trace.append(SearchRound(
                     round=len(trace), expanded_side="target" if expand_left else "native",
-                    target_frontier=len(frontier), native_frontier=len(self._seed_frontier),
+                    target_frontier=len(frontier), native_frontier=len(seed_frontier),
                     target_new=len(following) if expand_left else 0,
                     native_new=0 if expand_left else len(following),
                     target_total=len(left), native_total=len(right),
