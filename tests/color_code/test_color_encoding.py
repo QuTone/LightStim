@@ -18,14 +18,20 @@ pytestmark = pytest.mark.smoke
 
 # Input in patch-local data order, entangling gate, count per parallel layer.
 ENCODERS = {
-    7: (6, "CZ", [3, 3, 3]),
-    17: (14, "CZ", [4, 4, 5, 5, 6]),
-    19: (14, "CX", [7, 4, 5, 6, 7]),
-    31: (20, "CX", [9, 7, 11, 12, 9]),
+    (7, "cz"): (6, "CZ", [3, 3, 3]),
+    (7, "cnot"): (6, "CX", [3, 3, 3]),
+    (17, "cz"): (14, "CZ", [4, 4, 5, 5, 6]),
+    (17, "cnot"): (0, "CX", [5, 5, 4, 5, 6]),
+    (19, "cnot"): (14, "CX", [7, 4, 5, 6, 7]),
+    (31, "cnot"): (20, "CX", [9, 7, 11, 12, 9]),
+    (37, "cnot"): (25, "CX", [14, 8, 7, 10, 11, 13]),
 }
 PATCHES = [
-    ("666", layout, d) for layout in ("superdense", "triangular") for d in (3, 5)
+    ("666", layout, d) for layout in ("superdense", "triangular") for d in (3, 5, 7)
 ] + [("488", "triangular", d) for d in (3, 5, 7)]
+CASES = [(spec, "cnot") for spec in PATCHES] + [
+    (spec, "cz") for spec in PATCHES if spec[2] == 3 or (spec[0] == "488" and spec[2] == 5)
+]
 
 
 class _Reference(QECPatch):
@@ -63,18 +69,18 @@ def _logicals(n, patch):
     return ops
 
 
-@pytest.mark.parametrize("spec", PATCHES)
-def test_encoder_preserves_signed_input_and_reference(spec):
+@pytest.mark.parametrize("spec,method", CASES)
+def test_encoder_preserves_signed_input_and_reference(spec, method):
     builder, patch = _setup(*spec, reference=True)
     ops = ColorCodeLogicalOpSet()
     n = builder.system.num_qubits
-    index, gate, expected = ENCODERS[len(patch.data_indices)]
-    q = ops.encoder_input(patch)
+    index, gate, expected = ENCODERS[len(patch.data_indices), method]
+    q = ops.encoder_input(patch, method=method)
     assert q == sorted(patch.data_indices)[index]
     builder.initialize({0: "X", q: "Z"}, n=n)
     builder.apply_unitary_block(stim.Circuit(f"CX 0 {q}"))
     start = len(builder.circuit)
-    assert ops.encode(builder, patch) == q
+    assert ops.encode(builder, patch, method=method) == q
     encoder = builder.circuit[start:]
 
     # Check the channel alone, including the sign of the logical Y representative.
@@ -112,11 +118,11 @@ def test_encoder_preserves_signed_input_and_reference(spec):
     assert builder.tracker.logicals.count == 2
 
 
-@pytest.mark.parametrize("spec", PATCHES)
-def test_reused_data_site_preserves_local_wire_order(spec):
+@pytest.mark.parametrize("spec,method", CASES)
+def test_reused_data_site_preserves_local_wire_order(spec, method):
     family, layout, distance = spec
     code = ColorCode(distance=distance, lattice_family=family, layout=layout)
-    index, _, _ = ENCODERS[len(code.data_indices)]
+    index, _, _ = ENCODERS[len(code.data_indices), method]
     # Reuse a dormant site at the input. Its global ID sorts before every
     # other data qubit, even though it is not first in the encoder.
     system = QECSystem()
@@ -124,19 +130,19 @@ def test_reused_data_site_preserves_local_wire_order(spec):
     patch = system.add_patch(code, name="color")
     builder = CircuitBuilder(SyndromeTracker(system.num_qubits, system.num_logicals), system)
     ops = ColorCodeLogicalOpSet()
-    assert ops.encoder_input(patch) == 0
-    assert ops.encode(builder, patch, logical_basis="X") == 0
+    assert ops.encoder_input(patch, method=method) == 0
+    assert ops.encode(builder, patch, method=method, logical_basis="X") == 0
     for s in patch.stabilizers:
         assert builder.circuit.has_flow(stim.Flow(output=_pauli(system.num_qubits, s["pauli"])))
 
 
-@pytest.mark.parametrize("spec", PATCHES)
+@pytest.mark.parametrize("spec,method", CASES)
 @pytest.mark.parametrize("basis", "XYZ")
-def test_encoded_eigenstates_and_tracker(spec, basis):
+def test_encoded_eigenstates_and_tracker(spec, method, basis):
     builder, patch = _setup(*spec)
     ops = ColorCodeLogicalOpSet()
-    q = ops.encode(builder, patch, logical_basis=basis, noiseless=True)
-    assert q == ops.encoder_input(patch)
+    q = ops.encode(builder, patch, method=method, logical_basis=basis, noiseless=True)
+    assert q == ops.encoder_input(patch, method=method)
     assert builder.system.active_qubit_indices == patch.data_indices
     assert all(g.tag == "noiseless" for g in builder.circuit if g.name != "TICK")
     logical = _logicals(builder.system.num_qubits, patch)[basis]
@@ -156,9 +162,44 @@ def test_encoded_eigenstates_and_tracker(spec, basis):
     assert circuit.count_determined_measurements() == circuit.num_detectors + 1
 
 
+@pytest.mark.parametrize("spec", PATCHES)
+def test_default_matches_preferred_method(spec):
+    builder, patch = _setup(*spec)
+    explicit, other = _setup(*spec)
+    ops = ColorCodeLogicalOpSet()
+    method = "cz" if len(patch.data_indices) in (7, 17) else "cnot"
+    assert ops.encoder_input(patch) == ops.encoder_input(other, method=method)
+    ops.encode(builder, patch, logical_basis="Z")
+    ops.encode(explicit, other, logical_basis="Z", method=method)
+    assert builder.circuit == explicit.circuit
+
+
+@pytest.mark.parametrize("method", ["cz", "other", ""])
+def test_invalid_or_unavailable_method_preserves_state(method):
+    builder, patch = _setup("666", "superdense", 5)
+    ops = ColorCodeLogicalOpSet()
+    with pytest.raises(ValueError):
+        ops.encoder_input(patch, method=method)
+    with pytest.raises(ValueError):
+        ops.encode(builder, patch, logical_basis="X", method=method)
+    assert not builder.system.active_qubit_indices and not len(builder.circuit)
+
+
+def test_wrong_input_wire_cannot_be_replaced_by_method_change():
+    builder, patch = _setup("488", "triangular", 5)
+    ops = ColorCodeLogicalOpSet()
+    q = ops.encoder_input(patch, method="cz")
+    assert q != ops.encoder_input(patch, method="cnot")
+    builder.initialize({q: "X"}, n=builder.system.num_qubits)
+    before = builder.circuit.copy()
+    with pytest.raises(ValueError):
+        ops.encode(builder, patch, method="cnot")
+    assert builder.circuit == before
+
+
 @pytest.mark.parametrize("spec", [
     ("666", "raw", 3), ("666", "rectangle", 3), ("488", "rectangle", 5),
-    ("666", "superdense", 7), ("666", "triangular", 7), ("488", "triangular", 9),
+    ("666", "superdense", 9), ("666", "triangular", 9), ("488", "triangular", 9),
 ])
 def test_unsupported_encoders_fail_before_initialization(spec):
     builder, patch = _setup(*spec)

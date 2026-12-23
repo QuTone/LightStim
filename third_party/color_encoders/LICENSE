@@ -1,4 +1,4 @@
-CC7 and CC17
+CC7 and CC17 CZ schedules
 Adapted from QuEraComputing/tsim at b6fbb2dac2268ef4eafc77dcce4fd4675912e9ac, src/tsim/utils/encoder.py.
 Stim timing normalized to disjoint layers. Input is an uninitialized wire.
 
@@ -204,9 +204,9 @@ Stim timing normalized to disjoint layers. Input is an uninitialized wire.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-CC19 and CC31
-Adapted from munich-quantum-toolkit/qecc at 24782a883887448ca8de861f105feea8b48cb76d, scripts/encoding_circuits/best_circuits/{19_1_5,31_1_7}/encoder_optdepth.stim.
-Disjoint CNOTs rescheduled to five layers with explicit tick boundaries.
+CC17, CC19, CC31 and CC37 CNOT schedules
+Adapted from munich-quantum-toolkit/qecc at 24782a883887448ca8de861f105feea8b48cb76d, scripts/encoding_circuits/best_circuits/{17_1_5,19_1_5,31_1_7,37_1_7}/encoder_optdepth.stim.
+Disjoint CNOTs rescheduled to five or six layers with explicit tick boundaries.
 
 MIT License
 

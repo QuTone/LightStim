@@ -33,18 +33,22 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
         self.name = "ColorCode"
 
     @staticmethod
-    def encoder_input(patch: ColorCode) -> int:
-        """Return the input qubit in this patch view, before preparing the state."""
-        encoder, wires = encoder_for(patch)
+    def encoder_input(patch: ColorCode, *, method: str | None = None) -> int:
+        """Return the input qubit for the selected method in this patch view."""
+        encoder, wires = encoder_for(patch, method)
         return wires[encoder.input_wire]
 
     def encode(
-        self, builder, patch, *, logical_basis: str | None = None, noiseless: bool = False,
+        self, builder, patch, *, logical_basis: str | None = None,
+        method: str | None = None, noiseless: bool = False,
     ) -> int:
         """Encode one qubit into a triangular color code and return its input ID.
 
-        With logical_basis=None, prepare encoder_input(patch) first. The input
-        may be entangled with a reference. With X, Y or Z, this method prepares
+        Select method="cnot" for distances 3, 5 and 7, or method="cz" for
+        CC7 and CC17. The default uses CZ when available and CNOT otherwise.
+        With logical_basis=None, prepare encoder_input(patch, method=method)
+        first. The input may be entangled with a reference and its position
+        can depend on the method. With X, Y or Z, this method prepares
         the respective +1 eigenstate instead. All other data must be inactive.
         Use the global patch from system.add_patch(). Canonicalize the tracker
         before subsequent syndrome extraction, once all patches are prepared.
@@ -54,7 +58,7 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
         for the source circuits and supported layouts.
         """
         require_global_patch(builder, patch)
-        encoder, wires = encoder_for(patch)
+        encoder, wires = encoder_for(patch, method)
         wire = wires[encoder.input_wire]
         if logical_basis not in (None, "X", "Y", "Z"):
             raise ValueError("logical_basis must be X, Y, Z or None.")
