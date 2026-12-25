@@ -316,19 +316,61 @@ def test_clean_mpad_flip_must_be_zero(repeat):
     assert detslice_data(source, clean=make("(0)")).drawing_circuit == make("(0)")
 
 
+def _assert_schedule_mismatch(source, other):
+    for original, clean in [(source, other), (other, source)]:
+        with pytest.raises(ValueError, match="schedules differ"):
+            detslice_data(original, clean=clean)
+        b = CircuitBuilder(SyndromeTracker(original.num_qubits, 1), QECSystem(), if_detector=False)
+        b.circuit = original
+        with pytest.raises(ValueError, match="does not match"):
+            b.atomic_operations.validate(clean)
+
+
 @pytest.mark.parametrize("ending", ["TICK\nSHIFT_COORDS(1)", "REPEAT 2 {\nTICK\n}"])
 def test_clean_and_trace_reject_different_display_intervals(ending):
     source = stim.Circuit("R 0\nTICK\nM 0\n" + ending)
     other = source.flattened()
     assert len(detslice_data(source).to_dict()["frames"]) == source.num_ticks + 1
     assert len(detslice_data(other).to_dict()["frames"]) == source.num_ticks
-    for original, clean in [(source, other), (other, source)]:
-        with pytest.raises(ValueError, match="schedules differ"):
-            detslice_data(original, clean=clean)
+    _assert_schedule_mismatch(source, other)
+
+
+def test_repeated_qubit_coordinates_survive_compaction_and_validation():
+    source = stim.Circuit("""
+        QUBIT_COORDS(0, 0) 1
+        REPEAT 2 {
+            QUBIT_COORDS(1, 1) 0
+            M 0
+            R 0
+            DETECTOR(0, 0) rec[-1]
+            SHIFT_COORDS(1, 1)
+            TICK
+        }
+        M 1
+    """)
+    data = detslice_data(source, compact=True)
+    coords = source.get_final_qubit_coordinates()
+    assert data.drawing_circuit.get_final_qubit_coordinates() == coords
+    # Stim 1.15 concatenates coordinates after flattening. Other versions
+    # may preserve them, in which case flattening is a valid representation.
+    flat = source.flattened()
+    if flat.get_final_qubit_coordinates() != coords:
+        assert data.drawing_circuit == source
+        assert data.to_dict()["source"]["transform"] == "identity"
+        _assert_schedule_mismatch(source, flat)
+
+
+@pytest.mark.parametrize("tagged", ["REPEAT[tag] 2 {\nM 0\n}", "SHIFT_COORDS[tag](1)\nM 0"])
+def test_clean_and_trace_preserve_nested_structural_tags(tagged):
+    source = stim.Circuit(f"REPEAT 2 {{\n{tagged}\nTICK\n}}\nM 0")
+    other = stim.Circuit(str(source).replace("[tag]", "[other]"))
+    _assert_schedule_mismatch(source, other)
+    _assert_schedule_mismatch(source, source.flattened())
+    untagged = source.without_tags()
+    for original, clean in [(source, source.copy()), (untagged, untagged.flattened())]:
         b = CircuitBuilder(SyndromeTracker(1, 1), QECSystem(), if_detector=False)
         b.circuit = original
-        with pytest.raises(ValueError, match="does not match"):
-            b.atomic_operations.validate(clean)
+        detslice_data(original, clean=clean, trace=b.atomic_operations)
 
 
 def test_trace_checks_history_before_expanding_repeats(monkeypatch):

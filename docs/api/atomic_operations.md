@@ -114,6 +114,8 @@ view  # display in a trusted notebook
 
 Selecting either operation at tick 19 dims the other operation's gates on
 the same diagram. Physical tick numbers and detector regions stay unchanged.
+When an operation occupies nonconsecutive ticks, playback follows those
+ticks. Exporting a range includes all physical ticks between the endpoints.
 If the viewer cannot identify the gates in a Stim drawing, it shows the
 original drawing without highlighting.
 
@@ -167,15 +169,18 @@ The `lightstim.detslice.v1` dictionary is also available via `data.to_dict()`.
   measurement and a matching reset touching a wire exactly twice in one
   tick may share an MR tile. Both source IDs remain available. A Pauli
   target in `OBSERVABLE_INCLUDE` protects its wire for that tick. If the
-  drawing would change the visible intervals, measurement count or any
-  detector or logical observable region, the original drawing is kept.
+  drawing would change the final qubit coordinates, visible intervals,
+  measurement count or any detector or logical observable region, the
+  original drawing is kept.
   This display option never inserts a TICK. The default drawing preserves
   the original grouping.
 * `source` binds SHA-256 digests of the download, clean input, drawing
   circuit and optional trace, together with Stim version and drawing
   transform. Paths preserve exact bytes. Stim objects use UTF-8 Stim text.
   Pass `clean=` for a separate noiseless artifact. Matching requires the
-  same noiseless schedule including annotations and visible frame count.
+  same noiseless schedule including annotations, final qubit coordinates
+  and visible frame count. Keep tagged `REPEAT` and `SHIFT_COORDS`
+  instructions intact because flattening can erase their tags.
   Explicit nonzero flip probabilities, including those on `MPAD`, are
   rejected in the clean input. Omit `clean` to let Stim remove noise.
   Stim text serialization can round high-precision coordinates. A trace

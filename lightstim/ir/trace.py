@@ -140,15 +140,31 @@ def _frame_count(circuit):
     return circuit.num_ticks + 1 - int(trailing_tick)
 
 
+def _has_structural_tags(circuit):
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            if op.tag or _has_structural_tags(op.body_copy()):
+                return True
+        elif op.name == "SHIFT_COORDS" and op.tag:
+            return True
+    return False
+
+
 def _same_schedule(left, right):
     """Allow equivalent REPEAT spelling. Preserve tags, rec order and coordinates."""
-    if left == right:
+    # Stim 1.15 circuit equality can ignore tags on REPEAT blocks.
+    if left == right and str(left) == str(right):
         return True
     if _frame_count(left) != _frame_count(right):
         return False
     _check_size(left)
     _check_size(right)
-    return left.flattened() == right.flattened()
+    # Flattening erases structural tags and may change the final coordinates
+    # of qubits declared inside a repeated block.
+    if _has_structural_tags(left) or _has_structural_tags(right):
+        return False
+    return (left.get_final_qubit_coordinates() == right.get_final_qubit_coordinates()
+            and left.flattened() == right.flattened())
 
 
 def _reconcile(replay, final):

@@ -77,10 +77,10 @@ def _compact(circuit, merged):
 
 
 def _compatible_drawing(clean, drawing):
-    # Flattening can expose a trailing TICK. Check both detectors and
-    # observables, including those that have no measurement-record target.
+    # Flattening can expose a trailing TICK or change repeated QUBIT_COORDS.
     if (_frame_count(drawing) != _frame_count(clean)
-            or drawing.num_measurements != clean.num_measurements):
+            or drawing.num_measurements != clean.num_measurements
+            or drawing.get_final_qubit_coordinates() != clean.get_final_qubit_coordinates()):
         return False
     try:
         return clean.detecting_regions() == drawing.detecting_regions()
