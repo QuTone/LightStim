@@ -94,3 +94,25 @@ def test_cnot_and_steane_probes():
         assert circuit == ColorCodeSteaneExperiment(
             3, basis=meta["init_basis"], rounds=1, noise_params=_noise()
         ).build()
+
+
+def test_plot_separates_color_schedules_and_readouts():
+    import pandas as pd
+
+    pytest.importorskip("matplotlib")
+    pytest.importorskip("seaborn")
+    from benchmarks.logical_ops.plot_logical_ops import _panel_specs
+
+    rows = [
+        ("color_CNOT", schedule, "XZ", final, d)
+        for schedule in ("bell_flagging", "time_multiplexing")
+        for final in ("XX", "ZZ")
+        for d in (3, 5)
+    ]
+    rows.extend(("color_Steane", "bell_multiplexing", b, b, 3) for b in "XYZ")
+    df = pd.DataFrame(rows, columns=["gate", "se_circuit", "init_basis", "measure_basis", "d"])
+    panels = _panel_specs(df)
+    assert len(panels) == len({title for title, _ in panels}) == 7
+    assert sum(len(group) for _, group in panels) == len(df)
+    for _, group in panels:
+        assert len(group.drop(columns="d").drop_duplicates()) == 1
