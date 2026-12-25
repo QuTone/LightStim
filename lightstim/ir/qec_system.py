@@ -1,3 +1,5 @@
+import operator
+
 import stim
 from typing import Dict, List, Tuple, Set, Any, Optional, Iterable, Mapping, Sequence, TYPE_CHECKING
 from dataclasses import dataclass
@@ -373,6 +375,7 @@ class QECSystem:
         self.num_logicals += patch.num_logicals
 
         # 5. Store registered stabilizer UIDs on the patch (for coupler activate/deactivate)
+        patch._registered_patch_name = name
         patch._registered_stabilizer_uids = set(stabilizer_indices)
         patch._registered_gauge_uids = set(gauge_indices)
 
@@ -410,34 +413,20 @@ class QECSystem:
         if hasattr(patch, 'syndrome_indices_z'):
             global_patch.syndrome_indices_z = {local_to_global_map[local_idx] for local_idx in patch.syndrome_indices_z}
         
-        # Convert logical_ops indices from local to global
+        # Use the same index conversion as the registered logical records.
         for logical_op in global_patch.logical_ops:
-            # Update pauli string indices
-            new_pauli = {}
-            for local_idx, pauli_type in logical_op['pauli'].items():
-                if local_idx in local_to_global_map:
-                    new_pauli[local_to_global_map[local_idx]] = pauli_type
-            logical_op['pauli'] = new_pauli
-            
-            # Update data_indices
-            logical_op['data_indices'] = [local_to_global_map[local_idx] for local_idx in logical_op['data_indices'] if local_idx in local_to_global_map]
+            logical_op.update(self._translate_record(logical_op, local_to_global_map))
         
         # Convert stabilizers indices from local to global
         for stabilizer in global_patch.stabilizers:
-            raw_pauli = stabilizer.get('pauli', {})
-            new_pauli = {}
-            for key, pauli_type in raw_pauli.items():
-                if isinstance(key, int):  # Code Patch (local index)
-                    if key in local_to_global_map:
-                        new_pauli[local_to_global_map[key]] = pauli_type
-                elif isinstance(key, tuple):  # Coupler Patch (coord)
-                    if key in self.index_map:
-                        new_pauli[self.index_map[key]] = pauli_type
+            new_pauli = self._translate_support(stabilizer.get('pauli', {}), local_to_global_map)
             stabilizer['pauli'] = new_pauli
 
             # Update data_indices (Code Patch has it; Coupler derives from pauli)
             if 'data_indices' in stabilizer:
-                stabilizer['data_indices'] = [local_to_global_map[i] for i in stabilizer['data_indices'] if i in local_to_global_map]
+                stabilizer['data_indices'] = [
+                    self._translate_local_index(i, local_to_global_map) for i in stabilizer['data_indices']
+                ]
             else:
                 stabilizer['data_indices'] = sorted(list(new_pauli.keys()))
 
@@ -517,6 +506,32 @@ class QECSystem:
             },
         }
     
+    @staticmethod
+    def _translate_local_index(key, local_to_global_map):
+        """Resolve integer-like keys even when they do not hash like integers."""
+        try:
+            index = operator.index(key)
+        except TypeError as exc:
+            raise ValueError(f"Invalid local qubit index {key!r}.") from exc
+        if isinstance(key, bool) or index not in local_to_global_map:
+            raise ValueError(f"Local index {key} not found in current patch map.")
+        return local_to_global_map[index]
+
+    def _translate_support(self, pauli, local_to_global_map):
+        """Translate local integer IDs and coupler coordinates without dropping factors."""
+        support = {}
+        for key, factor in pauli.items():
+            if isinstance(key, tuple):
+                if key not in self.index_map:
+                    raise ValueError(f"Coordinate {key} not found in System.")
+                qubit = self.index_map[key]
+            else:
+                qubit = self._translate_local_index(key, local_to_global_map)
+            if qubit in support:
+                raise ValueError(f"Multiple Pauli factors for global qubit {qubit}.")
+            support[qubit] = factor
+        return support
+
     def _translate_record(self, record: Dict, local_to_global_map: Dict[int, int]) -> Dict:
         """
         Translates a stabilizer/logical record from local/coordinate context to global index context.
@@ -537,28 +552,14 @@ class QECSystem:
         new_record = record.copy()
     
         # --- 1. Process Pauli Support (Data Qubits) ---
-        global_pauli = {}
-        raw_pauli = record.get('pauli', {}) 
-        
-        for key, pauli_type in raw_pauli.items():
-            if isinstance(key, int): # Code Patch (Local Index)
-                if key in local_to_global_map:
-                    global_pauli[local_to_global_map[key]] = pauli_type
-                else:
-                    raise ValueError(f"Local index {key} not found in current patch map.")
-            elif isinstance(key, tuple): # Coupler Patch (Global Coordinate)
-                if key in self.index_map:
-                    global_pauli[self.index_map[key]] = pauli_type
-                else:
-                    raise ValueError(f"Coordinate {key} not found in System.")
-        
+        global_pauli = self._translate_support(record.get('pauli', {}), local_to_global_map)
         new_record['pauli'] = global_pauli
 
         # --- 2. Process Data Indices ---
         if 'data_indices' in record:
             # Case A: Standard Code Patch
             raw_data_indices = record['data_indices']
-            global_data_indices = [local_to_global_map[local_idx] for local_idx in raw_data_indices]
+            global_data_indices = [self._translate_local_index(i, local_to_global_map) for i in raw_data_indices]
             new_record['data_indices'] = global_data_indices
         else:
             # Case B: Coupler Patch (Auto-generate from pauli keys)
