@@ -4,6 +4,7 @@ import stim
 import numpy as np
 from typing import Type, Literal, Optional, Any, Dict, Tuple
 
+from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.ir.qec_system import QECSystem
@@ -15,7 +16,7 @@ from lightstim.qec_code.surface_code.unrotated import (
 )
 
 
-class TwoPatchLSExperiment:
+class TwoPatchLSExperiment(_HasAtomicOperations):
     """
     Orchestrates a Two-Patch Lattice Surgery Experiment.
     

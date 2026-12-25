@@ -4,8 +4,8 @@ Use :func:`visualize_detslice` for a notebook view, or save the viewer with::
 
     python -m lightstim.visualize.detslice_html circuit.stim --output detslice.html
 
-Pass ``--operations operations.json`` to label the frames with a QEC Protocol
-Zoo compiled bundle or a JSON array of atomic operations with frame ranges.
+Pass ``trace=builder.atomic_operations`` in Python to select the gates of an
+atomic operation. The CLI also accepts legacy frame labels in operations.json.
 
 Stim supplies the geometry, operations and detector regions from a noiseless
 copy of the circuit. When reading a file, the original Stim text is embedded
@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
 import gzip
+from hashlib import sha256
 from html import escape
 from importlib.resources import files
 import json
@@ -31,7 +32,11 @@ import re
 
 import stim
 
+from lightstim.ir.trace import AtomicOperationTrace
+
 from ._credit import CREDIT_CSS, CREDIT_HTML
+from ._detslice_gates import annotate_detslice_gates
+from .detslice_data import detslice_data
 
 
 # Match the X, Y, Z and mixed region colors in QuTone's QEC Protocol Zoo.
@@ -129,21 +134,18 @@ def _style_detslice(svg: str) -> str:
     return svg.replace('stroke="black"', 'stroke="#182F35"').replace('fill="black"', 'fill="#182F35"')
 
 
-def _render_slices(circuit: stim.Circuit) -> list[str]:
-    # Stim counts intervals from before the first TICK through the final
-    # operations. The SVG renderer excludes the empty interval after a
-    # top-level trailing TICK (requesting that interval crashes Stim 1.15).
-    last = circuit[-1] if len(circuit) else None
-    frame_count = circuit.num_ticks + 1
-    if isinstance(last, stim.CircuitInstruction) and last.name == "TICK":
-        frame_count -= 1
+def _render_slices(circuit: stim.Circuit, annotations: list[dict] | None = None) -> list[str]:
+    from .detslice_data import _frame_count
 
+    frame_count = _frame_count(circuit)
     frames = []
     for tick in range(frame_count):
         try:
             svg = str(circuit.diagram("detslice-with-ops-svg", tick=tick))
         except ValueError as exc:
             raise ValueError(f"Stim could not render DetSlice at tick {tick}: {exc}") from exc
+        if annotations is not None:
+            svg = annotate_detslice_gates(svg, annotations[tick]["glyphs"])
         frames.append(_style_detslice(svg))
     return frames
 
@@ -248,13 +250,50 @@ def _operation_frames(metadata: _OperationMetadata, circuit: stim.Circuit, frame
     return operations
 
 
+def _trace_labels(record: dict) -> list[dict]:
+    """Retain exact tick membership and identify each part of a shared MR tile."""
+    labels = [
+        {
+            "id": op["id"], "op": op["kind"], "targets": op["targets"],
+            "ticks": op["ticks"], "anchor": op["anchor_tick"],
+            "logical": op["logical_operation"], "rounds": op["rounds"],
+        }
+        for op in record["operations"]
+    ]
+    if record["source"]["transform"] == "identity":
+        return labels
+    for frame in record["frames"]:
+        for glyph in frame["glyphs"]:
+            if len(glyph["source_gate_ids"]) < 2:
+                continue
+            for gate_id in glyph["source_gate_ids"]:
+                gate = record["gates"][gate_id]
+                owner = gate["operation_id"]
+                if owner is None:
+                    continue
+                parts = labels[owner].setdefault("parts", {}).setdefault(frame["tick"], [])
+                part = f'{gate["name"]} of {glyph["name"]}'
+                if part not in parts:
+                    parts.append(part)
+    return labels
+
+
 def detslice_html(
     circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
+    trace: AtomicOperationTrace | None = None, compact: bool = False,
+    clean: stim.Circuit | str | Path | None = None,
     operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> str:
-    """Render noiseless slices, optionally labeled with atomic operations.
+    """Render noiseless slices, optionally highlighting individual atomic operations.
 
-    ``operations`` accepts a decoded Zoo compiled bundle or a list of operations.
+    Pass ``trace=builder.atomic_operations`` to associate the physical targets
+    of each operation with their original TICKs. If two operations share a
+    tick, either can be selected on the same diagram. Unsupported SVG shapes
+    retain the original drawing without a gate highlight. See
+    :func:`lightstim.visualize.detslice_data` for ``clean`` and ``compact``.
+
+    The legacy ``operations`` argument accepts a decoded bundle or a list of
+    operations and only labels frame ranges. Use it separately from ``trace``.
     Each entry supplies an ``op`` name, an optional list of string ``targets``, and either
     the LightStim builder's ``tick_start`` and ``tick_end`` counts before and
     after its call, or explicit ``frame_start`` and ``frame_end`` indices
@@ -263,6 +302,8 @@ def detslice_html(
     single candidate layer containing unitary gates between the counts.
     Set ``show_credit=False`` to omit the attribution footer.
     """
+    if trace is not None and operations is not None:
+        raise ValueError("Specify either trace or legacy operations.")
     if isinstance(circuit, stim.Circuit):
         source = str(circuit)
         filename = "circuit.stim"
@@ -270,13 +311,24 @@ def detslice_html(
         path = Path(circuit)
         source = path.read_bytes().decode("utf-8")
         filename = path.name
-        circuit = stim.Circuit(source)
-
-    clean = circuit.without_noise()
-    frames = _render_slices(clean)
-    data = {"frames": frames, "circuit": source, "filename": filename}
+    data = {"circuit": source, "filename": filename}
+    annotations = None
+    if trace is not None or compact or clean is not None:
+        slices = detslice_data(circuit, trace=trace, compact=compact, clean=clean)
+        record = slices.to_dict()
+        if record["source"]["circuit_sha256"] != sha256(source.encode("utf-8")).hexdigest():
+            raise ValueError("The source circuit changed during export.")
+        drawing = slices.drawing_circuit
+        data["source"] = record["source"]
+        if trace is not None:
+            annotations = record["frames"]
+            data["operations"] = _trace_labels(record)
+    else:
+        raw = circuit if isinstance(circuit, stim.Circuit) else stim.Circuit(source)
+        drawing = raw.without_noise()
+    data["frames"] = _render_slices(drawing, annotations)
     if operations is not None:
-        data["operations"] = _operation_frames(operations, clean, len(frames))
+        data["operations"] = _operation_frames(operations, drawing, len(data["frames"]))
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assets = files("lightstim.visualize")
     parts = {
@@ -295,22 +347,33 @@ def detslice_html(
 
 def visualize_detslice(
     circuit: stim.Circuit | str | Path, *, title: str = "DetSlice Diagram",
+    trace: AtomicOperationTrace | None = None, compact: bool = False,
+    clean: stim.Circuit | str | Path | None = None,
     operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> DetsliceVisualization:
     """Return a notebook viewer with optional operation metadata (see :func:`detslice_html`)."""
-    document = detslice_html(circuit, title=title, operations=operations, show_credit=show_credit)
+    document = detslice_html(
+        circuit, title=title, trace=trace, compact=compact, clean=clean,
+        operations=operations, show_credit=show_credit,
+    )
     return DetsliceVisualization(document, _credit_links=show_credit)
 
 
 def export_detslice_html(
     circuit: stim.Circuit | str | Path, output: str | Path, *, title: str = "DetSlice Diagram",
+    trace: AtomicOperationTrace | None = None, compact: bool = False,
+    clean: stim.Circuit | str | Path | None = None,
     operations: _OperationMetadata | None = None, show_credit: bool = True,
 ) -> Path:
     """Save an offline viewer with optional operation metadata (see :func:`detslice_html`)."""
     output_path = Path(output)
-    if not isinstance(circuit, stim.Circuit) and output_path.exists() and output_path.samefile(circuit):
-        raise ValueError("The output path must differ from the source Stim file.")
-    view = visualize_detslice(circuit, title=title, operations=operations, show_credit=show_credit)
+    for source in (circuit, clean):
+        if isinstance(source, (str, Path)) and output_path.exists() and output_path.samefile(source):
+            raise ValueError("The output path must differ from the source Stim file.")
+    view = visualize_detslice(
+        circuit, title=title, trace=trace, compact=compact, clean=clean,
+        operations=operations, show_credit=show_credit,
+    )
     return view.save_html(output_path)
 
 

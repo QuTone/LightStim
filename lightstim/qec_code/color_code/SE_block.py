@@ -502,13 +502,14 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
             reset_x, reset_z = reset_z, reset_x
 
         builder.circuit.append("TICK")
-        builder.circuit.append("RX", reset_x)
-        builder.circuit.append("R", reset_z)
-        builder.circuit.append("TICK", tag="SE_start")
-        if builder.if_detector:
-            builder.tracker.process_resets(builder._get_initialization_tableau(
-                reset_x, [], reset_z, builder.tracker.num_qubits,
-            ))
+        with builder._atomic_operation("initialize"):
+            builder.circuit.append("RX", reset_x)
+            builder.circuit.append("R", reset_z)
+            builder.circuit.append("TICK", tag="SE_start")
+            if builder.if_detector:
+                builder.tracker.process_resets(builder._get_initialization_tableau(
+                    reset_x, [], reset_z, builder.tracker.num_qubits,
+                ))
 
         # The declared checks are present halfway through the six CX
         # layers. Rebase their tracked record parities without new gates.

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 _log = logging.getLogger(__name__)
 
 from ..ir import LIVE_BOUNDARY_TAG
+from ._recording import _Journal, _record
+from .trace import AtomicOperationTrace
 from ..ir.tracker import POST_SELECT_TAG, SyndromeTracker, _append_detector
 from ..ir.tracker_readout import _contains_parity, _insert_parity, _parity_mask
 from ..noise.config import NoiseConfig
@@ -81,8 +83,9 @@ class CircuitBuilder:
         """
         self.tracker = tracker
         self.system = system_config
-        self.circuit = stim.Circuit()
+        self._circuit = stim.Circuit()
         self.if_detector = if_detector
+        self._journal = _Journal(self)
         # Deformation can release data from the live registry. Preserve their
         # earlier data role for post-hoc noise injection on the circuit prefix.
         self._retired_data_qubit_indices: Set[int] = set()
@@ -91,10 +94,30 @@ class CircuitBuilder:
         self._z_only_no_detector_mask  = None
         self._z_only_n_meas_per_round  = None
 
+    @property
+    def circuit(self) -> stim.Circuit:
+        """Mutable Stim buffer. External writes need separate ownership checks."""
+        self._journal.exposed = True
+        return self._circuit
+
+    @circuit.setter
+    def circuit(self, value: stim.Circuit) -> None:
+        self._journal.exposed = True
+        self._circuit = value
+
+    def _atomic_operation(self, kind):
+        """Group the direct physical writes of an internal code-specific block."""
+        return self._journal.operation(self, kind)
+
+    @property
+    def atomic_operations(self) -> AtomicOperationTrace:
+        """Snapshot committed atomic operations and their noiseless Stim targets."""
+        return AtomicOperationTrace(self._circuit, self._journal)
+
     def append_logical_history_observables(self, *, independent_only: bool = False) -> List[int]:
         """Export history without changing the existing observable selection."""
         return self.tracker.append_logical_history_observables(
-            self.circuit, independent_only=independent_only
+            self._circuit, independent_only=independent_only
         )
 
     def _finalize_logical_history(self, circuit: stim.Circuit) -> stim.Circuit:
@@ -106,7 +129,7 @@ class CircuitBuilder:
         isolates both that mapping and the allocator from the build buffer.
         """
         if self.if_detector and self.tracker is not None:
-            tracker = self.tracker if circuit is self.circuit else copy.copy(self.tracker)
+            tracker = self.tracker if circuit is self._circuit else copy.copy(self.tracker)
             tracker.append_logical_history_observables(circuit)
         return circuit
 
@@ -132,7 +155,7 @@ class CircuitBuilder:
         if coords_iterable:
             for q_index, coords in coords_iterable:
                 if q_index >= start_index and q_index not in self._written_coord_indices:
-                    self.circuit.append("QUBIT_COORDS", [q_index], list(coords))
+                    self._circuit.append("QUBIT_COORDS", [q_index], list(coords))
                     self._written_coord_indices.add(q_index)
 
     def append_coordinates_for_new_qubits(self, start_index: int):
@@ -153,7 +176,9 @@ class CircuitBuilder:
                 if q_index >= start_index:
                     new_coords_circuit.append("QUBIT_COORDS", [q_index], list(coords))
         # Insert at position start_index (first n_old instructions are existing coords)
-        self.circuit = self.circuit[:start_index] + new_coords_circuit + self.circuit[start_index:]
+        if start_index < self._journal.offset:
+            self._journal.offset += len(new_coords_circuit)
+        self._circuit = self._circuit[:start_index] + new_coords_circuit + self._circuit[start_index:]
 
     def initialize(self, init_dict: Dict[int, str], n: int, noiseless: bool = False):
         """
@@ -169,37 +194,40 @@ class CircuitBuilder:
         qubit_indices_y = [q for q, b in init_dict.items() if b == 'Y']
         qubit_indices_z = [q for q, b in init_dict.items() if b == 'Z']
 
+        resets = stim.Circuit()
         tag = "noiseless" if noiseless else ""
         # Match destructive readout's X, Y, Z grouping in both the circuit
         # and the preparation tableau.
         if qubit_indices_x:
-            self.circuit.append("RX", qubit_indices_x, tag=tag)
+            resets.append("RX", qubit_indices_x, tag=tag)
         if qubit_indices_y:
-            self.circuit.append("RY", qubit_indices_y, tag=tag)
+            resets.append("RY", qubit_indices_y, tag=tag)
         if qubit_indices_z:
-            self.circuit.append("R", qubit_indices_z, tag=tag)
+            resets.append("R", qubit_indices_z, tag=tag)
 
-        init_tableau = self._get_initialization_tableau(
-            qubit_indices_x=qubit_indices_x,
-            qubit_indices_y=qubit_indices_y,
-            qubit_indices_z=qubit_indices_z,
-            n=n,
-        )
+        with self._journal.operation(self, "initialize", body=resets, noiseless=bool(noiseless)):
+            self._circuit += resets
+            init_tableau = self._get_initialization_tableau(
+                qubit_indices_x=qubit_indices_x,
+                qubit_indices_y=qubit_indices_y,
+                qubit_indices_z=qubit_indices_z,
+                n=n,
+            )
 
-        # Auxiliary preparation does not introduce a protected logical input.
-        # Its known constraint must retain its stabilizer role even before it
-        # has a measurement record (notably lattice-surgery bridge data).
-        stabilizer_qubits = set(getattr(self.system, "syndrome_indices", ()))
-        for name, patch in getattr(self.system, "coupler_patches", {}).items():
-            if patch.num_logicals == 0:
-                mapping = self.system.local_to_global_map[name]
-                stabilizer_qubits.update(mapping[q] for q in patch.data_indices)
-        self.tracker.process_initialization(
-            init_tableau, stabilizer_qubits=stabilizer_qubits,
-        )
+            # Auxiliary preparation does not introduce a protected logical input.
+            # Its known constraint must retain its stabilizer role even before it
+            # has a measurement record (notably lattice-surgery bridge data).
+            stabilizer_qubits = set(getattr(self.system, "syndrome_indices", ()))
+            for name, patch in getattr(self.system, "coupler_patches", {}).items():
+                if patch.num_logicals == 0:
+                    mapping = self.system.local_to_global_map[name]
+                    stabilizer_qubits.update(mapping[q] for q in patch.data_indices)
+            self.tracker.process_initialization(
+                init_tableau, stabilizer_qubits=stabilizer_qubits,
+            )
 
-        # Track active qubits (logical lifetime)
-        self.system.active_qubit_indices.update(init_dict.keys())
+            # Track active qubits (logical lifetime)
+            self.system.active_qubit_indices.update(init_dict.keys())
 
     def stabilizer_canonicalization(self, stabilizer_uids: Optional[Set[int]] = None) -> None:
         """
@@ -247,33 +275,6 @@ class CircuitBuilder:
         # (the engine on main).  A call without explicit blocks treats the
         # whole chunk as a single block; the legacy single-block engine is
         # gone (review: do not maintain two syndrome-extraction engines).
-        return self._apply_syndrome_extraction_blocks(
-            circuit_chunk, rounds=rounds, noiseless=noiseless,
-            z_only=z_only,
-            measurement_blocks=tuple(measurement_blocks or (circuit_chunk,)))
-
-    def _apply_syndrome_extraction_blocks(self,
-                                  circuit_chunk: stim.Circuit,
-                                  rounds: int = 1,
-                                  noiseless: bool = False,
-                                  z_only: bool = False,
-                                  measurement_blocks: Optional[Tuple[stim.Circuit, ...]] = None):
-        """
-        Applies syndrome extraction with automated Tracker integration.
-
-        Args:
-            circuit_chunk: The complete physical circuit for one SE round.
-            measurement_blocks: Explicit tracker boundaries within the round.
-                Each block starts from its input preparation and ends in one
-                contiguous readout layer. When omitted, ``circuit_chunk`` is
-                treated as one measurement block.
-            rounds: Number of times to repeat.
-            noiseless: If True, tag all gate instructions in circuit_chunk as 'noiseless'
-                so the noise injector skips them. Useful for injection-stabilization rounds.
-            z_only: If True, only Z-ancilla measurements emit DETECTOR instructions.
-                X-ancilla are still measured (so the tableau update is correct) but
-                suppressed from the DEM. State is stored for apply_data_readout(z_only=True).
-        """
         if rounds < 1:
             return
         if z_only and self.if_detector and getattr(self.system, "active_gauges", ()):
@@ -284,22 +285,30 @@ class CircuitBuilder:
             raise ValueError("measurement_blocks must not be empty.")
         if noiseless:
             blocks = tuple(_make_noiseless(block) for block in blocks)
-        circuit_chunk = self._join_measurement_blocks(blocks)
 
+        params = dict(rounds=rounds, noiseless=bool(noiseless), z_only=bool(z_only))
         if not self.if_detector:
-            self.circuit += circuit_chunk
+            # Use the actual emitted block as the delta. Stim may fuse its
+            # first instruction with the previous extraction or reset layer.
+            body = self._join_measurement_blocks(blocks)
             if rounds > 1:
                 steady_round_body = stim.Circuit()
                 steady_round_body.append("TICK")
-                steady_round_body += circuit_chunk
-                self.circuit += steady_round_body
+                steady_round_body += body
+                body += steady_round_body
                 if rounds > 2:
-                    self.circuit.append(stim.CircuitRepeatBlock(
-                        rounds - 2,
-                        steady_round_body,
-                    ))
+                    body.append(stim.CircuitRepeatBlock(rounds - 2, steady_round_body))
+            with self._journal.operation(self, "syndrome_extraction", body=body, **params):
+                self._circuit += body
             return
 
+        with self._journal.operation(self, "syndrome_extraction", **params):
+            return self._apply_syndrome_extraction_blocks(blocks, rounds, z_only)
+
+    def _apply_syndrome_extraction_blocks(
+        self, blocks: Tuple[stim.Circuit, ...], rounds: int, z_only: bool,
+    ):
+        """Track and emit one or more rounds of prepared measurement blocks."""
         analyses = tuple(
             self._analyze_measurement_block(block, z_only=z_only)
             for block in blocks
@@ -320,7 +329,7 @@ class CircuitBuilder:
 
         _log.debug("Applying first round of syndrome extraction...")
         self._process_measurement_blocks(
-            output_circuit=self.circuit,
+            output_circuit=self._circuit,
             analyses=analyses,
             shift_round=True,
         )
@@ -334,10 +343,10 @@ class CircuitBuilder:
         )
         # A selected product can close against a detector from an earlier
         # round. Give the tracker the prefix before compressing equal bodies.
-        steady_start = len(self.circuit)
-        self.circuit.append("TICK")
+        steady_start = len(self._circuit)
+        self._circuit.append("TICK")
         self._process_measurement_blocks(
-            output_circuit=self.circuit,
+            output_circuit=self._circuit,
             analyses=analyses,
             shift_round=True,
         )
@@ -354,7 +363,7 @@ class CircuitBuilder:
             analyses=analyses,
         )
         if repeated_round_body is not None:
-            self.circuit.append(stim.CircuitRepeatBlock(
+            self._circuit.append(stim.CircuitRepeatBlock(
                 rounds - 2,
                 repeated_round_body,
             ))
@@ -369,19 +378,19 @@ class CircuitBuilder:
             persistent_logical_components = set(
                 self.tracker.stabilizer_with_logical_components
             )
-            explicit_start = len(self.circuit)
+            explicit_start = len(self._circuit)
             first_body = None
             can_repeat = not getattr(self.system, "active_gauges", ())
             for _ in range(rounds - 2):
-                start = len(self.circuit)
-                self.circuit.append("TICK")
+                start = len(self._circuit)
+                self._circuit.append("TICK")
                 self._process_measurement_blocks(
-                    output_circuit=self.circuit,
+                    output_circuit=self._circuit,
                     analyses=analyses,
                     shift_round=True,
                 )
                 if can_repeat:
-                    body = self.circuit[start:]
+                    body = self._circuit[start:]
                     if first_body is None:
                         first_body = body
                     elif body != first_body:
@@ -397,13 +406,13 @@ class CircuitBuilder:
             # emitted bodies; this does not extrapolate an unverified tracker
             # transition or omit accumulated logical-frame records.
             if can_repeat:
-                self.circuit = self.circuit[:explicit_start]
-                self.circuit.append(stim.CircuitRepeatBlock(rounds - 2, first_body))
+                self._circuit = self._circuit[:explicit_start]
+                self._circuit.append(stim.CircuitRepeatBlock(rounds - 2, first_body))
             return
 
-        self.circuit.append(stim.CircuitRepeatBlock(
+        self._circuit.append(stim.CircuitRepeatBlock(
             rounds - 2,
-            self.circuit[steady_start:],
+            self._circuit[steady_start:],
         ))
 
         persistent_logical_components = set(
@@ -734,7 +743,7 @@ class CircuitBuilder:
             or tracker.logical_history
             or tracker.absorbed_ops.count
             or tracker.post_select_row_indices
-            or self.circuit.num_observables > 0
+            or self._circuit.num_observables > 0
             or tracker.total_observables > 0
         ):
             return None
@@ -1236,6 +1245,7 @@ class CircuitBuilder:
         return back_pauli, measurement_qubit_indices
 
 
+    @_record
     def apply_unitary_block(self, unitary_block: stim.Circuit, noiseless: bool = False):
         """
         Applies a unitary circuit block and updates the tracker's tableau.
@@ -1249,19 +1259,19 @@ class CircuitBuilder:
                        noise injection rules skip them.
         """
         # Append the unitary block to the circuit
-        if self.circuit[-1].name != "TICK":
-            self.circuit.append("TICK")
+        if self._circuit[-1].name != "TICK":
+            self._circuit.append("TICK")
 
         if noiseless:
             # Re-emit each instruction with the noiseless tag
             for inst in unitary_block:
                 if isinstance(inst, stim.CircuitInstruction):
-                    self.circuit.append(
+                    self._circuit.append(
                         inst.name, inst.targets_copy(), inst.gate_args_copy(),
                         tag="noiseless",
                     )
         else:
-            self.circuit += unitary_block
+            self._circuit += unitary_block
 
         # Update the tracker's tableau to reflect the unitary transformation
         self.tracker.process_unitary_block(unitary_block)
@@ -1269,6 +1279,7 @@ class CircuitBuilder:
     # --------------------------------------------------------------------------
     # D. Logical Coupler Activity, Stabilizer Masking/Unmasking
     # --------------------------------------------------------------------------
+    @_record
     def combine_patches(self, patch_names: List[str], output_patch, name: str):
         """Adopt established active checks as one patch, without physical gates.
 
@@ -1280,6 +1291,7 @@ class CircuitBuilder:
         from .patch_combination import combine_patches
         return combine_patches(self, patch_names, output_patch, name)
 
+    @_record
     def activate_coupler(self, name: str):
         """
         Turn on the logical coupler. A wrapper for QECSystem.activate_coupler.
@@ -1288,6 +1300,7 @@ class CircuitBuilder:
         # Call the system's state manager
         self.system.activate_coupler(name)
 
+    @_record
     def deactivate_coupler(self, name: str):
         """
         Turn off the logical coupler and restore original patch boundaries.
@@ -1313,6 +1326,7 @@ class CircuitBuilder:
     # --------------------------------------------------------------------------
     # E. Data Qubit Measurement
     # --------------------------------------------------------------------------
+    @_record
     def apply_mid_data_readout(
         self,
         measurements: Dict[int, str],
@@ -1359,8 +1373,8 @@ class CircuitBuilder:
                 f"indices {sorted(inactive)}."
             )
 
-        if len(self.circuit) > 0 and self.circuit[-1].name != "TICK":
-            self.circuit.append("TICK")
+        if len(self._circuit) > 0 and self._circuit[-1].name != "TICK":
+            self._circuit.append("TICK")
 
         block = stim.Circuit()
         tag = "noiseless" if noiseless else ""
@@ -1382,13 +1396,13 @@ class CircuitBuilder:
                     "Mid-circuit data readout cannot discard syndrome ancillas."
                 )
             self._process_measurement_blocks(
-                output_circuit=self.circuit,
+                output_circuit=self._circuit,
                 analyses=(analysis,),
                 shift_round=True,
             )
         else:
-            self.circuit += block
-            self.circuit.append("SHIFT_COORDS", [], [0, 0, 1])
+            self._circuit += block
+            self._circuit.append("SHIFT_COORDS", [], [0, 0, 1])
 
         self.system.active_qubit_indices.difference_update(normalized)
 
@@ -1439,9 +1453,9 @@ class CircuitBuilder:
         If a separator already has another purpose, keep the circuit unchanged
         and supply available_measurements when evaluating it.
         """
-        if len(self.circuit) == 0 or self.circuit[-1].name != "TICK":
+        if len(self._circuit) == 0 or self._circuit[-1].name != "TICK":
             raise ValueError("A live boundary requires an existing trailing TICK")
-        tick = self.circuit[-1]
+        tick = self._circuit[-1]
         if tick.tag == LIVE_BOUNDARY_TAG:
             return
         if tick.tag:
@@ -1449,13 +1463,14 @@ class CircuitBuilder:
                 f"Cannot replace TICK[{tick.tag}] with a live boundary. "
                 "Preserve the tag and supply available_measurements instead."
             )
-        self.circuit.pop()
-        self.circuit.append("TICK", tag=LIVE_BOUNDARY_TAG)
+        self._circuit.pop()
+        self._circuit.append("TICK", tag=LIVE_BOUNDARY_TAG)
+        self._journal.retag_boundary(self._circuit)
 
     def _append_data_readout_layer(self, final_measurements, *, noiseless=False, live_boundary=False):
         """Emit the original one-call XYZ layer and return its physical order."""
-        if len(self.circuit) > 0 and self.circuit[-1].name != "TICK":
-            self.circuit.append("TICK")
+        if len(self._circuit) > 0 and self._circuit[-1].name != "TICK":
+            self._circuit.append("TICK")
         if live_boundary:
             self.mark_live_boundary()
         n = self.tracker.num_qubits
@@ -1464,7 +1479,7 @@ class CircuitBuilder:
         for basis, gate in (("X", "MX"), ("Y", "MY"), ("Z", "M")):
             indices = [q for q, b in final_measurements.items() if b == basis]
             if indices:
-                self.circuit.append(gate, indices, tag=tag)
+                self._circuit.append(gate, indices, tag=tag)
             sorted_indices.extend(indices)
         final_paulis = np.zeros((len(sorted_indices), 2*n), dtype=np.uint8)
         for i, q in enumerate(sorted_indices):
@@ -1501,45 +1516,55 @@ class CircuitBuilder:
                 if name not in self.system.coupler_patches:
                     raise ValueError(f"Unknown readout-stage coupler {name!r}")
 
-        # Explicit historical control keeps its original single-call tracker.
-        # The physical layer is identical to the staged default in both paths.
-        if self.tracker.logical_tracking == "legacy":
-            self.apply_data_readout(final_measurements, noiseless=noiseless)
+        with self._journal.staged():
+            # Explicit historical control keeps its original single-call tracker.
+            # The physical layer is identical to the staged default in both paths.
+            if self.tracker.logical_tracking == "legacy":
+                self.apply_data_readout(final_measurements, noiseless=noiseless)
+                for stage in stages:
+                    for name in stage.deactivate_couplers:
+                        self.deactivate_coupler(name)
+                return
+
+            if self.if_detector and getattr(self.system, "active_gauges", ()):
+                self.tracker.classify_subsystem_state(self.system, require_complete=True)
+                self._classify_subsystem_roles(self.tracker)
+            self._journal.drain(self._circuit)
+            sorted_indices, final_paulis = self._append_data_readout_layer(
+                final_measurements, noiseless=noiseless)
+            # The physical XYZ order and semantic stage order can be different.
+            owners = {}
+            self._journal.drain(self._circuit, owners)
+            positions = {q: i for i, q in enumerate(sorted_indices)}
+            base = self.tracker.total_measurements
+            if self.if_detector:
+                self.tracker.total_measurements += len(sorted_indices)
+                self.tracker.meas_rec_to_idx_map.update(
+                    {base+i: q for i, q in enumerate(sorted_indices)})
             for stage in stages:
                 for name in stage.deactivate_couplers:
                     self.deactivate_coupler(name)
-            return
+                selected = sorted(positions[q] for q in stage.qubits)
+                if selected:
+                    with self._journal.operation(self, "staged_data_readout", noiseless=noiseless):
+                        if self.if_detector:
+                            self.tracker.process_data_measurement(
+                                circuit=self._circuit,
+                                final_paulis=final_paulis[selected],
+                                idx_to_coord_map=self.system.qubit_coords,
+                                syndrome_qubit_indices=self.system.syndrome_indices,
+                                measurement_record_indices=[base+i for i in selected],
+                                **self._data_readout_context(stage.qubits),
+                            )
+                    # A failed stage cannot claim an ID later reused by another action.
+                    owners.update(dict.fromkeys(stage.qubits, len(self._journal.events) - 1))
+                elif self.if_detector and stage.deactivate_couplers:
+                    # A zero-data coupler can still declare a code boundary.
+                    self.tracker._v2_classify_stabilizers(
+                        self._data_readout_context(())["active_stabilizers"])
+                self.system.active_qubit_indices.difference_update(stage.qubits)
 
-        if self.if_detector and getattr(self.system, "active_gauges", ()):
-            self.tracker.classify_subsystem_state(self.system, require_complete=True)
-            self._classify_subsystem_roles(self.tracker)
-        sorted_indices, final_paulis = self._append_data_readout_layer(
-            final_measurements, noiseless=noiseless)
-        positions = {q: i for i, q in enumerate(sorted_indices)}
-        base = self.tracker.total_measurements
-        if self.if_detector:
-            self.tracker.total_measurements += len(sorted_indices)
-            self.tracker.meas_rec_to_idx_map.update(
-                {base+i: q for i, q in enumerate(sorted_indices)})
-        for stage in stages:
-            for name in stage.deactivate_couplers:
-                self.deactivate_coupler(name)
-            selected = sorted(positions[q] for q in stage.qubits)
-            if self.if_detector and selected:
-                self.tracker.process_data_measurement(
-                    circuit=self.circuit,
-                    final_paulis=final_paulis[selected],
-                    idx_to_coord_map=self.system.qubit_coords,
-                    syndrome_qubit_indices=self.system.syndrome_indices,
-                    measurement_record_indices=[base+i for i in selected],
-                    **self._data_readout_context(stage.qubits),
-                )
-            elif self.if_detector and stage.deactivate_couplers:
-                # A zero-data coupler can still declare a code boundary.
-                self.tracker._v2_classify_stabilizers(
-                    self._data_readout_context(())["active_stabilizers"])
-            self.system.active_qubit_indices.difference_update(stage.qubits)
-
+    @_record
     def apply_data_readout(self, final_measurements: Dict[int, str] = None, noiseless: bool = False,
                            z_only: bool = False, resolve_absorbed: bool = True, *,
                            live_boundary: bool = False):
@@ -1586,24 +1611,24 @@ class CircuitBuilder:
                 n_data       = len(data_indices)
                 z_anc_pos    = {q: i for i, q in enumerate(syn_qubit_indices) if q not in x_anc_set}
 
-                z_start = len(self.circuit)
+                z_start = len(self._circuit)
                 for stab in self.system.active_stabilizers_z:
                     recs = [stim.target_rec(-n_data + data_pos[q]) for q in stab['data_indices']]
                     recs.append(stim.target_rec(-n_data - n_meas_per_round + z_anc_pos[stab['syn_idx']]))
-                    self.circuit.append("DETECTOR", recs)
+                    self._circuit.append("DETECTOR", recs)
 
                 # Retain the manual Z basis and the tracker's logical roles.
-                n_before = len(self.circuit)
+                n_before = len(self._circuit)
                 self.tracker.process_data_measurement(
-                    circuit=self.circuit,
+                    circuit=self._circuit,
                     final_paulis=final_paulis,
                     idx_to_coord_map=self.system.qubit_coords,
                     syndrome_qubit_indices=self.system.syndrome_indices,
                     resolve_absorbed=resolve_absorbed,
                     **readout_context,
                 )
-                annotations = self.circuit[n_before:]
-                self.circuit = self.circuit[:n_before]
+                annotations = self._circuit[n_before:]
+                self._circuit = self._circuit[:n_before]
                 selected = [op for op in annotations
                             if op.name == "DETECTOR" and op.tag == POST_SELECT_TAG]
                 if selected:
@@ -1613,25 +1638,25 @@ class CircuitBuilder:
                         return _parity_mask(-t.value - 1 for t in op.targets_copy())
 
                     remaining = {mask(op): op for op in selected}
-                    z_checks = self.circuit[z_start:]
-                    self.circuit = self.circuit[:z_start]
+                    z_checks = self._circuit[z_start:]
+                    self._circuit = self._circuit[:z_start]
                     basis = {}
                     for op in z_checks:
                         parity = mask(op)
                         _insert_parity(basis, parity)
-                        _append_detector(self.circuit, op.targets_copy(), [],
+                        _append_detector(self._circuit, op.targets_copy(), [],
                                          post_select=remaining.pop(parity, None) is not None)
                     # A selected product must stay intact, even if the manual
                     # basis contains only its individual factors.
                     for parity, op in remaining.items():
                         if _contains_parity(basis, parity):
-                            self.circuit.append(op)
+                            self._circuit.append(op)
                 for op in annotations:
                     if op.name == "OBSERVABLE_INCLUDE":
-                        self.circuit.append(op)
+                        self._circuit.append(op)
             else:
                 self.tracker.process_data_measurement(
-                    circuit=self.circuit,
+                    circuit=self._circuit,
                     final_paulis=final_paulis,
                     idx_to_coord_map=self.system.qubit_coords,
                     syndrome_qubit_indices=self.system.syndrome_indices,
@@ -1677,7 +1702,7 @@ class CircuitBuilder:
 
         factory_method = getattr(NoiseInjector, method_name)
         clean_circuit = self._finalize_logical_history(
-            self.circuit if circuit is None else circuit,
+            self._circuit if circuit is None else circuit,
         )
 
         # 3. Inject noise
@@ -1746,5 +1771,5 @@ class CircuitBuilder:
         the current buffer unchanged (it does not retract earlier exports).
         """
         if self.if_detector and include_logical_history:
-            self._finalize_logical_history(self.circuit)
+            self._finalize_logical_history(self._circuit)
         return self.circuit

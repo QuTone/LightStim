@@ -9,6 +9,7 @@ from typing import FrozenSet, Literal, Optional, Sequence, Tuple
 
 import stim
 
+from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
@@ -66,7 +67,7 @@ def _fully_noiseless_extraction_round(system: QECSystem) -> stim.Circuit:
     return result
 
 
-class RotatedSurfaceDefectMemoryExperiment:
+class RotatedSurfaceDefectMemoryExperiment(_HasAtomicOperations):
     """Build a memory experiment that disables one data qubit mid-circuit.
 
     The experiment prepares a rotated surface-code memory, measures the chosen

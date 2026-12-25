@@ -180,6 +180,20 @@ stats = pipeline.run(noisy)
 print(f"LER: {stats.logical_error_rate:.3e} ± {stats.ler_error_bar():.3e}")
 ```
 
+### Inspect the atomic operations
+
+The builder above records which atomic operation produced each gate and
+measurement. Its [Atomic Operation Trace](docs/api/atomic_operations.md)
+lets you inspect the circuit without running a simulation.
+
+```python
+ops = builder.atomic_operations
+ops.validate(noisy)  # Compare the schedules after removing noise.
+assert ops.count_by_type()["syndrome_extraction"] == 1
+assert ops.count_by_type(expand_rounds=True)["syndrome_extraction"] == 5
+assert ops[1].gate_counts()["CX"] == 400
+```
+
 ### Decoder options
 
 | Decoder | Config | Notes |
@@ -350,6 +364,11 @@ view.save_html("detslice.html")
 view
 ```
 
+To select individual operations that share a tick, pass the trace from
+the same build, as in `visualize_detslice(noisy, trace=ops)` for the memory
+example above. This keeps the original Stim TICKs. With only a Stim circuit,
+the viewer shows physical gates and detector regions without operation labels.
+
 ## Interactive web UI (optional)
 
 LightStim ships with a small FastAPI server (`server/`) that exposes every
@@ -404,7 +423,8 @@ simulation parameters — the same way a collaborator who knows the codebase wou
 
 ## Documentation
 
-- `docs/api/ir.md` — `QECPatch`, `QECSystem`, `CircuitBuilder`, `SyndromeTracker`, `LogicalCouplerProtocol`
+- [IR reference](docs/api/ir.md) — `QECPatch`, `QECSystem`, `CircuitBuilder`, `SyndromeTracker`, `LogicalCouplerProtocol`
+- [Atomic Operation Trace](docs/api/atomic_operations.md) — gate ownership, detector dependencies, detector slice exports and code structure
 - `docs/api/simulation.md` — `SimulationPipeline`, `DecoderConfig`, `SimulationStats`, MWPF configuration
 - `docs/getting_started.md` — installation, quick start, and QEC concepts
 - `docs/vision.md` — design philosophy, key abstractions, and the LightStim + AI workflow
