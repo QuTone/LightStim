@@ -7,7 +7,8 @@ Results are saved to CSV with per-task checkpointing (append-on-complete).
 Supported codes
 ---------------
 Topological (require --distances):
-    rotated_sc, rotated_sc_defect, unrotated_sc, toric, color, xzzx_sc
+    rotated_sc, rotated_sc_defect, unrotated_sc, toric, color, color_488, xzzx_sc
+    pqrm_1_2_4, pqrm_1_3_5, pqrm_1_4_6 (encoded memory, fixed distance 3)
 Subsystem (require --distances):
     bacon_shor (dedicated four-layer XZ extraction)
     subsystem_surface (planar triangle gauges, dedicated eight-layer XZ extraction)
@@ -182,18 +183,21 @@ _SHYPS_CONFIGS = {
     "shyps_961_25_16": {"r": 5, "d": 16},
 }
 
+_PQRM_CODES = {f"pqrm_1_{m-2}_{m}": m for m in (4, 5, 6)}
 _TOPO_CODES = {
     "rotated_sc",
     "rotated_sc_defect",
     "unrotated_sc",
     "toric",
     "color",
+    "color_488",
     "xzzx_sc",
 }
 _BB_CODES   = set(_BB_CONFIGS)
 _HGP_CODES  = set(_HGP_CONFIGS)
 _DISTANCE_CODES = _TOPO_CODES | {"bacon_shor", "subsystem_surface"}
-ALL_CODES   = sorted(_DISTANCE_CODES | _BB_CODES | _HGP_CODES | set(_SHYPS_CONFIGS) | {"h_code"})
+ALL_CODES   = sorted(_DISTANCE_CODES | _BB_CODES | _HGP_CODES | set(_SHYPS_CONFIGS)
+                     | set(_PQRM_CODES) | {"h_code"})
 
 H_SE_CIRCUITS = {
     "dedicated": HCodeExtractionBlock,
@@ -276,6 +280,11 @@ def _make_code(code_name: str, distance: int, se_circuit: str | None = None,
         return UnrotatedSurfaceCode(distance=distance), UnrotatedSurfaceCodeExtractionBlock
     if code_name == "toric":
         return ToricCode(distance=distance), ToricCodeExtractionBlock
+    if code_name == "color_488":
+        if se_circuit not in (None, "default", "middle_out"):
+            raise ValueError("color_488 requires middle_out extraction")
+        return (ColorCode(distance=distance, lattice_family="488", layout="rectangle"),
+                ColorCodeMiddleOutBlock)
     if code_name == "color":
         spec = _color_se_spec(se_circuit)
         return ColorCode(distance=distance, layout=spec.layout), spec.block_class
@@ -377,10 +386,19 @@ def build_circuit(
     for name, rate in (("p", p), ("p_idle", p_idle), ("p_1q", p_1q)):
         if rate is not None and (not np.isfinite(rate) or not 0 <= rate <= 1):
             raise ValueError(f"{name} must be finite and between 0 and 1.")
-    code, block_cls = _make_code(code_name, distance, se_circuit, h_n=h_n)
     noise = benchmark_noise(p, noise_model, noise_custom_params, p_idle=p_idle, p_1q=p_1q)
     r = rounds if rounds is not None else distance
+    if code_name in _PQRM_CODES:
+        from lightstim.protocols.pqrm_memory import PQRMMemoryExperiment
 
+        if distance != 3 or se_circuit not in (None, "default", "dedicated"):
+            raise ValueError("Encoded PQRM memory requires distance 3 and dedicated extraction")
+        exp = PQRMMemoryExperiment(_PQRM_CODES[code_name], rounds=r, basis=basis,
+                                   noise_params=noise, noise_model=noise_model)
+        circuit = exp.build()
+        return circuit, len(exp.system.data_indices), circuit.num_qubits, exp.system.num_logicals
+
+    code, block_cls = _make_code(code_name, distance, se_circuit, h_n=h_n)
     with contextlib.redirect_stdout(io.StringIO()):
         if code_name == "rotated_sc_defect":
             exp = RotatedSurfaceDefectMemoryExperiment(
@@ -390,7 +408,9 @@ def build_circuit(
                 noise_params=noise,
                 noise_model=noise_model,
             )
-        elif code_name == "color":
+        elif code_name in ("color", "color_488"):
+            if code_name == "color_488":
+                se_circuit = "middle_out"
             spec = _color_se_spec(se_circuit)
             if basis not in spec.supported_bases:
                 supported = ", ".join(sorted(spec.supported_bases))
@@ -583,7 +603,7 @@ def run(tasks: list[dict], decoder_cfg: DecoderConfig | None,
 
     for i, task in enumerate(pending):
         se_label = (
-            f" se={task['se_circuit']}" if task["code"] in {"color", "h_code"} else ""
+            f" se={task['se_circuit']}" if task["code"] in {"color", "color_488", "h_code"} else ""
         )
         size_label = f"n={task['h_n']} " if task["code"] == "h_code" else ""
         label = (f"[{i+1}/{len(pending)}] {task['code']} "
@@ -612,12 +632,13 @@ def run(tasks: list[dict], decoder_cfg: DecoderConfig | None,
                 batch_size=batch_size, seed=seed, num_workers=num_workers,
             )
         else:
-            if task["code"] in _SHYPS_CONFIGS and decoder_cfg.name == "pymatching":
+            if (task["code"] in _SHYPS_CONFIGS or task["code"] in _PQRM_CODES) and decoder_cfg.name == "pymatching":
+                family = "PQRM" if task["code"] in _PQRM_CODES else "SHYPS"
                 try:
                     circuit.detector_error_model(decompose_errors=True)
                 except ValueError as ex:
                     raise ValueError(
-                        "This SHYPS memory DEM cannot be decomposed for PyMatching. "
+                        f"This {family} memory DEM cannot be decomposed for PyMatching. "
                         "Use cpu_bposd, gpu_bposd, relay-bp, mwpf or mle-ilp "
                         "with the complete automatic detector set."
                     ) from ex
@@ -636,8 +657,9 @@ def run(tasks: list[dict], decoder_cfg: DecoderConfig | None,
             / result["accepted"]
         ) ** 0.5 if result["accepted"] else np.nan
         rounds = task["rounds"]
-        if not result["accepted"] or task["code"] == "rotated_sc_defect":
-            # The defect protocol's rounds field counts only the pre-defect stage.
+        if not result["accepted"] or task["code"] in ("rotated_sc_defect", "color_488"):
+            # These counts refer to pre-defect rounds or individual measurement
+            # layers including final readout, not complete memory cycles.
             logical_failure_rate_per_round = None
             logical_failure_rate_per_round_se = None
         elif block_failure_probability >= 1:
@@ -653,10 +675,13 @@ def run(tasks: list[dict], decoder_cfg: DecoderConfig | None,
                 * block_failure_se
             )
 
-        if task["code"] == "color":
+        if task["code"] in ("color", "color_488"):
             color_spec = _color_se_spec(task["se_circuit"])
             layout = color_spec.layout
             block_class = color_spec.block_class.__name__
+        elif task["code"] in _PQRM_CODES:
+            layout = "punctured"
+            block_class = "PQRMExtractionBlock"
         elif task["code"] == "h_code":
             layout = "code_default"
             block_class = H_SE_CIRCUITS[task["se_circuit"]].__name__
@@ -716,7 +741,7 @@ def main():
                     help=f"QEC code(s) to benchmark. Built-in: {', '.join(ALL_CODES)}")
     ap.add_argument("--distances", nargs="+", type=int, default=None,
                     help="Distances to sweep (required for topological / subsystem codes; "
-                         "BB/HGP codes use their built-in distance)")
+                         "BB/HGP/PQRM codes use their built-in distance)")
     ap.add_argument("--h-n", nargs="+", type=int, default=[6],
                     help="H-code data-qubit counts: even n >= 6 (default: 6; distance stays 2)")
     ap.add_argument("--h-se-circuits", nargs="+", choices=list(H_SE_CIRCUITS),
@@ -732,18 +757,17 @@ def main():
     ap.add_argument("--p-1q", type=float, default=None,
                     help="Override one-qubit gate noise rate (default: each swept p)")
     ap.add_argument("--basis", nargs="+", choices=["Z", "X", "Y"], default=["Z"],
-                    help="Logical basis to run (default: Z). Color Code supports "
+                    help="Logical basis to run (default: Z). PQRM and Color Code support "
                          "X/Y/Z except middle_out, which supports X/Z.")
     ap.add_argument(
         "--color-se-circuits",
         nargs="+",
         choices=list(COLOR_SE_CIRCUITS),
-        default=[DEFAULT_COLOR_SE_CIRCUIT],
-        help="Color Code syndrome-extraction circuits to benchmark "
-             f"(default: {DEFAULT_COLOR_SE_CIRCUIT})",
+        help=f"Color Code extraction (default: {DEFAULT_COLOR_SE_CIRCUIT} for color, "
+             "middle_out for color_488)",
     )
     ap.add_argument("--rounds", type=int, default=None,
-                    help="Complete SE cycles per memory shot (default: distance)")
+                    help="SE cycles per shot, or measurement layers for color_488 (default: distance)")
     ap.add_argument(
         "--decoder",
         choices=[
@@ -751,7 +775,7 @@ def main():
             "ionq-beam-search", "relay-bp", "ldpc-bp", "tesseract",
         ],
         default=None,
-        help="Decoder for decode mode (default: bposd on CPU if SHYPS is selected, otherwise pymatching)",
+        help="Decoder for decode mode (default: bposd for SHYPS or PQRM, otherwise pymatching)",
     )
     ap.add_argument("--decoder-params", default="{}",
                     help="JSON object of decoder-specific parameter overrides; recorded in the CSV/checkpoint key")
@@ -776,7 +800,7 @@ def main():
         ap.error("--decoder applies only to --mode decode")
     if args.decoder is None:
         args.decoder = (
-            "bposd" if set(args.codes) & set(_SHYPS_CONFIGS) else "pymatching"
+            "bposd" if set(args.codes) & (_SHYPS_CONFIGS.keys() | _PQRM_CODES.keys()) else "pymatching"
         ) if args.mode == "decode" else "none"
     try:
         decoder_params = json.loads(args.decoder_params)
@@ -819,8 +843,17 @@ def main():
     variable_distance = [c for c in args.codes if c in _DISTANCE_CODES]
     if variable_distance and not args.distances:
         ap.error(f"--distances is required for these codes: {variable_distance}")
-    if "Y" in args.basis and any(code != "color" for code in args.codes):
-        ap.error("--basis Y is currently supported here only for Color Code")
+    if "color_488" in args.codes:
+        if args.color_se_circuits and args.color_se_circuits != ["middle_out"]:
+            ap.error("color_488 requires middle_out extraction")
+        if args.rounds == 1:
+            ap.error("color_488 requires at least two measurement layers")
+        if "Y" in args.basis:
+            ap.error("color_488 middle_out supports only X/Z memory experiments")
+    if args.color_se_circuits is None:
+        args.color_se_circuits = [DEFAULT_COLOR_SE_CIRCUIT]
+    if "Y" in args.basis and any(code != "color" and code not in _PQRM_CODES for code in args.codes):
+        ap.error("--basis Y is supported here only for Color Code and PQRM")
     if (
         "color" in args.codes
         and "Y" in args.basis
@@ -858,17 +891,21 @@ def main():
             distances = [_SHYPS_CONFIGS[code]["d"]]
         elif code == "h_code":
             distances = [2]
+        elif code in _PQRM_CODES:
+            distances = [3]
         else:
             distances = args.distances
         if code == "color":
             se_circuits = args.color_se_circuits
+        elif code == "color_488":
+            se_circuits = ["middle_out"]
         elif code == "h_code":
             se_circuits = args.h_se_circuits
         elif code in _HGP_CONFIGS:
             se_circuits = [_HGP_CONFIGS[code]["se_circuit"]]
         elif code == "rotated_sc_defect":
             se_circuits = ["alternating_defect_gauges"]
-        elif code in {"bacon_shor", "subsystem_surface"} or code in _SHYPS_CONFIGS:
+        elif code in {"bacon_shor", "subsystem_surface"} or code in _SHYPS_CONFIGS or code in _PQRM_CODES:
             se_circuits = ["dedicated"]
         else:
             se_circuits = ["default"]
