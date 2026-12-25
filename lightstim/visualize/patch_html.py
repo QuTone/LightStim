@@ -43,6 +43,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+import numpy as np
 import stim
 
 from lightstim.ir.coupler import LogicalCouplerPatch
@@ -95,11 +96,13 @@ def _qubit_id(value: Any) -> int:
     # numpy integers are valid IDs; floats and strings would silently remap IDs.
     import operator
 
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"Qubit ID must be a nonnegative integer, got {value!r}.")
     try:
         result = operator.index(value)
     except TypeError as exc:
         raise ValueError(f"Qubit ID must be an integer, got {value!r}.") from exc
-    if isinstance(value, bool) or result < 0:
+    if result < 0:
         raise ValueError(f"Qubit ID must be a nonnegative integer, got {value!r}.")
     return result
 
