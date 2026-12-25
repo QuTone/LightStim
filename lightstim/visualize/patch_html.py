@@ -224,6 +224,10 @@ def patch_view_data(patch: QECPatch, *, title: str | None = None,
     # Bound work before copying operators or building an HTML document. Count
     # every displayed qubit, including syndrome/flag qubits, not only data.
     _check_size(len(patch.qubit_coords))
+    return _patch_data(patch, title=title, overlays=overlays)
+
+
+def _patch_data(patch, *, title=None, overlays=None):
     # Couplers can refer to qubits owned by other patches, even after system
     # registration. Resolving those references needs a system-level viewer;
     # inventing local IDs here would misrepresent the physical support.
@@ -267,6 +271,10 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
     if not isinstance(system, QECSystem):
         raise TypeError("Expected a QECSystem instance.")
 
+    return _system_data(system, title=title, overlays=overlays, viewer=True)
+
+
+def _system_data(system, *, title=None, overlays=None, viewer=False):
     patches = []
     site_roles = defaultdict(dict)
     check_owners = defaultdict(list)
@@ -281,6 +289,10 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
             "patch_class": type(patch).__name__, "qubits": sorted(registration.values()),
             "offset": [float(value) for value in offset],
         }
+        if not viewer:
+            descriptor["local_to_global"] = [
+                [_qubit_id(q), _qubit_id(r)] for q, r in sorted(registration.items())
+            ]
         parameters = _configured_parameters(patch)
         if parameters:
             descriptor["parameters"] = parameters
@@ -291,7 +303,8 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
                 check_owners[category, uid].append(name)
 
     known = set(site_roles)
-    _check_size(len(known), "System")
+    if viewer:
+        _check_size(len(known), "System")
     qubits = []
     for q in sorted(known):
         roles = site_roles[q]
@@ -332,6 +345,9 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
             op.update(id=f"{primary}:{op['id']}", patch=primary, patches=list(owners))
             if category == "stabilizer":
                 op["active"] = uid in system.active_stabilizer_indices
+                if not viewer:
+                    declared = _operator(system.stabilizers[uid], category, uid, known, Counter())
+                    op["declared_support"] = declared["support"]
             elif category == "gauge":
                 op["active"] = uid in system.active_gauge_indices
             operators.append(op)
@@ -343,6 +359,44 @@ def system_view_data(system: QECSystem, *, title: str | None = None,
         "patches": patches, "qubits": qubits, "operators": operators,
         "overlays": _annotations(overlays, known),
     }
+
+
+def structure_data(source: QECPatch | QECSystem) -> dict:
+    """Return current code structure independently of the HTML viewer size limit.
+
+    A patch uses its own IDs. A system uses global IDs and lists each registered
+    patch's local-to-global pairs. System stabilizer support is effective, with
+    declared_support retaining factors suppressed by a defect projection.
+    Each patch's declarations preserve multiplicity and syndrome sites even
+    when the system deduplicates identical checks or retires logical records.
+    """
+    if isinstance(source, QECSystem):
+        data = _system_data(source)
+        data["scope"] = "system"
+        registered = {q["id"] for q in data["qubits"]}
+        data["unregistered_qubits"] = sorted(set(source.qubit_coords) - registered)
+        for item in data["patches"]:
+            patch, _ = source.patches[item["id"]]
+            local = source.local_to_global_map[item["id"]]
+            item["num_logicals"] = int(patch.num_logicals)
+            declarations = []
+            names = Counter()
+            for category, records in (("stabilizer", patch.stabilizers),
+                                      ("logical", patch.logical_ops),
+                                      ("gauge", patch.gauges)):
+                for i, record in enumerate(records):
+                    global_record = source._translate_record(record, local)
+                    op = _operator(global_record, category, i, registered, names)
+                    op["id"] = f"{item['id']}:declared:{op['id']}"
+                    declarations.append(op)
+            item["declarations"] = declarations
+    elif isinstance(source, QECPatch):
+        data = _patch_data(source)
+        data["scope"] = "patch"
+    else:
+        raise TypeError("Expected a QECPatch or QECSystem instance.")
+    data["schema"] = "lightstim.structure.v1"
+    return data
 
 
 def patch_html(patch: QECPatch | QECSystem, *, title: str | None = None,

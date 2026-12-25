@@ -115,7 +115,9 @@ function installDetsliceExport({ frames, filename, getState }) {
     let failure = "";
     try {
       const serializer = new XMLSerializer();
-      const graphic = (tick, prefix) => makeDetsliceSvg(frames[tick], { showRegions, prefix });
+      const graphic = (tick, prefix) => makeDetsliceSvg(frames[tick], {
+        showRegions, prefix, operationId: state.range?.id,
+      });
       const name = `${basename}-${selection}`;
       const blob = exportGrid
         ? detsliceExportGrid(ticks, graphic, serializer)
