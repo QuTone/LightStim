@@ -15,7 +15,27 @@ from lightstim.ir.operation import CSSLogicalOpSet
 _log = logging.getLogger(__name__)
 
 
-class CNOTTransExperiment(QECExperiment):
+class _TransversalExperiment(QECExperiment):
+    """Track a logical operation between two full extraction intervals."""
+
+    def _apply_gate(self, operation, patches, rounds_before, rounds_after):
+        def extract(rounds):
+            # Some extraction blocks normally address a single patch. Allow
+            # them to schedule both halves of a transversal gate in parallel.
+            factory = getattr(self.extraction_block_class, "for_transversal", self.extraction_block_class)
+            block = factory(self.system)
+            self.builder.apply_syndrome_extraction(
+                circuit_chunk=block.circuit,
+                rounds=rounds,
+                measurement_blocks=getattr(block, "measurement_blocks", None),
+            )
+
+        extract(rounds_before)
+        self.logical_executor.apply_logical_operation(op_name=operation, patches=patches)
+        extract(rounds_after)
+
+
+class CNOTTransExperiment(_TransversalExperiment):
     """
     Orchestrates a Transversal CNOT Gate Experiment between two CSS code patches.
     
@@ -118,33 +138,12 @@ class CNOTTransExperiment(QECExperiment):
         
         self.builder.initialize(init_dict=init_dict, n=self.system.num_qubits)
         
-        # 6. Syndrome extraction (before transversal CNOT)
-        # ----------------------------------------------------------------------
-        _log.debug("Building %s rounds of syndrome extraction (before CNOT)...", self.rounds_before)
-        se_block = self.extraction_block_class(self.system)
-        self.builder.apply_syndrome_extraction(
-            circuit_chunk=se_block.circuit,
-            rounds=self.rounds_before
+        self._apply_gate(
+            "transversal_cnot", [control_patch_global, target_patch_global],
+            self.rounds_before, self.rounds_after,
         )
-        
-        # 7. Transversal CNOT via LogicalExecutor
-        # ----------------------------------------------------------------------
-        _log.debug("Applying transversal CNOT gate...")
-        self.logical_executor.apply_logical_operation(
-            op_name="transversal_cnot",
-            patches=[control_patch_global, target_patch_global],
-        )
-        
-        # 8. Syndrome extraction (after transversal CNOT)
-        # ----------------------------------------------------------------------
-        _log.debug("Building %s rounds of syndrome extraction (after CNOT)...", self.rounds_after)
-        se_block = self.extraction_block_class(self.system)
-        self.builder.apply_syndrome_extraction(
-            circuit_chunk=se_block.circuit,
-            rounds=self.rounds_after
-        )
-        
-        # 9. Final data readout (basis selectable per patch)
+
+        # 7. Final data readout (basis selectable per patch)
         # ----------------------------------------------------------------------
         _log.debug("Measuring data qubits...")
         measurements = {}
@@ -157,6 +156,6 @@ class CNOTTransExperiment(QECExperiment):
         
         self.builder.apply_data_readout(final_measurements=measurements)
         
-        # 10. Noise injection
+        # 8. Noise injection
         # ----------------------------------------------------------------------
         return self._inject_noise(self.builder.circuit)

@@ -1,6 +1,6 @@
 # Logical Operations Benchmark
 
-General-purpose benchmark for logical gate performance on surface codes.
+Benchmark for logical operations on surface codes and 6.6.6 color codes.
 Sweeps gate types × distances × physical error rates, saves results to CSV, and plots LER vs p.
 
 ## What this benchmark does
@@ -25,6 +25,30 @@ circuit-level noise:
 
 All results are written to a single combined CSV with per-task checkpointing —
 safe to interrupt and resume.
+
+## Color code sweeps
+
+Select color-code gates explicitly. The default sweep still runs the surface
+codes above. Each transversal probe runs `--rounds` extraction rounds on
+either side of the gate. H verifies +Z → +X. S and S† verify +X → +Y and
++X → −Y. CNOT uses the five preparation and readout pairs listed for
+`CNOT_trans`. The CSV records the schedule in `se_circuit` for each point.
+
+```bash
+python benchmarks/logical_ops/run_logical_ops.py \
+    --gate color_H color_S color_S_DAG color_CNOT \
+    --color-se-circuits bell_multiplexing bell_flagging space_multiplexing time_multiplexing \
+    --distances 3 5 --rounds 2 --p-values 0.001 --decoder bposd
+```
+
+`color_Steane` uses Bell multiplexing for the preparation rounds and runs
+one correction cycle per shot. It verifies X, Y and Z separately. The
+decoder uses both ancilla readouts and the final data measurement.
+
+```bash
+python benchmarks/logical_ops/run_logical_ops.py \
+    --gate color_Steane --distances 3 5 --rounds 2 --p-values 0.001 --decoder bposd
+```
 
 ## How to run
 

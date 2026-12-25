@@ -277,6 +277,43 @@ The distance labels the unfolded code. At width 5 the original schedule has
 an undetected two-fault logical error, also covered by the
 [reference tests](tests/color_code/data/README.md#488-middle-out).
 
+### Verify Clifford operations and encoded memory
+
+Each experiment builds a Stim circuit with detector and logical observable
+annotations. Pass `noise_params` to include physical faults.
+
+```python
+from lightstim.protocols import (
+    ColorCodeCliffordExperiment, ColorCodeSteaneExperiment,
+    PQRMMemoryExperiment, ThreePatchExperiment,
+)
+from lightstim.protocols.fold_transversal import build_s_oneway_circuit
+
+bell = ColorCodeCliffordExperiment(
+    3, "CNOT", rounds=2, schedule="bell_flagging",
+    control_init="X", target_init="Z", control_meas="X", target_meas="X",
+).build()
+steane = ColorCodeSteaneExperiment(3, rounds=2, basis="Y").build()
+memory = PQRMMemoryExperiment(m=4, rounds=3, basis="Z").build()
+phase = build_s_oneway_circuit(3, rotated=True, gate="S_DAG")
+ghz = ThreePatchExperiment(3, protocol="ghz", scheme="ls_zz", basis="X").build()
+```
+
+The CNOT example prepares a logical Bell pair and verifies XX. CNOT accepts
+independent X/Z inputs and readouts. Five of the 16 choices have no deterministic
+logical parity. Check `circuit.num_observables` before estimating a failure rate.
+The Steane experiment prepares three encoded blocks for the requested number
+of rounds, then uses each ancilla once to extract a syndrome.
+
+For either surface-code layout, `build_s_oneway_circuit` uses a fixed ideal S†
+and X readout to distinguish the signs of the two phase gates.
+`ThreePatchExperiment` supports GHZ preparation and Bell teleportation with
+transversal gates (`tg`) or ZZ surgery (`ls_zz`). Teleportation also supports
+XX surgery (`ls_xx`). Set `rotated=False` for unrotated patches.
+
+See the [memory](benchmarks/memory/README.md) and
+[logical operations](benchmarks/logical_ops/README.md) benchmarks for sweeps.
+
 ### Integrate a logical compiler
 
 The [rotated-surface PPM integration example](examples/integrations/logical_compiler_rotated_surface_ppm/)
