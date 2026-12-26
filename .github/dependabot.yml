@@ -7,11 +7,13 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 5
     groups:
-      # Roll all minor/patch bumps into a single weekly PR.
+      # Keep Clifft upgrades separate so their sampler checks can be reviewed.
       # Major bumps still open as individual PRs for manual review.
       python-minor-patch:
         patterns:
           - "*"
+        exclude-patterns:
+          - "clifft"
         update-types:
           - "minor"
           - "patch"

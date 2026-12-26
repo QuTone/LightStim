@@ -160,9 +160,9 @@ stats = pipeline.run(clifford_circuit)
 
 Samples follow the same model across worker counts. Work scheduling can change
 the exact draws. A failed worker raises `RuntimeError`. The Clifft pipeline requires
-measurement record targets in `OBSERVABLE_INCLUDE`. Clifft 0.7.0 reports
-unsupported instructions such as heralded channels at compilation. For extended
-Clifford+T circuit text and `EXP_VAL`, use the standalone sampler below.
+measurement record targets in `OBSERVABLE_INCLUDE`. Unsupported instructions
+raise a compilation error. For extended Clifford+T circuit text and `EXP_VAL`,
+use the standalone sampler below.
 
 ### Post-selection modes
 
@@ -192,11 +192,11 @@ pipeline emits a warning when this option is enabled.
 ## `ClifftSampler`
 
 `lightstim.simulation.clifft_backend.ClifftSampler` samples physical Clifford+T
-circuit text in batches. Install the tested Clifft version in the Python 3.12+
-environment running LightStim.
+circuit text in batches. From the repository root, install the tested Clifft
+version in the Python 3.12+ environment running LightStim.
 
 ```bash
-python -m pip install clifft==0.7.0
+python -m pip install '.[clifft]'
 ```
 
 ```python
@@ -213,7 +213,8 @@ If LightStim runs on Python 3.10 or 3.11, install Clifft in a separate Python
 3.12+ environment and set `CLIFFT_PYTHON` to that environment's Python executable
 before running LightStim. This setting applies to both the sampler and the
 pipeline. Standalone sampler callers can also specify `python_executable`
-directly if they need a per-instance override.
+directly if they need a per-instance override. `sampler.clifft_version` reports
+the version loaded by the worker.
 
 The sampler compiles once per instance. Each `ClifftBatch` array has one row per
 attempted shot and zero columns if that output is absent from the circuit.
@@ -229,12 +230,20 @@ Raw parities can be nonzero on ideal circuits. An ideal true-T circuit can also
 have intrinsically random logical readout. Interpret results using the
 experiment's reference, acceptance policy, and metric. This low-level sampler
 leaves that interpretation to the caller, independently of the Stim LER pipeline.
-Instruction tags are stripped from the transport text; gates, noise, and record
-targets are preserved.
+The sampler removes ordinary Stim tags and preserves Clifft's named control
+tables. `MPARITY` and `MCONTROL[name]` append computed bits to the measurement
+record. Count these bits when addressing subsequent `rec` targets.
+
+The sampler passes `runtime_frame="auto"` to Clifft by default. This allows
+record-controlled gates such as `CS rec[-1] 0`. Set `runtime_frame=False` to
+disable runtime frames or `True` to try them even on narrower circuits.
+The returned `EXP_VAL` columns already reflect the gates executed before
+each probe.
 
 The `threads` option defaults to one worker thread. `max_peak_rank` limits the
-peak rank reported by Clifft (default `24`), and `timeout` limits each compile or
-sample request in seconds (default `300`). On a failed request the sampler
+peak active width of Clifft's full-output sampling plan (default `24`).
+`timeout` limits each compile or sample request in seconds (default `300`).
+On a failed request the sampler
 closes its worker. Use the same seed, batch sizes, thread count, and runtime to
 replay a run.
 

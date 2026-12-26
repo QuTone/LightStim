@@ -49,6 +49,61 @@ def test_true_t_expectations_and_measurements(clifft_python, monkeypatch, gate, 
     assert mean_x == pytest.approx(amplitude, abs=0.06)
 
 
+def test_conditional_s_corrects_only_the_inverse_t_branch(clifft_python):
+    circuit = """
+        RX 0 1
+        T 1
+        CX 0 1
+        M 1
+        EXP_VAL X0 Y0
+        CS rec[-1] 0
+        EXP_VAL X0 Y0 Y0*Z1
+    """
+    with ClifftSampler(circuit, python_executable=clifft_python, seed=19, threads=2) as sampler:
+        assert sampler.clifft_version
+        batch = sampler.sample_batch(128)
+
+    bit, = batch.measurements.T
+    assert set(bit) == {0, 1}
+    # Before S, only Y changes sign between T|+> and T_DAG|+>. After S,
+    # both branches agree on X and Y, while Z1 retains the measured sign.
+    sign = np.where(bit, -1, 1)
+    one = np.ones_like(sign)
+    expected = np.column_stack((one, sign, one, one, sign)) / np.sqrt(2)
+    np.testing.assert_allclose(batch.expectations, expected, atol=1e-12, rtol=0)
+
+
+def test_runtime_frame_can_be_disabled(clifft_python):
+    circuit = "RX 0 1\nM 0\nCS rec[-1] 1\nEXP_VAL Y1"
+    with pytest.raises(RuntimeError, match="runtime_frame"):
+        ClifftSampler(circuit, python_executable=clifft_python, runtime_frame=False)
+    with pytest.raises(ValueError, match="runtime_frame"):
+        ClifftSampler(circuit, runtime_frame=1)
+
+
+def test_named_control_table_and_parity_append_records(clifft_python):
+    # The table maps (a, b) to (a AND b, a), most significant bit first.
+    circuit = """
+        CONTROL_TABLE[flags](0, 0, 1, 3)
+        RX 0 1
+        M[input] 0 1
+        MPARITY rec[-2] rec[-1]
+        MCONTROL[flags](2) rec[-3] rec[-2]
+        DETECTOR[post-select] rec[-2]
+        OBSERVABLE_INCLUDE(0) rec[-3] rec[-1]
+    """
+    with ClifftSampler(circuit, python_executable=clifft_python, seed=23) as sampler:
+        batch = sampler.sample_batch(128)
+
+    a, b, parity, both, first = batch.measurements.T
+    assert set(zip(a, b)) == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    np.testing.assert_array_equal(parity, a ^ b)
+    np.testing.assert_array_equal(both, a & b)
+    np.testing.assert_array_equal(first, a)
+    np.testing.assert_array_equal(batch.detectors[:, 0], both)
+    np.testing.assert_array_equal(batch.observables[:, 0], b)
+
+
 def test_raw_parities_are_kept_without_selection(clifft_python, monkeypatch):
     monkeypatch.setenv("CLIFFT_PYTHON", clifft_python)
     circuit = """
@@ -102,6 +157,15 @@ def test_missing_clifft_dependency_is_reported(monkeypatch, tmp_path):
 
     with pytest.raises(RuntimeError, match="(?i)clifft"):
         ClifftSampler("R 0\nM 0")
+
+
+def test_old_clifft_reports_worker_version(monkeypatch, tmp_path):
+    (tmp_path / "clifft.py").write_text(
+        "__version__ = '0.7.0'\ndef compile(text, normalize_syndromes): pass\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    with pytest.raises(RuntimeError, match=r"Clifft 0\.7\.0 .*runtime_frame"):
+        ClifftSampler("M 0", python_executable=sys.executable)
 
 
 def test_peak_rank_limit_is_reported(clifft_python):
