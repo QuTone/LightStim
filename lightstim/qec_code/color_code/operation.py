@@ -1,4 +1,4 @@
-"""Transversal Clifford gates for ColorCode.
+"""Unitary encoding and transversal Clifford gates for ColorCode.
 
 Adapted from Maggie Bao's PR #98. Phase gates extend the original d=3-only
 uniform implementation to the registered color-code checks at larger distances.
@@ -14,6 +14,7 @@ from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.qec_code._operation_utils import require_global_patch
 from lightstim.utils.linear_algebra import row_echelon
 from .code_patch import ColorCode
+from ._encoders import encoder_for
 from .rzz_injection import ColorCodeRZZInjectionPlan
 from .SE_block import ColorCodeBellMultiplexingBlock
 
@@ -30,6 +31,66 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
     def __init__(self):
         super().__init__()
         self.name = "ColorCode"
+
+    @staticmethod
+    def encoder_input(patch: ColorCode, *, method: str | None = None) -> int:
+        """Return the input qubit for the selected method in this patch view."""
+        encoder, wires = encoder_for(patch, method)
+        return wires[encoder.input_wire]
+
+    def encode(
+        self, builder, patch, *, logical_basis: str | None = None,
+        method: str | None = None, noiseless: bool = False,
+    ) -> int:
+        """Encode one qubit into a triangular color code and return its input ID.
+
+        Select method="cnot" for distances 3, 5 and 7, or method="cz" for
+        CC7 and CC17. The default uses CZ when available and CNOT otherwise.
+        With logical_basis=None, prepare encoder_input(patch, method=method)
+        first. The input may be entangled with a reference and its position
+        can depend on the method. With X, Y or Z, this method prepares
+        the respective +1 eigenstate instead. All other data must be inactive.
+        Use the global patch from system.add_patch(). Canonicalize the tracker
+        before subsequent syndrome extraction, once all patches are prepared.
+
+        The circuits use no measurements or syndrome qubits. They allow
+        nonlocal gates and are not fault-tolerant preparations. See _encoders
+        for the source circuits and supported layouts.
+        """
+        name = require_global_patch(builder, patch)
+        encoder, wires = encoder_for(patch, method)
+        # Stabilizer IDs and data sets can coincide across systems, even
+        # for different distance-three codes. Check the ordered wires too.
+        registered, _ = builder.system.patches[name]
+        expected, local = encoder_for(registered, method)
+        mapping = builder.system.local_to_global_map[name]
+        if (getattr(patch, "_registered_patch_name", None) != name
+                or encoder != expected or wires != tuple(mapping[i] for i in local)):
+            raise ValueError("Encoder does not match the builder's registered patch.")
+        wire = wires[encoder.input_wire]
+        if logical_basis not in (None, "X", "Y", "Z"):
+            raise ValueError("logical_basis must be X, Y, Z or None.")
+        active = builder.system.active_qubit_indices & patch.data_indices
+        if logical_basis is None:
+            if active != {wire}:
+                raise ValueError(f"Only the encoder input q{wire} must be active.")
+        elif active:
+            raise ValueError("Encoding a Pauli eigenstate requires inactive data qubits.")
+
+        # A caller-supplied input must survive the preparation of the other wires.
+        initial = {
+            q: "X" if i in encoder.plus else "Z"
+            for i, q in enumerate(wires) if q != wire
+        }
+        if logical_basis is not None:
+            initial[wire] = logical_basis
+        builder.initialize(initial, n=builder.system.num_qubits, noiseless=noiseless)
+        for layer in encoder.layers:
+            block = stim.Circuit()
+            for gate, targets in layer:
+                block.append(gate, [wires[i] for i in targets])
+            builder.apply_unitary_block(block, noiseless=noiseless)
+        return wire
 
     def _supports(self, builder, patch):
         require_global_patch(builder, patch)

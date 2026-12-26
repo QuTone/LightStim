@@ -5,6 +5,7 @@ import logging
 import stim
 from typing import Type, Literal, Optional, Any, Dict, Tuple, Mapping, Sequence
 
+from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.ir.qec_system import QECSystem
@@ -19,7 +20,7 @@ from lightstim.qec_code.surface_code.unrotated import (
 _log = logging.getLogger(__name__)
 
 
-class CNOTLSExperiment:
+class CNOTLSExperiment(_HasAtomicOperations):
     """
     Implement a CNOT gate using Lattice Surgery with 3 Surface Code patches.
     

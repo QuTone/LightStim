@@ -1,7 +1,7 @@
 # experiments/fold_transversal.py
 
 """
-Fold-transversal gate verification experiments for Unrotated Surface Code.
+Fold-transversal gate verification experiments for surface codes.
 
 Provides circuit builders for:
 - Single-patch gate verification (H, S) via init → SE → gate → SE → readout
@@ -9,7 +9,7 @@ Provides circuit builders for:
 
 S gate circuits
 ---------------
-  build_s_oneway_circuit   — 1-way: noisy S, noiseless S†+MX. LER ≈ LER_per_S.
+  build_s_oneway_circuit   — one noisy S or S† with ideal logical Y readout.
   build_s_roundtrip_circuit — 2-way: both S and S† noisy.   LER_per_gate ≈ LER/2.
 """
 
@@ -23,6 +23,7 @@ from lightstim.qec_code.surface_code.unrotated import (
 )
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode,
+    RotatedSurfaceCodeExtractionBlock,
     RotatedSurfaceCodeLogicalOpSet,
 )
 from lightstim.ir.qec_system import QECSystem
@@ -209,30 +210,38 @@ def build_s_oneway_circuit(
     rounds: int = 2,
     noise_params: Optional[NoiseConfig] = None,
     noise_model: str = "circuit_level",
+    *,
+    gate: Literal["S", "S_DAG"] = "S",
+    rotated: bool = False,
 ) -> stim.Circuit:
-    """
-    Build a fault-tolerant S gate verification circuit via 1-way method:
+    """Verify one S or S† on an X eigenstate with an ideal Y measurement.
 
-      |+⟩ → SE → S_L(noisy) → SE → S†_L(noiseless) → MX(noiseless)
-
-    S†_L and final MX are noiseless — the measured LER reflects only errors
-    from the noisy S_L gate. LER ≈ LER_per_S (no factor-of-2 correction).
-
-    Contrast with build_s_roundtrip_circuit (2-way) where S† is also noisy
-    and LER_per_gate ≈ total_LER / 2.
+    The final noiseless S† and X readout measure the same logical Y for
+    either gate. The ideal logical value is +1 for S and -1 for S†.
+    Noise applies to preparation, the gate under test and the surrounding
+    syndrome extraction rounds.
 
     Args:
         distance:      Code distance (must be odd, square patch).
-        rounds:        SE rounds before/after S_L (not after noiseless S†).
+        rounds:        SE rounds on each side of the gate under test.
         noise_params:  Optional NoiseConfig for noise injection.
         noise_model:   Noise model string (default 'circuit_level').
+        gate:          Logical phase gate, S or S_DAG.
+        rotated:       Select the rotated patch and its dynamical phase gate.
 
     Returns:
         stim.Circuit
     """
-    patch_local = UnrotatedSurfaceCode(distance=distance)
+    if gate not in ("S", "S_DAG"):
+        raise ValueError("gate must be 'S' or 'S_DAG'")
+    if not isinstance(rotated, bool):
+        raise ValueError("rotated must be a boolean")
+    if rotated:
+        code, block = RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock
+    else:
+        code, block = UnrotatedSurfaceCode, UnrotatedSurfaceCodeExtractionBlock
     system = QECSystem()
-    patch = system.add_patch(patch_local, name="patch")
+    patch = system.add_patch(code(distance=distance), name="patch")
 
     tracker = SyndromeTracker(
         num_qubits=system.num_qubits,
@@ -243,7 +252,7 @@ def build_s_oneway_circuit(
     system.register_builder(builder)
 
     executor = LogicalExecutor(builder)
-    executor.register_op_set(UnrotatedSurfaceCode, UnrotatedSurfaceCodeLogicalOpSet())
+    executor.register_op_set(code, _make_op_set(code, block))
 
     builder.write_coordinates()
     builder.initialize(
@@ -251,14 +260,12 @@ def build_s_oneway_circuit(
         system.num_qubits,
     )
 
-    se_block = UnrotatedSurfaceCodeExtractionBlock(system)
+    extraction = block(system).circuit
+    builder.apply_syndrome_extraction(extraction, rounds=rounds)
+    executor.apply_logical_operation(f"fold_transversal_{gate.lower()}", [patch])
+    builder.apply_syndrome_extraction(extraction, rounds=rounds)
 
-    builder.apply_syndrome_extraction(se_block.circuit, rounds=rounds)
-
-    executor.apply_logical_operation("fold_transversal_s", [patch])
-    builder.apply_syndrome_extraction(se_block.circuit, rounds=rounds)
-
-    # Noiseless S† returns state to |+⟩ without introducing new errors
+    # Keep the measurement basis fixed so the two ideal signs differ.
     executor.apply_logical_operation("fold_transversal_s_dag", [patch], noiseless=True)
     builder.apply_data_readout(
         {q: "X" for q in system.data_indices}, noiseless=True

@@ -139,6 +139,19 @@ def test_bell_channel_is_preserved_with_the_measured_logical_frame(distances, ro
     _ideal(builder)
 
 
+def test_logical_gate_after_shrink_keeps_registered_patch_name():
+    system, source, _, builder, executor = _setup()
+    target = executor.apply_logical_operation("shrink", [source], target_distance=3)
+    executor.apply_logical_operation("fold_transversal_hadamard", [target])
+    builder.apply_data_readout({q: "Z" for q in target.data_indices})
+    circuit = _ideal(builder)
+    trace = builder.atomic_operations
+    trace.validate(circuit)
+    hadamard, = (op for op in trace if op.logical_operation == "fold_transversal_hadamard")
+    assert hadamard.targets == ("patch",)
+    assert system.patches["patch"][0]._registered_patch_name == "patch"
+
+
 def test_shortened_check_records_contain_old_syndrome_and_removed_data():
     system, source, _, builder, executor = _setup()
     old_records = {check["syn_coord"]: set(builder.tracker.stabilizers.records[i])

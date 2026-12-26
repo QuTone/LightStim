@@ -242,6 +242,7 @@ def combine_patches(builder, patch_names, output_patch: QECPatch, name: str) -> 
         raise ValueError("Output logical operators do not form canonical X/Z pairs.")
 
     staged_tracker = _prepare_tracker(builder.tracker, system, basis)
+    local._registered_patch_name = view._registered_patch_name = name
     local._registered_stabilizer_uids = set(active_uids)
     local._registered_gauge_uids = set()
     view._registered_stabilizer_uids = set(active_uids)

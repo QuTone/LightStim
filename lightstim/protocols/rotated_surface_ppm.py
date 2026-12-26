@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple
 
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
+from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode
 from lightstim.qec_code.surface_code.rotated.bent_joint_se import se_round_chunk
@@ -82,7 +83,7 @@ def _steps_commute(a, b):
     return anti % 2 == 0
 
 
-class RotatedSurfacePPMExperiment:
+class RotatedSurfacePPMExperiment(_HasAtomicOperations):
     """Run PPM steps on rotated patches placed on the seam-column grid.
 
     ``patches`` is a sequence of :class:`RotatedSurfacePatchPlacement` and

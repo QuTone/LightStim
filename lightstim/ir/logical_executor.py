@@ -40,4 +40,21 @@ class LogicalExecutor:
 
         # 3. Execute and inject (Injection)
         # Pass self.builder into the method!
-        return method(self.builder, *patches, **kwargs)
+        journal = self.builder._journal
+        previous = journal.logical
+        count = journal.logical_count
+        start = len(journal.events)
+        names = tuple(getattr(patch, "_registered_patch_name", None) for patch in patches)
+        journal.logical = (journal.logical_count, op_name, names if all(names) else ())
+        journal.logical_count += 1
+        try:
+            return method(self.builder, *patches, **kwargs)
+        except BaseException:
+            # A rejected operation must leave a transactional builder unchanged.
+            # Keep IDs that are already referenced by committed child actions.
+            if len(self.builder._journal.events) == start:
+                self.builder._journal.logical_count = count
+            raise
+        finally:
+            # Deformation can adopt a new builder snapshot during the call.
+            self.builder._journal.logical = previous

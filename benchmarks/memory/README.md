@@ -170,8 +170,8 @@ venv/bin/python benchmarks/memory/run_memory.py \
 
 ## Color Code SE Circuits
 
-`--codes color` defaults to `space_multiplexing`. Select one or more circuits
-with `--color-se-circuits`:
+`--codes color` selects 6.6.6 and defaults to `space_multiplexing`.
+Select one or more circuits with `--color-se-circuits`.
 
 | CLI name | Layout | Extraction block | Bases |
 |----------|--------|------------------|-------|
@@ -180,6 +180,21 @@ with `--color-se-circuits`:
 | `bell_flagging` | `superdense` | `ColorCodeBellFlaggingBlock` | X/Y/Z |
 | `time_multiplexing` | `triangular` | `ColorCodeTimeMultiplexingBlock` | X/Y/Z |
 | `middle_out` | `rectangle` | `ColorCodeMiddleOutBlock` | X/Z |
+
+`--codes color_488` selects the rectangular 4.8.8 patch with `middle_out`
+and X or Z readout. Here `--distances` specifies the patch width and
+`--rounds` counts measurement layers including the final readout (at least
+two). The CSV stores the width as `distance` and the layer count as `rounds`.
+The actual circuit fault distance can be smaller. Per-round rate columns
+stay empty for 4.8.8 because the layer count includes final readout.
+Use the block failure probability for this schedule. The two lattices have
+distinct `code` values and can share one checkpoint file.
+
+```bash
+python benchmarks/memory/run_memory.py \
+    --codes color color_488 --color-se-circuits middle_out \
+    --distances 3 5 --basis X Z --p-values 0.001 --decoder bposd
+```
 
 For example, this runs all five circuits without exceeding the repository's
 48-CPU benchmark limit:
@@ -199,6 +214,21 @@ venv/bin/python benchmarks/memory/run_memory.py \
 
 Use `--decoder bposd --backend gpu --num-workers 1` for the GPU backend. The runner
 always uses exactly one worker for GPU decoding.
+
+## Encoded PQRM memory
+
+`pqrm_1_2_4`, `pqrm_1_3_5`, and `pqrm_1_4_6` select 15, 31, and 63 data qubits
+at distance three. The hypercube encoder prepares the chosen logical
+eigenstate, followed by Z stabilizer extraction and transversal readout.
+The default decode mode retains all samples. Selecting a PQRM instance
+defaults the sweep to CPU BP+OSD because its detector error model can
+contain correlations that PyMatching cannot represent.
+
+```bash
+python benchmarks/memory/run_memory.py \
+    --codes pqrm_1_2_4 pqrm_1_3_5 pqrm_1_4_6 \
+    --rounds 3 --basis X Y Z --p-values 0.001 --decoder bposd
+```
 
 ## Common Use Cases
 

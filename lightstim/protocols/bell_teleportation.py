@@ -12,10 +12,9 @@ BellTeleportXXLS  — Two sequential XX lattice-surgery measurements (horizontal
 import stim
 from typing import Literal, Optional
 
-from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
-from lightstim.ir.tracker import SyndromeTracker
+from lightstim.ir.builder import DataReadoutStage
+from lightstim.ir.experiment import QECExperiment
 from lightstim.ir.qec_system import QECSystem
-from lightstim.ir.logical_executor import LogicalExecutor
 from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.noise.config import NoiseConfig
 from lightstim.qec_code.surface_code.unrotated import (
@@ -30,7 +29,7 @@ def _coupler_globals(system: QECSystem, name: str):
     return [system.local_to_global_map[name][q] for q in local]
 
 
-class BellTeleportTG:
+class BellTeleportTG(QECExperiment):
     """
     Transversal-gate Bell teleportation on 3 unrotated surface code patches.
 
@@ -59,24 +58,23 @@ class BellTeleportTG:
         self.rounds_mid = rounds_mid
         self.rounds_post = rounds_post
         self.teleport_state = teleport_state.upper()
-        self.if_detector = if_detector
-        self.noise_params = noise_params
-        self.noise_model = noise_model
+        super().__init__(
+            extraction_block_class=UnrotatedSurfaceCodeExtractionBlock,
+            rounds=self.rounds_pre, noise_params=noise_params,
+            noise_model=noise_model, if_detector=if_detector,
+        )
 
     def build(self) -> stim.Circuit:
         d = self.distance
         dx = 2 * (2 * d - 1) - 2  # patch spacing (no overlap, gap=2)
 
-        system = QECSystem()
+        self.system = system = QECSystem()
         p1 = system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch1")
         p2 = system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch2", offset=(dx, 0))
         p3 = system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch3", offset=(2 * dx, 0))
 
-        tracker = SyndromeTracker(
-            num_qubits=system.num_qubits,
-            expected_num_logicals=system.num_logicals,
-        )
-        builder = CircuitBuilder(tracker=tracker, system_config=system, if_detector=self.if_detector)
+        self._setup_experiment()
+        builder = self.builder
         builder.write_coordinates()
 
         # Initialise: patch1=|ψ⟩, patch2=|+⟩(X), patch3=|0⟩(Z)
@@ -87,7 +85,7 @@ class BellTeleportTG:
         se = UnrotatedSurfaceCodeExtractionBlock(system)
         builder.apply_syndrome_extraction(circuit_chunk=se.circuit, rounds=self.rounds_pre)
 
-        executor = LogicalExecutor(builder=builder)
+        executor = self.logical_executor
         executor.register_op_set(UnrotatedSurfaceCode, CSSLogicalOpSet())
 
         # CNOT(patch2 → patch3): prepare Bell pair
@@ -112,7 +110,7 @@ class BellTeleportTG:
         return builder.to_stim_circuit()
 
 
-class BellTeleportZZLS:
+class BellTeleportZZLS(QECExperiment):
     """
     ZZ-lattice-surgery Bell teleportation on 3 unrotated surface code patches.
 
@@ -143,15 +141,17 @@ class BellTeleportZZLS:
         self.rounds_pre = rounds_pre if rounds_pre is not None else distance
         self.rounds_ls = rounds_ls if rounds_ls is not None else distance
         self.teleport_state = teleport_state.upper()
-        self.if_detector = if_detector
-        self.noise_params = noise_params
-        self.noise_model = noise_model
+        super().__init__(
+            extraction_block_class=UnrotatedSurfaceCodeExtractionBlock,
+            rounds=self.rounds_pre, noise_params=noise_params,
+            noise_model=noise_model, if_detector=if_detector,
+        )
 
     def build(self) -> stim.Circuit:
         d = self.distance
         step = (2 * d - 1) + 1  # d_size + gap=1 → gap between patches is even ✓
 
-        system = QECSystem()
+        self.system = system = QECSystem()
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch1")
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch2", offset=(0, step))
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch3", offset=(0, 2 * step))
@@ -162,11 +162,8 @@ class BellTeleportZZLS:
         system.register_coupler(coupler_proto, patch_names=["patch1", "patch2"],
                                 name="coupler_12", interaction_type="ZZ")
 
-        tracker = SyndromeTracker(
-            num_qubits=system.num_qubits,
-            expected_num_logicals=system.num_logicals,
-        )
-        builder = CircuitBuilder(tracker=tracker, system_config=system, if_detector=self.if_detector)
+        self._setup_experiment()
+        builder = self.builder
         builder.write_coordinates()
 
         # Initialise code patches: patch1=|ψ⟩, patch2=|+⟩(X), patch3=|+⟩(X)
@@ -221,7 +218,7 @@ class BellTeleportZZLS:
         return builder.to_stim_circuit()
 
 
-class BellTeleportXXLS:
+class BellTeleportXXLS(QECExperiment):
     """
     XX-lattice-surgery Bell teleportation on 3 unrotated surface code patches.
 
@@ -251,15 +248,17 @@ class BellTeleportXXLS:
         self.rounds_pre = rounds_pre if rounds_pre is not None else distance
         self.rounds_ls = rounds_ls if rounds_ls is not None else distance
         self.teleport_state = teleport_state.upper()
-        self.if_detector = if_detector
-        self.noise_params = noise_params
-        self.noise_model = noise_model
+        super().__init__(
+            extraction_block_class=UnrotatedSurfaceCodeExtractionBlock,
+            rounds=self.rounds_pre, noise_params=noise_params,
+            noise_model=noise_model, if_detector=if_detector,
+        )
 
     def build(self) -> stim.Circuit:
         d = self.distance
         step = (2 * d - 1) + 1  # d_size + gap=1 → gap between patches is even ✓
 
-        system = QECSystem()
+        self.system = system = QECSystem()
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch1")
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch2", offset=(step, 0))
         system.add_patch(UnrotatedSurfaceCode(distance=d), name="patch3", offset=(2 * step, 0))
@@ -270,11 +269,8 @@ class BellTeleportXXLS:
         system.register_coupler(coupler_proto, patch_names=["patch1", "patch2"],
                                 name="coupler_12", interaction_type="XX")
 
-        tracker = SyndromeTracker(
-            num_qubits=system.num_qubits,
-            expected_num_logicals=system.num_logicals,
-        )
-        builder = CircuitBuilder(tracker=tracker, system_config=system, if_detector=self.if_detector)
+        self._setup_experiment()
+        builder = self.builder
         builder.write_coordinates()
 
         # Initialise code patches: patch1=|ψ⟩, patch2=|0⟩(Z), patch3=|0⟩(Z)

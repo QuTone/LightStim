@@ -1,3 +1,7 @@
+import operator
+from collections import ChainMap
+
+import numpy as np
 import stim
 from typing import Dict, List, Tuple, Set, Any, Optional, Iterable, Mapping, Sequence, TYPE_CHECKING
 from dataclasses import dataclass
@@ -287,15 +291,17 @@ class QECSystem:
         n_old = self.next_index  # for define-by-run: new qubits will be n_old, n_old+1, ...
         n_log_old = self.num_logicals  # define-by-run: budget grows by THIS patch's logicals
 
-        # 1. Store reference
+        # Plan the registration before changing the system. A rejected record
+        # must not consume a patch name, physical IDs or logical operators.
         patch = copy.deepcopy(patch)
+        # shift_coords uses the local ID as a dictionary key.
+        for record in patch.stabilizers + patch.gauges:
+            if record.get('syn_idx') is not None:
+                record['syn_idx'] = self._local_index(record['syn_idx'])
         patch.shift_coords(offset[0], offset[1])
-        self.patches[name] = (patch, offset)
-        # Note: the patch is already shifted, we just record the offset for the patch.
-
-        # 2. Global Identity Registration
         local_to_global_map = {}
-        self.local_to_global_map[name] = {}
+        next_index = self.next_index
+        sites = {}
 
         for global_coord, local_index in patch.index_map.items(): # the patch is already shifted to the global coordinate system
 
@@ -311,36 +317,48 @@ class QECSystem:
                 idx = existing_idx
             else:
                 # New qubit — assign fresh index
-                idx = self.next_index
-                self.next_index += 1
+                idx = next_index
+                next_index += 1
+            sites[global_coord] = idx
+            local_to_global_map[local_index] = idx
 
+        # Couplers can refer to both existing sites and this patch's new sites.
+        coordinates = ChainMap(sites, self.index_map)
+
+        def translate(records):
+            return [self._translate_record(r, local_to_global_map, coordinates=coordinates)
+                    for r in records]
+
+        checks = translate(patch.stabilizers)
+        gauges = translate(patch.gauges)
+        logicals = translate(patch.logical_ops)
+        categories = {
+            field: {self._translate_local_index(q, local_to_global_map) for q in getattr(patch, field)}
+            for field in ('data_indices', 'syndrome_indices', 'syndrome_indices_x', 'syndrome_indices_z')
+            if hasattr(patch, field)
+        }
+
+        self.patches[name] = (patch, offset)
+        self.local_to_global_map[name] = local_to_global_map
+        self.next_index = next_index
+        for global_coord, idx in sites.items():
             self.index_map[global_coord] = idx
             self.qubit_coords[idx] = global_coord
             self.coord_to_owner_map[global_coord] = name
             grid_key = patch.get_grid_key(global_coord)
             self.grid_map[grid_key] = idx
-            local_to_global_map[local_index] = idx
-            self.local_to_global_map[name][local_index] = idx
             self.index_to_owner_map[idx] = name
 
-            # Categorize
-            if local_index in patch.data_indices:
-                self.data_indices.add(idx)
-            if local_index in patch.syndrome_indices:
-                self.syndrome_indices.add(idx)
-            if hasattr(patch, 'syndrome_indices_x'):
-                if local_index in patch.syndrome_indices_x:
-                    self.syndrome_indices_x.add(idx)
-            if hasattr(patch, 'syndrome_indices_z'):
-                if local_index in patch.syndrome_indices_z:
-                    self.syndrome_indices_z.add(idx)
+            # Existing protocols iterate these sets to construct gate targets.
+            # Preserve per-site insertion order even after prevalidation.
+            for field, indices in categories.items():
+                if idx in indices:
+                    getattr(self, field).add(idx)
 
-        # 3. Stabilizer and Logical Operator Translation
+        # 3. Register translated checks, gauges and logical operators.
         stabilizer_indices = []
 
-        for stab in patch.stabilizers:
-            global_stab = self._translate_record(stab, local_to_global_map)
-            global_stab['patch_name'] = name
+        for global_stab in checks:
             # Generate the stabilizer signature
             signature = (global_stab['type'], tuple(sorted(global_stab['pauli'].items())))
 
@@ -350,29 +368,23 @@ class QECSystem:
                 continue
             
             new_uid = len(self.stabilizers)
-            self.stabilizers.append(global_stab)
+            self.stabilizers.append(dict(global_stab, patch_name=name))
             self._stabilizer_signatures[signature] = new_uid
             stabilizer_indices.append(new_uid)
 
         gauge_indices = []
-        translated_gauges = []
-        for gauge in patch.gauges:
-            global_gauge = self._translate_record(gauge, local_to_global_map)
+        for global_gauge in gauges:
             global_gauge['patch_name'] = name
             gauge_indices.append(len(self.gauges))
             self.gauges.append(global_gauge)
-            translated_gauges.append(global_gauge)
 
-        for op in patch.logical_ops:
-            global_op = self._translate_record(op, local_to_global_map)
-            global_op['patch_name'] = name
-            self.logical_ops.append(global_op)
-            # We don't need to track the logical operator indices for now.
+        self.logical_ops.extend(dict(op, patch_name=name) for op in logicals)
         
         # 4. Add number of logical qubits from the patch
         self.num_logicals += patch.num_logicals
 
         # 5. Store registered stabilizer UIDs on the patch (for coupler activate/deactivate)
+        patch._registered_patch_name = name
         patch._registered_stabilizer_uids = set(stabilizer_indices)
         patch._registered_gauge_uids = set(gauge_indices)
 
@@ -396,59 +408,15 @@ class QECSystem:
         # Subclass metadata can still contain local IDs (e.g. HGP vv_qubits).
         # Preserve the exact registration map, including dormant-qubit reuse.
         global_patch._local_to_global_map = dict(local_to_global_map)
-        global_patch.gauges = copy.deepcopy(translated_gauges)
+        # Each declaration gets its own translated record even when the local
+        # patch refers to the same dictionary more than once.
+        global_patch.stabilizers = copy.deepcopy(checks)
+        global_patch.gauges = copy.deepcopy(gauges)
+        global_patch.logical_ops = copy.deepcopy(logicals)
         
-        # Convert data_indices from local to global
-        global_patch.data_indices = {local_to_global_map[local_idx] for local_idx in patch.data_indices}
+        for field, indices in categories.items():
+            setattr(global_patch, field, indices)
         
-        # Convert syndrome_indices from local to global
-        global_patch.syndrome_indices = {local_to_global_map[local_idx] for local_idx in patch.syndrome_indices}
-        
-        # Convert syndrome_indices_x and syndrome_indices_z if they exist
-        if hasattr(patch, 'syndrome_indices_x'):
-            global_patch.syndrome_indices_x = {local_to_global_map[local_idx] for local_idx in patch.syndrome_indices_x}
-        if hasattr(patch, 'syndrome_indices_z'):
-            global_patch.syndrome_indices_z = {local_to_global_map[local_idx] for local_idx in patch.syndrome_indices_z}
-        
-        # Convert logical_ops indices from local to global
-        for logical_op in global_patch.logical_ops:
-            # Update pauli string indices
-            new_pauli = {}
-            for local_idx, pauli_type in logical_op['pauli'].items():
-                if local_idx in local_to_global_map:
-                    new_pauli[local_to_global_map[local_idx]] = pauli_type
-            logical_op['pauli'] = new_pauli
-            
-            # Update data_indices
-            logical_op['data_indices'] = [local_to_global_map[local_idx] for local_idx in logical_op['data_indices'] if local_idx in local_to_global_map]
-        
-        # Convert stabilizers indices from local to global
-        for stabilizer in global_patch.stabilizers:
-            raw_pauli = stabilizer.get('pauli', {})
-            new_pauli = {}
-            for key, pauli_type in raw_pauli.items():
-                if isinstance(key, int):  # Code Patch (local index)
-                    if key in local_to_global_map:
-                        new_pauli[local_to_global_map[key]] = pauli_type
-                elif isinstance(key, tuple):  # Coupler Patch (coord)
-                    if key in self.index_map:
-                        new_pauli[self.index_map[key]] = pauli_type
-            stabilizer['pauli'] = new_pauli
-
-            # Update data_indices (Code Patch has it; Coupler derives from pauli)
-            if 'data_indices' in stabilizer:
-                stabilizer['data_indices'] = [local_to_global_map[i] for i in stabilizer['data_indices'] if i in local_to_global_map]
-            else:
-                stabilizer['data_indices'] = sorted(list(new_pauli.keys()))
-
-            # Update syn_idx if it exists
-            if stabilizer.get('syn_idx') is not None and stabilizer['syn_idx'] in local_to_global_map:
-                stabilizer['syn_idx'] = local_to_global_map[stabilizer['syn_idx']]
-            elif stabilizer.get('syn_coord') is not None:
-                coord = stabilizer['syn_coord']
-                if coord in self.index_map:
-                    stabilizer['syn_idx'] = self.index_map[coord]
-
         # Define-by-run: auto-expand tracker, GROW the logical budget by exactly this
         # patch's logicals, append QUBIT_COORDS for new qubits.
         if self._tracker is not None:
@@ -517,7 +485,38 @@ class QECSystem:
             },
         }
     
-    def _translate_record(self, record: Dict, local_to_global_map: Dict[int, int]) -> Dict:
+    @staticmethod
+    def _local_index(key):
+        """Resolve integer-like keys even when they do not hash like integers."""
+        if isinstance(key, (bool, np.bool_)):
+            raise ValueError(f"Invalid local qubit index {key!r}.")
+        try:
+            return operator.index(key)
+        except TypeError as exc:
+            raise ValueError(f"Invalid local qubit index {key!r}.") from exc
+
+    def _translate_local_index(self, key, local_to_global_map):
+        index = self._local_index(key)
+        if index not in local_to_global_map:
+            raise ValueError(f"Local index {key} not found in current patch map.")
+        return local_to_global_map[index]
+
+    def _translate_support(self, pauli, local_to_global_map, coordinates):
+        """Translate local integer IDs and coupler coordinates without dropping factors."""
+        support = {}
+        for key, factor in pauli.items():
+            if isinstance(key, tuple):
+                if key not in coordinates:
+                    raise ValueError(f"Coordinate {key} not found in System.")
+                qubit = coordinates[key]
+            else:
+                qubit = self._translate_local_index(key, local_to_global_map)
+            if qubit in support:
+                raise ValueError(f"Multiple Pauli factors for global qubit {qubit}.")
+            support[qubit] = factor
+        return support
+
+    def _translate_record(self, record: Dict, local_to_global_map: Dict[int, int], *, coordinates=None) -> Dict:
         """
         Translates a stabilizer/logical record from local/coordinate context to global index context.
         
@@ -529,6 +528,7 @@ class QECSystem:
         Args:
             record: The raw stabilizer record from the patch.
             local_to_global_map: Mapping from local_uid -> global_uid for the CURRENT patch.
+            coordinates: Optional coordinate lookup including sites pending registration.
             
         Returns:
             A unified record with global indices: 
@@ -537,28 +537,16 @@ class QECSystem:
         new_record = record.copy()
     
         # --- 1. Process Pauli Support (Data Qubits) ---
-        global_pauli = {}
-        raw_pauli = record.get('pauli', {}) 
-        
-        for key, pauli_type in raw_pauli.items():
-            if isinstance(key, int): # Code Patch (Local Index)
-                if key in local_to_global_map:
-                    global_pauli[local_to_global_map[key]] = pauli_type
-                else:
-                    raise ValueError(f"Local index {key} not found in current patch map.")
-            elif isinstance(key, tuple): # Coupler Patch (Global Coordinate)
-                if key in self.index_map:
-                    global_pauli[self.index_map[key]] = pauli_type
-                else:
-                    raise ValueError(f"Coordinate {key} not found in System.")
-        
+        if coordinates is None:
+            coordinates = self.index_map
+        global_pauli = self._translate_support(record.get('pauli', {}), local_to_global_map, coordinates)
         new_record['pauli'] = global_pauli
 
         # --- 2. Process Data Indices ---
         if 'data_indices' in record:
             # Case A: Standard Code Patch
             raw_data_indices = record['data_indices']
-            global_data_indices = [local_to_global_map[local_idx] for local_idx in raw_data_indices]
+            global_data_indices = [self._translate_local_index(i, local_to_global_map) for i in raw_data_indices]
             new_record['data_indices'] = global_data_indices
         else:
             # Case B: Coupler Patch (Auto-generate from pauli keys)
@@ -569,15 +557,15 @@ class QECSystem:
             # Case A: Standard Code Patch (Local Index)
             # Allow syn_idx=None for stabilizers without syndrome ancilla (e.g. PQRM X stabs)
             if record['syn_idx'] is not None:
-                new_record['syn_idx'] = local_to_global_map[record['syn_idx']]
+                new_record['syn_idx'] = self._translate_local_index(record['syn_idx'], local_to_global_map)
             else:
                 new_record['syn_idx'] = None
         elif 'syn_coord' in record:
             # Case B: Coupler Patch (Coord -> Global Index)
             # Since Coupler format lacks syn_idx, we must look it up via coord
             coord = record['syn_coord']
-            if coord in self.index_map:
-                new_record['syn_idx'] = self.index_map[coord]
+            if coord in coordinates:
+                new_record['syn_idx'] = coordinates[coord]
             else:
                 raise ValueError(f"Syndrome coordinate {coord} not found in System.")
 

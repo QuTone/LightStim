@@ -112,41 +112,42 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
         # TICK after init (matches pqrm_code.py line 269)
         builder.circuit.append("TICK")
 
-        # --- 2. m CNOT layers, each followed by TICK (matches pqrm_code.py 272-293) ---
-        for t in range(m):
-            sep = 2 ** t
-            cnot_targets: list = []
+        with builder._atomic_operation("unitary_block"):
+            # --- 2. m CNOT layers, each followed by TICK (matches pqrm_code.py 272-293) ---
+            for t in range(m):
+                sep = 2 ** t
+                cnot_targets: list = []
 
-            for i in local_data:
-                j = i + sep
-                if int2bin(i, m)[-1 - t] != 0:
-                    continue
-                if j >= N:
-                    continue
-                if j not in local_valid:
-                    continue
-
-                if l2g is not None:
-                    gi, gj = l2g.get(i), l2g.get(j)
-                    if gi is None or gj is None:
+                for i in local_data:
+                    j = i + sep
+                    if int2bin(i, m)[-1 - t] != 0:
                         continue
-                    if target_state == "Z":
-                        cnot_targets.extend([gi, gj])
-                    else:
-                        cnot_targets.extend([gj, gi])
-                else:
-                    if target_state == "Z":
-                        cnot_targets.extend([i, j])
-                    else:
-                        cnot_targets.extend([j, i])
+                    if j >= N:
+                        continue
+                    if j not in local_valid:
+                        continue
 
-            if cnot_targets:
-                cnot_layer = stim.Circuit()
-                cnot_layer.append("CNOT", cnot_targets)
-                builder.circuit += cnot_layer
-                builder.tracker.process_unitary_block(cnot_layer)
+                    if l2g is not None:
+                        gi, gj = l2g.get(i), l2g.get(j)
+                        if gi is None or gj is None:
+                            continue
+                        if target_state == "Z":
+                            cnot_targets.extend([gi, gj])
+                        else:
+                            cnot_targets.extend([gj, gi])
+                    else:
+                        if target_state == "Z":
+                            cnot_targets.extend([i, j])
+                        else:
+                            cnot_targets.extend([j, i])
 
-            builder.circuit.append("TICK")
+                if cnot_targets:
+                    cnot_layer = stim.Circuit()
+                    cnot_layer.append("CNOT", cnot_targets)
+                    builder.circuit += cnot_layer
+                    builder.tracker.process_unitary_block(cnot_layer)
+
+                builder.circuit.append("TICK")
 
     def prepare_logical_z(
         self, builder: CircuitBuilder, patch: QECPatch, patch_name: Optional[str] = None
@@ -193,6 +194,7 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
         if data_indices:
             gate_circuit = stim.Circuit()
             gate_circuit.append(gate, data_indices)
-            builder.circuit += gate_circuit
-            builder.circuit.append("TICK")
-            builder.tracker.process_unitary_block(gate_circuit)
+            with builder._atomic_operation("unitary_block"):
+                builder.circuit += gate_circuit
+                builder.circuit.append("TICK")
+                builder.tracker.process_unitary_block(gate_circuit)

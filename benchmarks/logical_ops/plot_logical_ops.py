@@ -2,7 +2,8 @@
 Plot logical operations benchmark results: logical error rate vs physical error rate.
 
 Reads any CSV produced by run_logical_ops.py.
-Groups curves by (gate, d) — one subplot per gate, one line per distance.
+Plots one line per distance. Color-code panels separate extraction schedules
+and preparation/readout bases.
 
 Usage
 -----
@@ -53,8 +54,7 @@ def _plot_gate_panel(ax: plt.Axes, df_gate: pd.DataFrame, title: str) -> None:
     """
     Plot one panel (one gate): one curve per distance.
 
-    For gates with multiple sub-experiments (e.g. CNOT, H) the LER values
-    are averaged across sub-experiments before plotting.
+    Surface-code H and CNOT panels average over their standard probes.
     """
     df_avg = (
         df_gate
@@ -87,10 +87,19 @@ def _plot_gate_panel(ax: plt.Axes, df_gate: pd.DataFrame, title: str) -> None:
 
 
 def _panel_specs(df: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
-    """Return plot panels without averaging unlike rotated-S experiments."""
+    """Split distinct verification settings before averaging repeated points."""
     panels = []
     for gate in sorted(df["gate"].unique()):
         df_gate = df[df["gate"] == gate]
+        if gate.startswith("color_"):
+            # Each schedule is a different physical circuit. For CNOT the
+            # same preparation can also test different logical parities.
+            name = gate.removeprefix("color_").replace("S_DAG", "S†")
+            keys = ["se_circuit", "init_basis", "measure_basis"]
+            for (schedule, initial, final), group in df_gate.groupby(keys, dropna=False):
+                title = f"Color {name} · {str(schedule).replace('_', ' ')} · {initial} → {final}"
+                panels.append((title, group))
+            continue
         if gate != "S_rotated":
             panels.append((gate, df_gate))
             continue

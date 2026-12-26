@@ -43,6 +43,7 @@ def _adopt_target(builder, patch, local, name):
             del system._stabilizer_signatures[key]
         system.stabilizers[uid] = dict(system.stabilizers[uid], patch_name=None)
     for record in (local, view):
+        record._registered_patch_name = name
         record._registered_stabilizer_uids = set(target_uids)
         record._registered_gauge_uids = set()
     system.patches[name] = (local, (0, 0))

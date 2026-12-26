@@ -108,7 +108,52 @@ class _ColorCodeBlockBase:
             self.circuit += block
 
 
-class ColorCodeSpaceMultiplexingBlock(_ColorCodeBlockBase):
+class _FaceExtractionBlock(_ColorCodeBlockBase):
+    """Run a face schedule on one patch or on matching disjoint patches."""
+
+    @classmethod
+    def for_transversal(cls, system):
+        """Extract on all blocks touched by a transversal experiment."""
+        return cls(system, parallel=len(system.patches) > 1)
+
+    def __init__(self, system, patch_name=None, *, parallel=False):
+        self.patch_name = patch_name
+        if not parallel:
+            super().__init__(system)
+            return
+        if patch_name is not None or not system.patches:
+            raise ValueError("Parallel extraction requires a nonempty system and no patch selector.")
+        self.system = system
+        # Build each schedule with its own global indices. Keep a single
+        # tick per layer and a separate tracker boundary for each readout.
+        schedules = [type(self)(system, name).measurement_blocks for name in system.patches]
+        self._set_measurement_blocks(*(
+            self._interleave(blocks) for blocks in zip(*schedules, strict=True)
+        ))
+
+    @staticmethod
+    def _interleave(blocks):
+        circuit = stim.Circuit()
+        for layer in zip(*blocks, strict=True):
+            first = layer[0]
+            if any(op.name != first.name or op.tag != first.tag for op in layer):
+                raise ValueError("Parallel color-code patches require matching schedules.")
+            circuit.append(first)
+            if first.name != "TICK":
+                for op in layer[1:]:
+                    circuit.append(op)
+        return circuit
+
+    def _active_ancillas(self):
+        x = self.system.active_syndrome_indices_x
+        z = self.system.active_syndrome_indices_z
+        if self.patch_name is None:
+            return x, z
+        sites = set(self._local_to_global.values())
+        return sorted(sites.intersection(x)), sorted(sites.intersection(z))
+
+
+class ColorCodeSpaceMultiplexingBlock(_FaceExtractionBlock):
     """
     Naive space-multiplexed color-code syndrome extraction block on superdense layout.
 
@@ -129,8 +174,7 @@ class ColorCodeSpaceMultiplexingBlock(_ColorCodeBlockBase):
 
     def _build_circuit(self):
         self._require_layout("superdense")
-        active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
-        active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
+        active_x_syn_indices, active_z_syn_indices = self._active_ancillas()
 
         self.circuit.append("R", active_z_syn_indices)
         self.circuit.append("RX", active_x_syn_indices)
@@ -159,7 +203,7 @@ class ColorCodeSpaceMultiplexingBlock(_ColorCodeBlockBase):
         self.circuit.append("MX", active_x_syn_indices)
 
 
-class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
+class ColorCodeTimeMultiplexingBlock(_FaceExtractionBlock):
     """Naive time-multiplexed block from Fig. 2: X check then Z check."""
 
     ORDER = [5, 0, 1, 4, 3, 2]
@@ -169,8 +213,7 @@ class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
         if self._patch.lattice_family == "488":
             raise ValueError("Triangular 4.8.8 has no extraction ancillas. "
                              "Use layout='rectangle' for middle-out memory.")
-        active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
-        active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
+        active_x_syn_indices, active_z_syn_indices = self._active_ancillas()
 
         x_cycle = stim.Circuit()
         x_cycle.append("RX", active_x_syn_indices)
@@ -204,7 +247,7 @@ class ColorCodeTimeMultiplexingBlock(_ColorCodeBlockBase):
         self._set_measurement_blocks(x_cycle, z_cycle)
 
 
-class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
+class ColorCodeBellMultiplexingBlock(_FaceExtractionBlock):
     """Bell-multiplexed ("superdense") color-code block from Fig. 2/3.
 
     This matches chromobius' ``superdense_color_code_X/Z`` round schedule:
@@ -214,10 +257,6 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
 
     DATA_TO_ANCILLA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
     ANCILLA_TO_DATA_SCHEDULE = [(1, 2), (0, 3), (5, 4)]
-
-    def __init__(self, system, patch_name=None):
-        self.patch_name = patch_name
-        super().__init__(system)
 
     def _build_circuit(self):
         self._require_layout("superdense")
@@ -264,20 +303,21 @@ class ColorCodeBellMultiplexingBlock(_ColorCodeBlockBase):
         self.circuit.append("M", active_z_syn_indices)
 
 
-class ColorCodeBellFlaggingBlock(_ColorCodeBlockBase):
+class ColorCodeBellFlaggingBlock(_FaceExtractionBlock):
     """Standard flag-style color-code block from Fig. 2.
 
-    Each SE round combines an X-check measurement block and a Z-check
-    measurement block. In each block one Bell ancilla accumulates the face
-    stabilizer while the other produces a deterministic flag measurement.
+    Start the cycle with X then Z (Fig. 2 draws the Z half first). In each
+    half one Bell ancilla yields the face stabilizer and the other produces
+    a deterministic flag measurement.
     """
 
-    DATA_SCHEDULE = [(0, 1), (2, 3), (4, 5)]
+    # (Z side, X side) on the superdense grid. Each ancilla visits its
+    # three nearest data neighbors, in the same order as Bell multiplexing.
+    DATA_SCHEDULE = [(2, 1), (3, 0), (4, 5)]
 
     def _build_circuit(self):
         self._require_layout("superdense")
-        active_x_syn_indices = sorted(self.system.active_syndrome_indices_x)
-        active_z_syn_indices = sorted(self.system.active_syndrome_indices_z)
+        active_x_syn_indices, active_z_syn_indices = self._active_ancillas()
 
         # X check with Z ancillas serving as flag/readout partners.
         x_cycle = stim.Circuit()
@@ -462,13 +502,14 @@ class ColorCodeMiddleOutBlock(_ColorCodeBlockBase):
             reset_x, reset_z = reset_z, reset_x
 
         builder.circuit.append("TICK")
-        builder.circuit.append("RX", reset_x)
-        builder.circuit.append("R", reset_z)
-        builder.circuit.append("TICK", tag="SE_start")
-        if builder.if_detector:
-            builder.tracker.process_resets(builder._get_initialization_tableau(
-                reset_x, [], reset_z, builder.tracker.num_qubits,
-            ))
+        with builder._atomic_operation("initialize"):
+            builder.circuit.append("RX", reset_x)
+            builder.circuit.append("R", reset_z)
+            builder.circuit.append("TICK", tag="SE_start")
+            if builder.if_detector:
+                builder.tracker.process_resets(builder._get_initialization_tableau(
+                    reset_x, [], reset_z, builder.tracker.num_qubits,
+                ))
 
         # The declared checks are present halfway through the six CX
         # layers. Rebase their tracked record parities without new gates.

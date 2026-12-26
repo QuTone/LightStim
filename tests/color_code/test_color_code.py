@@ -526,6 +526,27 @@ class TestColorCodeSEBlock:
             inst.name for inst in block.circuit if inst.name in ("MX", "M")
         ] == ["MX", "M", "MX", "M"]
 
+    @pytest.mark.parametrize("distance", [3, 5, 7])
+    def test_bell_flagging_uses_nearest_neighbors(self, distance):
+        block = _build_block("superdense", ColorCodeBellFlaggingBlock, distance)
+        coords = block.system.qubit_coords
+        x_layers, z_layers = map(_cnot_layers, block.measurement_blocks)
+        assert not _cnot_collision_layers(block.circuit)
+        assert len(x_layers) == len(z_layers) == 5
+        assert x_layers[0] == x_layers[-1] == z_layers[0] == z_layers[-1]
+        for a, b in x_layers[0]:
+            x, y = coords[a]
+            assert coords[b] == (x + 1, y)
+
+        # Each side of a Bell pair visits its lower, outer and upper
+        # neighbors. Boundary faces skip missing sites in the same slots.
+        for i, dy in enumerate((1, 0, -1), start=1):
+            assert set(z_layers[i]) == {(b, a) for a, b in x_layers[i]}
+            for ancilla, data in x_layers[i]:
+                x, y = coords[ancilla]
+                dx = -1 if ancilla in block.system.active_syndrome_indices_x else 1
+                assert coords[data] == (x + (0 if dy else dx), y + dy)
+
     def test_bell_flagging_prepares_x_check_ancillas_with_rx(self):
         block = _build_block("superdense", ColorCodeBellFlaggingBlock)
         names = [inst.name for inst in block.circuit[:4]]
