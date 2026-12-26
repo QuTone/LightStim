@@ -208,6 +208,19 @@ def test_unsupported_encoders_fail_before_initialization(spec):
     assert not builder.system.active_qubit_indices and not len(builder.circuit)
 
 
+@pytest.mark.parametrize("family,other", [("666", "488"), ("488", "666")])
+def test_encoder_rejects_wrong_code_with_matching_data_ids(family, other):
+    builder, patch = _setup(family, "triangular", 3)
+    _, wrong = _setup(other, "triangular", 3)
+    assert patch.data_indices == wrong.data_indices
+    before = builder.circuit.copy()
+    with pytest.raises(ValueError, match="registered patch"):
+        ColorCodeLogicalOpSet().encode(builder, wrong, logical_basis="X")
+    assert builder.circuit == before
+    assert not builder.system.active_qubit_indices
+    assert len(builder.atomic_operations) == 0
+
+
 def test_invalid_input_does_not_overwrite_live_data():
     builder, patch = _setup("666", "superdense", 3)
     ops = ColorCodeLogicalOpSet()

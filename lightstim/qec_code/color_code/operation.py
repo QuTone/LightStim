@@ -57,8 +57,16 @@ class ColorCodeLogicalOpSet(CSSLogicalOpSet):
         nonlocal gates and are not fault-tolerant preparations. See _encoders
         for the source circuits and supported layouts.
         """
-        require_global_patch(builder, patch)
+        name = require_global_patch(builder, patch)
         encoder, wires = encoder_for(patch, method)
+        # Stabilizer IDs and data sets can coincide across systems, even
+        # for different distance-three codes. Check the ordered wires too.
+        registered, _ = builder.system.patches[name]
+        expected, local = encoder_for(registered, method)
+        mapping = builder.system.local_to_global_map[name]
+        if (getattr(patch, "_registered_patch_name", None) != name
+                or encoder != expected or wires != tuple(mapping[i] for i in local)):
+            raise ValueError("Encoder does not match the builder's registered patch.")
         wire = wires[encoder.input_wire]
         if logical_basis not in (None, "X", "Y", "Z"):
             raise ValueError("logical_basis must be X, Y, Z or None.")
