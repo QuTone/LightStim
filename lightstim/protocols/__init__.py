@@ -1,4 +1,7 @@
 from .memory import MemoryExperiment
+from .pqrm_memory import PQRMMemoryExperiment
+from .color_clifford import ColorCodeCliffordExperiment, ColorCodeSteaneExperiment
+from .three_patch import ThreePatchExperiment
 from .color_magic_teleportation import ColorMagicTeleportationExperiment
 from .color_rzz_injection import ColorRZZInjectionExperiment
 from .rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment

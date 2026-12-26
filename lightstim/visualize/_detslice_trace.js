@@ -6,14 +6,14 @@ const DETSLICE_REGIONS = '.ds-det, circle[stroke="magenta"][fill="none"]';
 const DETSLICE_SVG_ELEMENTS = new Set(`svg g defs clipPath rect circle ellipse path line
   polyline polygon text tspan title desc use radialGradient linearGradient stop`.split(/\s+/));
 const DETSLICE_SVG_ATTRIBUTES = new Set(`xmlns xmlns:xlink viewBox version preserveAspectRatio
-  id class data-det data-basis d points x y x1 x2 y1 y2 dx dy cx cy r rx ry fx fy fr
+  id class data-det data-basis data-gate-id d points x y x1 x2 y1 y2 dx dy cx cy r rx ry fx fy fr
   width height transform opacity fill fill-opacity fill-rule stroke stroke-width
   stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray clip-path clip-rule
   clipPathUnits gradientUnits gradientTransform spreadMethod offset stop-color
   stop-opacity font-family font-size font-weight font-style dominant-baseline
   baseline-shift text-anchor href xlink:href`.split(/\s+/));
 
-function makeDetsliceSvg(svgText, { showRegions = true, prefix = "" } = {}) {
+function makeDetsliceSvg(svgText, { showRegions = true, prefix = "", operationId } = {}) {
   const parsed = new DOMParser().parseFromString(svgText, "image/svg+xml");
   const source = parsed.documentElement;
   if (source.localName !== "svg" || source.namespaceURI !== DETSLICE_SVG_NAMESPACE || parsed.querySelector("parsererror")) {
@@ -21,6 +21,11 @@ function makeDetsliceSvg(svgText, { showRegions = true, prefix = "" } = {}) {
   }
 
   if (!showRegions) source.querySelectorAll(DETSLICE_REGIONS).forEach((region) => region.remove());
+  if (Number.isInteger(operationId) && source.querySelector(`.ds-op-${operationId}`)) {
+    for (const gate of source.querySelectorAll(`.ds-gate:not(.ds-op-${operationId})`)) {
+      gate.setAttribute("opacity", "0.17");
+    }
+  }
   // Only Stim's drawing primitives and local fragment references enter the
   // interactive canvas or exported documents. Keep IDs unique during fades
   // and within combined SVGs, where fragment references share a namespace.

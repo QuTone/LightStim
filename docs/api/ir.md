@@ -4,6 +4,9 @@ The IR layer (`lightstim/ir/`) is the engine of LightStim. It provides three int
 abstractions: **QECPatch** (code geometry + physics), **QECSystem** (global canvas), and
 **CircuitBuilder + SyndromeTracker** (circuit construction + automatic detector generation).
 
+Use the [Atomic Operation Trace guide](atomic_operations.md) to connect
+builder calls to Stim gates, measurements, detector declarations and slices.
+
 ---
 
 ## 1. `QECPatch` — Code Definition
@@ -197,6 +200,11 @@ their status. The logical count sums the declarations on registered patches.
 Regenerate the snapshot after activating a coupler or changing a patch.
 The same 500-qubit limit applies to the whole system, counting each global
 qubit once. No circuit or round of syndrome extraction is needed.
+
+For programmatic access, `lightstim.visualize.structure_data(system)` returns
+the global geometry, each patch's local-to-global map and operator declarations.
+Pass a `QECPatch` to inspect it in its own coordinates and qubit IDs. See
+[Inspect code structure](atomic_operations.md#inspect-code-structure-without-building-a-circuit).
 
 ### Adding patches
 
@@ -556,6 +564,26 @@ apply_syndrome_extraction(se_block, rounds=d)
 apply_data_readout(final_measurements)
 noisy_circuit = build_noisy_circuit(noise_params, noise_model)
 ```
+
+### Inspect a completed build
+
+Finalize the circuit before taking a snapshot so it includes any logical
+history observables added at export.
+
+```python
+circuit = builder.to_stim_circuit()
+ops = builder.atomic_operations
+ops.validate(circuit)
+print(ops.count_by_type())
+print(ops.gate_counts())
+```
+
+`experiment.atomic_operations` gives the same read-only sequence after
+`experiment.build()` on a `QECExperiment`. Each record describes a
+successful atomic operation. For a specific tick, `ops.at_tick(t)` finds
+all operations with gates there and `ops.gates_at_tick(t)` gives the
+physical gates in order. Use `ops.inspect_detector(d)` to find both the
+operation that emitted detector d and the producers of its measurements.
 
 ---
 

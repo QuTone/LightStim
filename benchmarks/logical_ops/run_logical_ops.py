@@ -1,7 +1,7 @@
 """
 General logical operations benchmark runner for LightStim.
 
-Sweeps gate types × distances × physical error rates for surface codes.
+Sweeps gate types × distances × physical error rates for surface and color codes.
 Results are saved to a combined CSV with per-task checkpointing (append-on-complete).
 
 Supported gates
@@ -19,6 +19,8 @@ Supported gates
     TwoPatchLS_rotated_XX   Rotated two-patch LS XX measurement (1 sub-experiment; rounds=d)
     TwoPatchLS_rotated_ZZ   Rotated two-patch LS ZZ measurement (1 sub-experiment; rounds=d)
     memory        Z and X basis memory baseline (rounds=d); plot scripts average.
+    color_H, color_S, color_S_DAG, color_CNOT    6.6.6 transversal probes (opt in)
+    color_Steane  Encoded-ancilla error correction in X, Y and Z (opt in)
 
 For state injection benchmarks, see benchmarks/state_injection/.
 
@@ -77,6 +79,10 @@ from lightstim.protocols.rotated_logical_s import (
     build_rotated_s_y_injection_circuit,
 )
 from lightstim.protocols.cnot_trans import CNOTTransExperiment
+from lightstim.protocols.color_clifford import (
+    COLOR_CLIFFORD_SCHEDULES, COLOR_GATE_BASES, ColorCodeCliffordExperiment,
+    ColorCodeSteaneExperiment,
+)
 from lightstim.protocols.cnot_ls import CNOTLSExperiment
 from lightstim.protocols.memory import MemoryExperiment
 from lightstim.protocols.ghz import GHZExperiment
@@ -101,7 +107,7 @@ from lightstim.qec_code.surface_code.rotated import (
 
 # ── Available gates ───────────────────────────────────────────────────────────
 
-ALL_GATES = [
+DEFAULT_GATES = [
     "H",
     "S_oneway",
     "S_roundtrip",
@@ -116,6 +122,8 @@ ALL_GATES = [
     "TwoPatchLS_rotated_ZZ",
     "memory",
 ]
+COLOR_GATES = [f"color_{gate}" for gate in (*COLOR_GATE_BASES, "CNOT")]
+ALL_GATES = DEFAULT_GATES + COLOR_GATES + ["color_Steane"]
 
 # CNOT sub-experiments (shared between transversal and LS variants)
 # (label, init_control, init_target, meas_control, meas_target)
@@ -128,6 +136,40 @@ _CNOT_SUB_EXPERIMENTS = [
 ]
 
 # ── Circuit builders ──────────────────────────────────────────────────────────
+
+def _build_color_tasks(gate, distances, p_values, rounds, schedules, *, noise_model, custom_params):
+    """Use the same five CNOT probes as the surface-code sweeps."""
+    op = gate.removeprefix("color_")
+    if op == "Steane":
+        schedules = ("bell_multiplexing",)
+        probes = [(basis, basis) for basis in "XYZ"]
+    elif op == "CNOT":
+        probes = [(ci + ti, cm + tm) for _, ci, ti, cm, tm in _CNOT_SUB_EXPERIMENTS]
+    else:
+        probes = [COLOR_GATE_BASES[op]]
+    tasks = []
+    for d, p, schedule, (initial, final) in product(distances, p_values, schedules, probes):
+        options = dict(rounds=rounds, noise_params=benchmark_noise(p, noise_model, custom_params),
+                       noise_model=noise_model)
+        if op == "Steane":
+            experiment = ColorCodeSteaneExperiment(d, basis=initial, **options)
+        else:
+            if op == "CNOT":
+                options.update(control_init=initial[0], target_init=initial[1],
+                               control_meas=final[0], target_meas=final[1])
+            experiment = ColorCodeCliffordExperiment(d, op, schedule=schedule, **options)
+        with contextlib.redirect_stdout(io.StringIO()):
+            circuit = experiment.build()
+        if not circuit.num_observables:
+            raise ValueError(f"No deterministic output for {gate} {initial} → {final}")
+        tasks.append((circuit, {
+            "gate": gate, "code": "color", "se_circuit": schedule,
+            "sub_experiment": f"{schedule}_{initial}_{final}",
+            "init_basis": initial, "measure_basis": final,
+            "d": d, "rounds": rounds, "p": p,
+        }))
+    return tasks
+
 
 def _build_h_tasks(distances, p_values, rounds, *, noise_model="circuit_level", custom_params=None):
     """H gate: 2 sub-experiments (Z→X and X→Z)."""
@@ -457,9 +499,12 @@ def build_tasks(
     *,
     noise_model: str = "circuit_level",
     custom_params=None,
+    color_se_circuits=("bell_multiplexing",),
 ):
     """Dispatch to the appropriate circuit builder for a given gate."""
     noise_kwargs = {"noise_model": noise_model, "custom_params": custom_params}
+    if gate in COLOR_GATES or gate == "color_Steane":
+        return _build_color_tasks(gate, distances, p_values, rounds, color_se_circuits, **noise_kwargs)
     if gate == "H":
         return _build_h_tasks(distances, p_values, rounds, **noise_kwargs)
     if gate == "S_oneway":
@@ -503,7 +548,7 @@ def _ck_key(row: dict) -> tuple:
     """
     fields = {
         "gate", "sub_experiment", "init_basis", "measure_basis", "d", "rounds", "p",
-        "noisy_gate_count", "seed",
+        "noisy_gate_count", "seed", "se_circuit",
         "noise_model", "noise_custom_params", "backend", "decoder_params",
         "on_decode_failure", "decoder_time_limit", "observable_failure_mode", "config_sha256",
     }
@@ -609,7 +654,11 @@ def main():
     ap.add_argument(
         "--gate", nargs="+", choices=ALL_GATES, default=None,
         metavar="GATE",
-        help=f"Gate(s) to benchmark (default: all). Choices: {', '.join(ALL_GATES)}",
+        help=f"Gate(s) to benchmark (default: surface codes). Choices: {', '.join(ALL_GATES)}",
+    )
+    ap.add_argument(
+        "--color-se-circuits", nargs="+", choices=COLOR_CLIFFORD_SCHEDULES,
+        help="Extraction schedules for transversal color gates (default: bell_multiplexing)",
     )
     ap.add_argument(
         "--distances", nargs="+", type=int, default=[3, 5, 7],
@@ -629,7 +678,8 @@ def main():
     )
     ap.add_argument(
         "--decoder",
-        choices=["bposd", "nv-qldpc-decoder", "mle-ilp", "cpu_bposd", "gpu_bposd", "pymatching", "mwpf", "ionq-beam-search"],
+        choices=["bposd", "nv-qldpc-decoder", "mle-ilp", "cpu_bposd", "gpu_bposd",
+                 "pymatching", "mwpf", "ionq-beam-search", "tesseract", "relay-bp", "ldpc-bp"],
         default=None,
         help=(
             "Decoder to use (default: pymatching for memory and surface-code "
@@ -665,7 +715,9 @@ def main():
         max_shots  = args.max_shots
         max_errors = args.max_errors
 
-    gates_to_run = args.gate if args.gate else ALL_GATES
+    gates_to_run = args.gate if args.gate else DEFAULT_GATES
+    if args.color_se_circuits and not any(g in COLOR_GATES for g in gates_to_run):
+        ap.error("--color-se-circuits applies only to transversal color gates")
     if args.output:
         output_path = Path(args.output)
     elif gates_to_run == ["S_rotated"]:
@@ -674,7 +726,7 @@ def main():
         output_path = SCRIPT_DIR / "results" / "logical_ops_results.csv"
 
     print("=" * 60)
-    print("Logical Operations Benchmark — Surface Codes")
+    print("Logical Operations Benchmark")
     print(f"Mode       : {'quick' if args.quick else 'full'}")
     print(f"Gates      : {gates_to_run}")
     print(f"Distances  : {distances}")
@@ -713,6 +765,7 @@ def main():
             p_values,
             args.rounds,
             noise_model=args.noise_model, custom_params=args.noise_custom_params,
+            color_se_circuits=args.color_se_circuits or ("bell_multiplexing",),
         )
         for _, meta in tasks:
             if gate == "memory":

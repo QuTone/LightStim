@@ -53,6 +53,7 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
   let tiles;
   let showRegions = true;
   let range = null;
+  let focusedId;
   let timer = null;
   let gesture = null;
   let zoom = FIT_ZOOM;
@@ -66,9 +67,13 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
     const key = showRegions ? index : index + frames.length;
     if (!urls.has(key)) {
       // Putting the SVG in an image keeps diagram markup out of the viewer DOM.
-      const svg = showRegions
-        ? frames[index]
-        : frames[index].replace(/<svg\b[^>]*>/, `$&<style>${DETSLICE_REGIONS}{display:none}</style>`);
+      let style = showRegions ? "" : `${DETSLICE_REGIONS}{display:none}`;
+      if (range?.occupied?.has(index)) {
+        style += `.ds-gate:not(.ds-op-${range.id}){opacity:0.17}`;
+      }
+      const svg = style
+        ? frames[index].replace(/<svg\b[^>]*>/, `$&<style>${style}</style>`)
+        : frames[index];
       const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
       urls.set(key, URL.createObjectURL(blob));
     }
@@ -131,6 +136,7 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
       graphic = document.importNode(makeDetsliceSvg(frames[tick], {
         showRegions,
         prefix: `frame-${++graphicId}-`,
+        operationId: range?.id,
       }), true);
     } catch {
       canvas.replaceChildren();
@@ -185,9 +191,13 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
     active.tabIndex = 0;
   }
 
+  function contains(selection, index) {
+    return selection.occupied?.has(index) ?? (index >= selection.start && index <= selection.end);
+  }
+
   function markRange(items) {
     items?.forEach((item, index) => {
-      item.toggleAttribute("data-in-range", range !== null && index >= range.start && index <= range.end);
+      item.toggleAttribute("data-in-range", range !== null && contains(range, index));
     });
   }
 
@@ -195,28 +205,54 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
     operationTrack.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
     operationMenu.selectedIndex = operationIndex + 1;
     operationButtons[operationIndex]?.setAttribute("aria-pressed", "true");
-    if (range?.start === selection?.start && range?.end === selection?.end) return;
-    range = selection;
+    // A select change event already exposes the new option in selectedIndex.
+    const focusChanged = focusedId !== selection?.id;
+    focusedId = selection?.id;
+    if (!focusChanged && range?.start === selection?.start && range?.end === selection?.end) return;
+    range = selection?.ticks?.length === 0 ? null : selection;
     markRange(buttons);
     markRange(tiles);
+    if (focusChanged) {
+      // Two distinct operations can occupy exactly the same tick(s).
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
+      for (const image of visibleThumbnails) showThumbnail(image);
+      if (tick >= 0) {
+        showActiveOperations();
+        if (view === "step") render(false);
+      }
+    }
   }
 
-  function operationLabel({ op, targets }, index) {
-    return `${index + 1}. ${op}${targets.length ? " · " + targets.join(", ") : ""}`;
+  function operationLabel({ op, targets, logical, rounds }, index) {
+    const name = logical ? `${logical} · ${op}` : op;
+    const count = rounds > 1 ? ` ×${rounds}` : "";
+    return `${index + 1}. ${name}${count}${targets.length ? " · " + targets.join(", ") : ""}`;
   }
 
   function showActiveOperations() {
     const active = $("active-operations");
-    active.replaceChildren(`At tick ${tick}`);
+    const selected = operations[operationMenu.selectedIndex - 1];
+    const event = selected?.ticks?.length === 0;
+    active.replaceChildren(event ? `No physical gates · At tick ${tick}` : `At tick ${tick}`);
     operations.forEach((operation, index) => {
-      const isActive = tick >= operation.start && tick <= operation.end;
+      const isActive = contains(operation, tick);
       operationButtons[index].toggleAttribute("data-active", isActive);
       if (!isActive) return;
-      const chip = document.createElement("span");
+      const chip = document.createElement(operation.ticks ? "button" : "span");
       chip.textContent = operationLabel(operation, index);
+      if (operation.ticks) {
+        if (operation.parts?.[tick]) chip.textContent += ` · ${operation.parts[tick].join(", ")}`;
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(operation === selected));
+        chip.addEventListener("click", () => operationButtons[index].click());
+      }
       active.append(chip);
     });
     if (!active.childElementCount) active.append(" · No annotated operation");
+    if (range?.occupied?.has(tick) && !frames[tick].includes('class="ds-gate')) {
+      active.append(" · Gate highlight unavailable");
+    }
   }
 
   function select(index, { animate = false, focus, followStrip = true, followGrid = true } = {}) {
@@ -247,11 +283,17 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
   function setPlaying(playing) {
     if (playing === (timer !== null)) return;
     if (playing && last > 0) {
+      // A one-tick initialization is often selected on opening the viewer.
+      // Playing it in a loop would appear to freeze the animation.
+      if (focusedId !== undefined && (!range || range.ticks.length < 2)) changeRange(null);
       timer = setInterval(
         () => {
           const firstTick = range?.start ?? 0;
           const lastTick = range?.end ?? last;
-          select(tick < firstTick || tick >= lastTick ? firstTick : tick + 1, { animate: true });
+          const next = range?.ticks
+            ? range.ticks[range.ticks.indexOf(tick) + 1] ?? firstTick
+            : tick < firstTick || tick >= lastTick ? firstTick : tick + 1;
+          select(next, { animate: true });
         },
         PLAYBACK_INTERVAL,
       );
@@ -266,7 +308,7 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
   function step(index, options, preserveRange = false) {
     setPlaying(false);
     const selected = clamp(index, 0, last);
-    if (!preserveRange || (range && (selected < range.start || selected > range.end))) {
+    if ((!preserveRange && !range?.occupied) || !range || !contains(range, selected)) {
       changeRange(null);
     }
     select(selected, options);
@@ -331,22 +373,31 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
       tabStop.tabIndex = -1;
       const button = operationButtons[index];
       button.tabIndex = 0;
-      select(operation.start, { followStrip: false });
-      followFilmstripTick(buttons[operation.start]);
+      const target = operation.occupied?.has(tick) ? tick : operation.start;
+      select(target, { followStrip: false });
+      followFilmstripTick(buttons[target]);
       const bounds = button.getBoundingClientRect();
       const above = bounds.top - filmstrip.getBoundingClientRect().top;
       const below = bounds.bottom - track.getBoundingClientRect().top;
       filmstrip.scrollTop += Math.min(0, above) || Math.max(0, below);
     }
     operations.forEach((operation, index) => {
+      if (operation.ticks) {
+        operation.occupied = new Set(operation.ticks);
+        operation.start = operation.ticks[0] ?? clamp(operation.anchor, 0, last);
+        operation.end = operation.ticks.at(-1) ?? operation.start;
+      }
       const { start, end } = operation;
-      const ticks = start === end ? `tick ${start}` : `ticks ${start}–${end}`;
+      const ticks = operation.ticks?.length === 0 ? "no physical gates"
+        : operation.ticks && operation.ticks.length !== end - start + 1 ? `ticks ${operation.ticks.join(", ")}`
+        : start === end ? `tick ${start}` : `ticks ${start}–${end}`;
       const label = `${operationLabel(operation, index)} · ${ticks}`;
       operationMenu.add(new Option(label, String(index)));
       const button = document.createElement("button");
       button.type = "button";
       button.tabIndex = index === 0 ? 0 : -1;
       button.dataset.op = operation.op;
+      button.toggleAttribute("data-event", operation.ticks?.length === 0);
       button.style.gridColumn = `${start + 1} / span ${end - start + 1}`;
       button.textContent = operation.op;
       button.title = label;
@@ -359,6 +410,8 @@ function startViewer({ frames, circuit, filename, operations = [] }) {
     $("operation-bar").hidden = false;
     operationTrack.hidden = false;
     operationMenu.addEventListener("change", () => selectOperation(operationMenu.selectedIndex - 1));
+    const initial = operations.findIndex((op) => op.occupied?.has(0));
+    if (initial !== -1) selectOperation(initial);
     operationTrack.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault();

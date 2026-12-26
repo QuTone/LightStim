@@ -4,12 +4,13 @@ import stim
 from abc import ABC, abstractmethod
 from typing import Type, Optional, Any
 
+from lightstim.ir._recording import _HasAtomicOperations
 from .builder import CircuitBuilder
 from .logical_executor import LogicalExecutor
 from .tracker import SyndromeTracker
 from ..noise.config import NoiseConfig
 
-class QECExperiment(ABC):
+class QECExperiment(_HasAtomicOperations, ABC):
     """
     Abstract base class for all QEC experiments.
     

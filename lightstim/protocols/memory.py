@@ -2,12 +2,13 @@ import logging
 import stim
 from typing import Type, Literal, Optional, Any, Dict
 
+from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.noise.config import NoiseConfig
 
-class MemoryExperiment:
+class MemoryExperiment(_HasAtomicOperations):
     """
     Orchestrates a Quantum Memory Experiment.
     
