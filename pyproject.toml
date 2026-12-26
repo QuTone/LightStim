@@ -63,7 +63,12 @@ dev = [
 ]
 
 [tool.setuptools]
-license-files = ["LICENSE", "third_party/stim/LICENSE", "lightstim/simulation/complementary_gap/LICENSE.gap"]
+license-files = [
+    "LICENSE",
+    "third_party/stim/LICENSE",
+    "third_party/color_encoders/LICENSE",
+    "lightstim/simulation/complementary_gap/LICENSE.gap",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
