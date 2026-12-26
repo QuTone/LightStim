@@ -58,7 +58,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parents[1]))  # repo root
 
 from benchmarks._config import (
     add_run_options, benchmark_decoder, benchmark_noise, checkpoint_key, checkpoint_rows,
-    decoder_metadata, validate_run_options,
+    decoder_metadata, format_rate, validate_run_options,
 )
 from lightstim.config.results import RESULT_COLUMNS, append_result_row, normalize_result_row, upgrade_csv
 from lightstim.config.runner import run_config_cli
@@ -288,7 +288,8 @@ def _run_bell_tele(args, output_path: Path) -> None:
             "seconds": round(elapsed, 2),
         }
         _append_row(output_path, row, _BELL_COLS)
-        print(f"    LER={stats.logical_error_rate:.2e}  ({stats.errors}/{stats.shots:,})  {elapsed:.1f}s")
+        print(f"    LER={format_rate(stats.logical_error_rate)}  "
+              f"({stats.errors}/{stats.post_selected_shots:,})  {elapsed:.1f}s")
 
 
 # TODO: routing experiment (LER vs routing distance / chain length).
@@ -396,8 +397,8 @@ def _run_s_gate_tele(args, output_path: Path) -> None:
             }
             _append_row(output_path, row, _S_GATE_COLS)
             print(
-                f"    LER={stats.logical_error_rate:.2e}  "
-                f"({stats.errors}/{stats.shots:,})  {elapsed:.1f}s"
+                f"    LER={format_rate(stats.logical_error_rate)}  "
+                f"({stats.errors}/{stats.post_selected_shots:,})  {elapsed:.1f}s"
             )
 
 
@@ -493,7 +494,7 @@ def _run_distillation(args, which: str, output_path: Path) -> None:
                     p_in = float("nan")
 
                 label = f"p={p:.0e} p_inj={p_inj:.0e}" if mode != "full" else f"p={p:.0e}"
-                print(f"\n  [distill_{which}] d={d} mode={mode} {label}  p_in={p_in:.3e}")
+                print(f"\n  [distill_{which}] d={d} mode={mode} {label}  p_in={format_rate(p_in, '.3e')}")
 
                 if which == "ls":
                     stats = _run_ls_sim(
@@ -532,8 +533,8 @@ def _run_distillation(args, which: str, output_path: Path) -> None:
                     "seconds": round(stats.seconds, 2),
                 }
                 _append_row(output_path, row, _DISTILL_COLS)
-                print(f"  p_out={stats.logical_error_rate:.2e}  "
-                      f"PS_rate={stats.post_selection_rate:.2f}  "
+                print(f"  p_out={format_rate(stats.logical_error_rate)}  "
+                      f"PS_rate={format_rate(stats.post_selection_rate, '.2f')}  "
                       f"({stats.errors}/{stats.post_selected_shots:,})  {stats.seconds:.1f}s")
 
 

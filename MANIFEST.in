@@ -1,3 +1,7 @@
+include README.md CITATION.cff CHANGELOG.md
+include docs/getting_started.md docs/api/evaluation.md docs/api/simulation.md
+include examples/evaluation/*.py
+prune tests
 include lightstim/utils/cpp/*.h
 include examples/config/*.json
 include third_party/stim/LICENSE

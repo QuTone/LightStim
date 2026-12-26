@@ -1,0 +1,78 @@
+# LightStim release notes
+
+## 1.0.0
+
+This is the first LightStim release prepared for PyPI. The earlier
+`v0.1.0` and `v0.1.1` Git tags remain available. Once published, install
+the release with `python -m pip install "lightstim==1.0.0"`. Record the
+software version with your results and use [CITATION.cff](CITATION.cff)
+for the paper citation.
+
+### What you can run
+
+- [Evaluate a surface code memory](docs/api/evaluation.md) from an installed
+  package. Check the detector and observable annotations, restrict acceptance
+  to available records, then measure the conditional error rate and expected
+  qubit-time cost with and without selection.
+- Use `Evaluation` on an annotated Stim circuit or file. Inspect records,
+  check fixed-input parity coverage, compare spaces and check roles against a
+  rebuildable experiment. Live mode enforces record availability for acceptance.
+  Final recovery can still use the full syndrome.
+- Use `LogicalIntent` with corrected logical Pauli expectations to score a
+  declared state. The optional [encoded T example](examples/evaluation/true_t.py)
+  samples a physical rotation with Clifft. Its frame and checks are specific
+  to that protocol. The example tests sampled trajectories and makes no
+  general claim about non-Clifford decoding or fault distance.
+- Inspect [atomic operations](docs/api/atomic_operations.md) and detector
+  slices, run local JSON experiments and try additional surface, toric,
+  color and PQRM code protocols. See [Getting Started](docs/getting_started.md).
+
+### Installation and compatibility
+
+- Python 3.11 or newer is required. The release wheel targets are CPython
+  3.11–3.13 on Linux x86-64 (`manylinux_2_28`). The source distribution
+  supports a reference implementation when optional native kernels cannot
+  be built. Other platforms depend on available build tools and dependencies.
+- The core package requires PyMatching 2.3.1 or newer. For physical T
+  sampling use `lightstim[clifft]==1.0.0` with Python 3.12. If you set
+  `CLIFFT_PYTHON`, upgrade Clifft in that worker from 0.7.0 to 0.15.0.
+  Installing the extra on Python 3.11 skips Clifft.
+- The `server` extra supplies FastAPI and Uvicorn. The application,
+  benchmark runners and notebooks require a Git checkout.
+- Use the documented imports in the [evaluation](docs/api/evaluation.md)
+  and [simulation](docs/api/simulation.md) guides. Treat the optional
+  Clifft integration and protocol-specific examples as experimental.
+  Underscore-prefixed modules are internal.
+
+### Migrate existing experiments
+
+- [PR #162](https://github.com/QuTone/LightStim/pull/162) removed
+  `YMemoryExperiment`. For new Y injection experiments, import
+  `StateInjectionExperiment` from `lightstim.protocols.state_injection` and
+  use `StateInjectionExperiment(inject_state="Y")`. This protocol uses a
+  different schedule. To reproduce the historical Y storage comparison,
+  use [commit dacf2eebdc29](https://github.com/QuTone/LightStim/commit/dacf2eebdc292db2d7980cdcec77a255b5b93565).
+- Logical error scoring requires at least one declared observable. In
+  `SimulationPipeline`, `target_observable_indices=None` selects all
+  declared IDs. Explicit targets must be distinct declared nonnegative
+  integer IDs. If the only declared ID is 3, use `[3]` or `None`.
+  Selecting `[]`, `[3, 3]` or `[0]` raises an error. For a retained
+  state with no readout, score its logical expectations separately.
+- Guard against missing denominators before formatting or averaging rates.
+  `SimulationStats.logical_error_rate` returns `None` when no shots are
+  scored. With no attempts, `post_selection_rate` is also `None`.
+  `sample_full_postselection` uses `NaN` for an undefined rate. Missing
+  batch values can appear as `NaN` in tables, blank cells in CSV or
+  `null` in JSON. Zero errors among scored shots still yields a measured zero.
+- In live evaluation, use `accepted / shots` for acceptance and
+  `errors / scored` for conditional logical error rate. A decoder discard
+  leaves an accepted shot unscored. The lower-level pipeline now includes
+  `pre_decode_shots` in batch output alongside `post_selected_shots`.
+  Rename any `run_batch` metadata keys that collide with result columns
+  before running a sweep. Such collisions now raise an error.
+- Use `stats.ler_interval()` for the two Wilson score endpoints.
+  `stats.ler_error_bar()` now returns half the Wilson width. The endpoints
+  can be asymmetric around the estimate. Both methods return `None`
+  when no shots are scored. For a fixed number of independent attempts,
+  set `max_errors` equal to `max_shots`. Stopping early on the error
+  count can change interval coverage.

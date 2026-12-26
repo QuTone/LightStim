@@ -3,25 +3,16 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 import math
-from numbers import Integral
 
 import numpy as np
 import stim
 
+from lightstim.simulation.decoder_backend._accounting import observable_ids, validate_indices, validate_targets
 from lightstim.simulation.decoder_backend.config import DecoderConfig
 from lightstim.simulation.decoder_backend.registry import get_decoder
 
 
 BranchLoss = Callable[[tuple[bool, ...], tuple[float, ...]], float]
-
-
-def indices(values: Sequence[int] | None, size: int, name: str) -> tuple[int, ...]:
-    result = () if values is None else tuple(values)
-    if any(isinstance(i, bool) or not isinstance(i, Integral) or not 0 <= i < size for i in result):
-        raise ValueError(f"{name} must contain indices in range({size})")
-    if len(set(result)) != len(result):
-        raise ValueError(f"{name} contains duplicate indices")
-    return tuple(map(int, result))
 
 
 def bit_mask(values: Sequence[int]) -> int:
@@ -46,10 +37,19 @@ class BranchScorer:
         loss: BranchLoss | None, score_parity: bool,
     ):
         nd, no = circuit.num_detectors, circuit.num_observables
-        self.detector_mask = bit_mask(indices(detectors, nd, "post_select_detector_indices"))
-        self.raw_mask = bit_mask(indices(raw_observables, no, "post_select_observable_indices"))
-        self.corrected_mask = bit_mask(indices(corrected_observables, no, "post_select_corrected_observable_indices"))
-        self.targets = range(no) if targets is None else indices(targets, no, "target_observable_indices")
+        declared = set(observable_ids(circuit))
+        self.detector_mask = bit_mask(validate_indices(detectors, range(nd), "post_select_detector_indices"))
+        self.raw_mask = bit_mask(validate_indices(raw_observables, declared, "post_select_observable_indices"))
+        self.corrected_mask = bit_mask(validate_indices(
+            corrected_observables, declared, "post_select_corrected_observable_indices",
+        ))
+        # A circuit without OBS can still be used for acceptance or decoder
+        # failures. A custom loss may also explicitly request just the probes.
+        if loss is not None and targets is not None and len(targets) == 0:
+            targets = ()
+        elif no or targets is not None:
+            targets = validate_targets(circuit, targets, declared=declared)
+        self.targets = range(no) if targets is None else targets
         self.target_mask = (1 << no) - 1 if targets is None else bit_mask(self.targets)
         self.loss = loss
         self.score_parity = score_parity

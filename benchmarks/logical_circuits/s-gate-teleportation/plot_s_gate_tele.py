@@ -70,9 +70,11 @@ def main():
             sub = df[(df["method"] == method) & (df["d"] == d)].sort_values("p")
             if sub.empty:
                 continue
-            y = sub["logical_error_rate"].where(
-                sub["logical_error_rate"] > 0,
-                0.5 / sub["shots"],
+            # Only measured zero rates need a plotting floor on the log axis.
+            # A point with no scored shots must stay missing.
+            scored = sub.get("accepted", sub["shots"])
+            y = sub["logical_error_rate"].mask(
+                sub["logical_error_rate"] == 0, 0.5 / scored.where(scored > 0),
             )
             ax.loglog(
                 sub["p"],

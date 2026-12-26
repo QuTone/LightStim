@@ -13,14 +13,14 @@ below also accepts Clifford+T circuit text for standalone sampling.
 The unified entry point. One instance, one `.run()` call.
 
 ```python
-from lightstim.simulation.decoder_backend import SimulationPipeline, DecoderConfig
+from lightstim.simulation.decoder_backend import SimulationPipeline, DecoderConfig, SimulationStats
 
 pipeline = SimulationPipeline(
     # ── Decoder ─────────────────────────────────────────────────────────────
     decoder_config=DecoderConfig("pymatching"),  # see DecoderConfig below
     
     # ── Stopping criteria ───────────────────────────────────────────────────
-    max_errors=200,        # Stop after this many logical errors (primary)
+    max_errors=200,        # Stop scheduling batches after reaching this error count
     max_shots=1_000_000,   # Hard cap on total shots
     
     # ── Parallelism ─────────────────────────────────────────────────────────
@@ -28,13 +28,13 @@ pipeline = SimulationPipeline(
     num_workers=4,         # Parallel worker processes (CPU only)
     
     # ── Post-selection ──────────────────────────────────────────────────────
-    # (all optional; None = no post-selection on that dimension)
+    # None follows raw detector and observable tags. [] disables that filter.
     post_select_detector_indices=None,              # List[int] — raw detector indices
     post_select_observable_indices=None,            # List[int] — raw observable indices
     post_select_corrected_observable_indices=None,  # List[int] — after decoding correction
     
     # ── Logical observable targeting ─────────────────────────────────────────
-    target_observable_indices=None,  # List[int] — which observables count as errors; None = all
+    target_observable_indices=None,  # All declared observables by default
     
     # ── Progress ────────────────────────────────────────────────────────────
     print_progress=True,
@@ -101,8 +101,11 @@ detector order, logical labels and references to that model. The enumerator
 caches each observed syndrome's prediction and success flag, so the decoder
 must return the same decision and flag for repeated inputs. The optional `loss(corrected_target_bits,
 expectations)` receives corrected bits in target-index order and returns
-a loss in [0, 1]. The default is one if any targeted observable is flipped.
-An `EXP_VAL` probe requires an explicit loss so that the target is defined.
+a loss in [0, 1]. The default loss uses the configured observable failure
+mode and skips undeclared padding columns. An explicit empty target list
+requires a custom loss. An `EXP_VAL` probe also requires an explicit loss.
+Without observables, enumeration can still report acceptance and decoder
+failures. A zero loss in that case gives no evidence of logical fidelity.
 For a deterministic Clifford circuit the pipeline builds its usual decoder
 model automatically. An explicit model also works for channels whose exact
 physical enumeration is supported but whose DEM Stim cannot directly produce
@@ -172,8 +175,22 @@ use the standalone sampler below.
 | `post_select_observable_indices` | Shots with a raw (pre-decode) observable flip | Rarely used |
 | `post_select_corrected_observable_indices` | Shots where decoder-corrected observable is 1 | Magic state distillation — post-select on output qubits |
 
-`post_select_detector_indices` can also be auto-detected from circuit tags (detectors
-tagged with `post-select` are discovered by `pipeline._resolve_post_select_indices(circuit)`).
+The two raw filters are independent. For each, `None` follows that kind of
+`post-select` tag. An explicit list replaces the tags, and `[]` disables that
+filter. A tag on any fragment of an observable selects the final XOR of all
+its fragments. Corrected-observable filtering requires explicit indices.
+All explicit filters require distinct, declared detector or observable IDs.
+Optional gap rejection runs after the raw filters and before final recovery.
+
+`SimulationPipeline.run` needs at least one scoring target. The default
+`target_observable_indices=None` uses all declared observables. An explicit
+list must contain distinct declared IDs. An empty list raises `ValueError`.
+Use `observable_failure_mode="any"` to count any residual flip as an error
+or `"parity"` to count an odd number of residual flips.
+
+Use `Evaluation.run(..., evaluation_mode="live")` to check whether all the
+records used for acceptance, including the gap inputs, are available at
+the declared boundary. Final decoding can use the full syndrome.
 
 ### `allow_gauge_detectors`
 
@@ -192,11 +209,11 @@ pipeline emits a warning when this option is enabled.
 ## `ClifftSampler`
 
 `lightstim.simulation.clifft_backend.ClifftSampler` samples physical Clifford+T
-circuit text in batches. From the repository root, install the tested Clifft
-version in the Python 3.12+ environment running LightStim.
+circuit text in batches. In a Python 3.12+ environment, install the Clifft
+extra for LightStim 1.0.0.
 
 ```bash
-python -m pip install '.[clifft]'
+python -m pip install 'lightstim[clifft]==1.0.0'
 ```
 
 ```python
@@ -209,9 +226,10 @@ with ClifftSampler(circuit, seed=42) as sampler:
 print(batch.expectations.mean(axis=0))  # [1/sqrt(2), 1/sqrt(2)]
 ```
 
-If LightStim runs on Python 3.10 or 3.11, install Clifft in a separate Python
-3.12+ environment and set `CLIFFT_PYTHON` to that environment's Python executable
-before running LightStim. This setting applies to both the sampler and the
+On Python 3.11 the extra skips Clifft. Install `clifft==0.15.0` in a separate
+Python 3.12+ environment and set `CLIFFT_PYTHON` to that environment's Python
+executable before running LightStim. Upgrade any older 0.7.0 worker as well.
+This setting applies to both the sampler and the
 pipeline. Standalone sampler callers can also specify `python_executable`
 directly if they need a per-instance override. `sampler.clifft_version` reports
 the version loaded by the worker.
@@ -307,19 +325,39 @@ Returned by `pipeline.run(circuit)`.
 
 ```python
 stats.shots                  # int — total shots attempted
-stats.post_selected_shots    # int — shots that passed post-selection
+stats.pre_decode_shots       # int — passed raw filters and optional gap rejection
+stats.post_selected_shots    # int — scored after recovery and decoder policy
 stats.errors                 # int — logical errors observed
 stats.seconds                # float — wall-clock time
 
-stats.logical_error_rate     # float = errors / post_selected_shots
-stats.post_selection_rate    # float = post_selected_shots / shots
+stats.logical_error_rate     # errors / post_selected_shots, or None
+stats.post_selection_rate    # post_selected_shots / shots, or None
 
-stats.ler_error_bar(z=1.96)  # float — half-width of z-sigma Wilson CI
-stats.ler_error_bar(z=1.0)   # 1-sigma half-width
+stats.ler_interval(z=1.96)   # Wilson score endpoints (low, high), or None
+stats.ler_error_bar(z=1.96)  # half the interval width, or None
 
 stats.decoder                # str — decoder name used
 stats.json_metadata          # Dict — from ExperimentTask.json_metadata
 ```
+
+With zero attempts the scored fraction is undefined. With zero scored shots
+the conditional logical error rate and its interval are undefined. Python
+returns `None` in each case. Batch tables can show missing values as `NaN`.
+If 100 shots were scored and none failed, the observed rate is zero and
+the Wilson interval is approximately `[0, 0.037]`.
+
+Use the two endpoints when reporting results. The interval is generally
+asymmetric about the observed rate. The default `z=1.96` gives a nominal
+95% interval for a fixed sample of independent Bernoulli trials. Stopping
+at `max_errors` or in response to interim results can change coverage.
+
+In live `Evaluation`, `accepted` counts shots at the decision boundary.
+If a decoder discards a later failure, that shot stays in `accepted` and
+increments `unscored`. Report acceptance as `accepted / shots` and the
+conditional error rate as `errors / scored`, where
+`scored = accepted - unscored`. Diagnostic mode counts the final retained
+shots as accepted. The pipeline's `post_selection_rate` always uses the
+final scored count.
 
 ---
 
@@ -331,9 +369,17 @@ Optional wrapper for passing metadata alongside a circuit:
 from lightstim.simulation.decoder_backend.pipeline import ExperimentTask
 
 task = ExperimentTask(circuit, json_metadata={"d": 5, "p": 1e-3, "code": "rotated_sc"})
-stats = pipeline.run(task.circuit)
+stats = pipeline.run(task.circuit, task.json_metadata)
 # stats.json_metadata == {"d": 5, "p": 1e-3, "code": "rotated_sc"}
 ```
+
+`pipeline.run_batch([task])` adds each metadata item as a column. Before
+sampling, it raises `ValueError` if any metadata key matches a reserved
+statistics column (`shots`, `pre_decode_shots`, `post_selected_shots`,
+`post_selection_rate`, `errors`, `logical_error_rate`, `seconds` or
+`decoder`). The result exporter also reserves `accepted`, `rejected` and
+`acceptance` for counts and rates derived from the run. Give custom labels
+distinct names such as `decoder_label`.
 
 ---
 
@@ -358,7 +404,7 @@ for d in [3, 5, 7]:
         circuit = build_memory_circuit(d=d, p=p)  # your build function
         stats = pipeline.run(circuit)
         results.append({"d": d, "p": p, "ler": stats.logical_error_rate,
-                         "eb": stats.ler_error_bar()})
+                        "wilson": stats.ler_interval()})
 ```
 
 ### Distillation with post-selection on output

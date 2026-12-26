@@ -9,9 +9,58 @@ place to be honoured.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator, Sequence
+from numbers import Integral
 from typing import List, Optional
 
 import numpy as np
+import stim
+
+
+def validate_indices(indices: Sequence[int] | None, declared: Collection[int], name: str) -> list[int]:
+    """Check explicit columns before indexing the sampler's dense arrays."""
+    if indices is None:
+        return []
+    result = []
+    for i in indices:
+        if isinstance(i, bool) or not isinstance(i, Integral) or int(i) not in declared:
+            raise ValueError(f"{name} contains invalid or undeclared index {i!r}")
+        result.append(int(i))
+    if len(set(result)) != len(result):
+        raise ValueError(f"{name} must contain unique indices")
+    return result
+
+
+def validate_target_indices(indices: Sequence[int] | None, width: int) -> list[int] | None:
+    """Validate scoring columns in an observable array or a transformed basis."""
+    if not width or (indices is not None and not len(indices)):
+        raise ValueError("Measuring a logical error rate requires at least one target observable. "
+                         "Check the initialization and readout bases and target_observable_indices.")
+    return None if indices is None else validate_indices(indices, range(width), "target_observable_indices")
+
+
+def observable_ids(circuit: stim.Circuit) -> Iterator[int]:
+    # An observable ID is global. Each repeat body needs only one visit.
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            yield from observable_ids(op.body_copy())
+        elif op.name == "OBSERVABLE_INCLUDE":
+            yield int(op.gate_args_copy()[0])
+
+
+def validate_targets(
+    circuit: stim.Circuit, indices: Sequence[int] | None, *, declared: set[int] | None = None,
+) -> list[int] | None:
+    """Resolve scoring targets, excluding padding between sparse observable IDs."""
+    targets = validate_target_indices(indices, circuit.num_observables)
+    if declared is None:
+        declared = set(observable_ids(circuit))
+    if targets is None:
+        return None if len(declared) == circuit.num_observables else sorted(declared)
+    for i in targets:
+        if i not in declared:
+            raise ValueError(f"target_observable_indices includes undeclared observable L{i}")
+    return targets
 
 
 def count_batch(
@@ -53,7 +102,7 @@ def count_batch(
     pred_unpacked = np.unpackbits(pred_packed, axis=1, bitorder="little")[:, :n_obs]
 
     ps_corr = post_select_corrected_observable_indices
-    target = target_observable_indices
+    target = validate_target_indices(target_observable_indices, n_obs)
 
     corrected = obs_filtered ^ pred_unpacked
     keep_mask = np.all(corrected[:, ps_corr] == 0, axis=1) if ps_corr else np.ones(n_shots, dtype=bool)

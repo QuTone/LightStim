@@ -10,6 +10,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
 
+from .config import _wilson_interval
+
 
 @dataclass
 class ProgressSnapshot:
@@ -23,19 +25,20 @@ class ProgressSnapshot:
     max_errors: int
 
     @property
-    def ler(self) -> float:
+    def ler(self) -> float | None:
         if self.shots_kept == 0:
-            return 0.0
+            return None
         return self.errors_total / self.shots_kept
 
     @property
-    def ler_error_bar(self) -> float:
-        """95% Wilson CI half-width."""
-        n = self.shots_kept
-        if n == 0:
-            return 0.0
-        p = self.ler
-        return 1.96 * (p * (1 - p) / n) ** 0.5
+    def ler_interval(self) -> tuple[float, float] | None:
+        return _wilson_interval(self.errors_total, self.shots_kept)
+
+    @property
+    def ler_error_bar(self) -> float | None:
+        """Half the current Wilson interval width, if any shots were scored."""
+        bounds = self.ler_interval
+        return None if bounds is None else (bounds[1] - bounds[0]) / 2
 
     @property
     def eta_sec(self) -> Optional[float]:
@@ -135,13 +138,14 @@ class ProgressReporter:
     def _format_line(*, snapshot: ProgressSnapshot, final: bool) -> str:
         prefix = "final " if final else ""
         eta = _format_eta(snapshot.eta_sec)
-        eb = snapshot.ler_error_bar
-        eb_str = f"±{eb:.2e}" if eb > 0 else "±--"
+        bounds = snapshot.ler_interval
+        estimate = ("undefined" if bounds is None else
+                    f"{snapshot.ler:.2e} Wilson=[{bounds[0]:.2e}, {bounds[1]:.2e}]")
         return (
             f"{prefix}shots={snapshot.shots_total:,} "
             f"kept={snapshot.shots_kept:,} "
             f"errors={snapshot.errors_total:,} "
-            f"LER={snapshot.ler:.2e}{eb_str} "
+            f"LER={estimate} "
             f"elapsed={snapshot.elapsed_sec:.1f}s "
             f"ETA={eta}"
         )

@@ -46,123 +46,138 @@ for geometry; grid maps are derived from it at runtime.
 
 ## 2. Installation & Setup
 
-### Prerequisites
+### Install the core package
 
-- Python 3.10+
-- pip
-
-### Installation
+The release targets CPython 3.11–3.13 on Linux x86-64. The
+`manylinux_2_28_x86_64` wheels require glibc 2.28 or newer and include
+the native kernels. Start in an empty directory. Once 1.0.0 is on PyPI,
+use the following commands. To test a local wheel, replace the package
+requirement with its file path.
 
 ```bash
-# Clone the repository
-git clone https://github.com/QuTone/LightStim.git
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install "lightstim==1.0.0"
+python -m pip check
+python -I -c 'from importlib.metadata import version; print(version("lightstim"))'
+```
+
+Expect `1.0.0`. The core install includes Stim and the PyMatching decoder.
+For changes from earlier Git versions, read the [migration notes](../CHANGELOG.md).
+
+### Optional packages
+
+Choose only the extras you need. Platform support varies by dependency.
+
+| Purpose | Install in the active environment |
+| --- | --- |
+| Physical T sampling with Clifft 0.15.0 on Python 3.12 | `python -m pip install "lightstim[clifft]==1.0.0"` |
+| Additional CPU decoders | `python -m pip install "lightstim[decoders]==1.0.0"` |
+| Plotting helpers | `python -m pip install "lightstim[plot]==1.0.0"` |
+| Jupyter notebooks and development tools | `python -m pip install "lightstim[dev]==1.0.0"` |
+| NVIDIA GPU decoder on compatible CUDA 12.x systems | `python -m pip install "lightstim[gpu]==1.0.0"` |
+
+On Python 3.11, the `clifft` extra skips the runtime. To run the optional
+example, use a separate Python 3.12 environment with `clifft==0.15.0` and
+NumPy. Set `CLIFFT_PYTHON` to its Python executable. Upgrade any existing
+0.7.0 worker in that environment. See the [Clifft sampler](api/simulation.md#clifftsampler).
+
+To register the active environment after installing the `dev` extra, run
+`python -m ipykernel install --user --name=lightstim --display-name="LightStim"`.
+
+### Source builds and the web server
+
+If a compatible wheel is unavailable, pip can try the source distribution.
+It includes the Stim sources needed for optional acceleration. Dependencies
+must also be available for your platform. Building the inverse-tableau
+kernel requires a C++20 compiler. LightStim can use its reference
+implementation when the native extensions are unavailable.
+
+For development or the HTTP application, use a fresh environment and a
+Git checkout with the pinned Stim submodule.
+
+```bash
+git clone --recurse-submodules https://github.com/QuTone/LightStim.git
 cd LightStim
-
-# Create and activate virtual environment
-python3 -m venv venv
-source venv/bin/activate    # Linux/macOS
-# venv\Scripts\activate     # Windows
-
-# Install the core library
-pip install -e .
-
-# Optional CPU decoders and development tools
-pip install -e ".[decoders]"
-pip install -e ".[dev]"
-
-# Optional GPU decoder; requires NVIDIA GPU + CUDA 12.x
-pip install -e ".[gpu]"
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-### Jupyter kernel (for notebooks)
-
-```bash
-python -m ipykernel install --user --name=lightstim --display-name="LightStim"
-```
-
-### Decoder packages
-
-PyMatching is included in the core install. Optional CPU decoder backends are available via
-`pip install -e ".[decoders]"`; the GPU backend is available via `pip install -e ".[gpu]"`
-on CUDA-capable systems.
-
-> **Always use `venv/bin/python`**, not the system Python. The GPU decoder (`cudaq_qec`) is
-> installed only in environments where the GPU extra succeeds.
+The FastAPI application lives in the checkout's [server directory](../server/README.md).
+The `server` extra installs its dependencies. From the checkout root, run
+`python -m pip install -e ".[server]"` and then
+`python -m uvicorn server.main:app --port 9999`.
 
 ---
 
 ## 3. Quick Start
 
-Build a distance-3 rotated surface code memory experiment, sample it, and verify noiseless
-correctness.
+### Check a noiseless memory
+
+Prepare a distance-3 rotated surface code in the logical +Z state, extract
+the syndrome three times and read out Z. Run both Python blocks in the
+same session.
 
 ```python
-import sys, os
-sys.path.insert(0, ".")
-
-import numpy as np
-from lightstim.ir.qec_system import QECSystem
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim import Evaluation
+from lightstim.protocols import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
-    RotatedSurfaceCode,
-    RotatedSurfaceCodeExtractionBlock,
+    RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )
 
-# 1. Create a QECSystem with a distance-3 rotated surface code patch
-system = QECSystem()
-system.add_patch(RotatedSurfaceCode(distance=3), name="patch")
-
-# 2. Build a Z-memory experiment (3 rounds, no noise)
 experiment = MemoryExperiment(
-    qec_system=system,
+    qec_patch=RotatedSurfaceCode(distance=3),
     extraction_block_class=RotatedSurfaceCodeExtractionBlock,
-    rounds=3,
-    noise_params=None,   # noiseless
-    basis="Z",
+    rounds=3, basis="Z", live_boundary=True,
 )
 circuit = experiment.build()
-
-# 3. Verify: noiseless circuit should have zero detector and observable flips
-sampler = circuit.compile_detector_sampler()
-dets, obs = sampler.sample(shots=1000, separate_observables=True)
-
-assert np.all(dets == 0), "Detector flips found in noiseless circuit!"
-assert np.all(obs == 0),  "Logical errors found in noiseless circuit!"
-print(f"Verification passed: {circuit.num_detectors} detectors, "
-      f"{circuit.num_observables} observables, 1000 shots all clean.")
+task = Evaluation(circuit)
+assert task.verify(evaluation_mode="live").observable_references == {0: False}
+assert task.verify_completeness().covered_rank == 25
+assert task.verify_classification(experiment).complete
+metrics = task.run(shots=256, evaluation_mode="live").metrics
+assert metrics.accepted == metrics.scored == 256 and metrics.errors == 0
+print(metrics)
 ```
 
-### Adding noise and decoding
+The 24 detectors and one logical observable span all 25 independent
+deterministic parities for this preparation. Logical Z has even reference
+parity. All 256 attempts should be accepted and scored, with zero errors.
+
+### Add noise and decode with PyMatching
 
 ```python
-from lightstim.noise.config import NoiseConfig
-from lightstim.simulation.decoder_backend.pipeline import SimulationPipeline
-from lightstim.simulation.decoder_backend.config import DecoderConfig
+from lightstim.noise import NoiseConfig, NoiseInjector
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
 
-# Build a noisy circuit
-system = QECSystem()
-system.add_patch(RotatedSurfaceCode(distance=3), name="patch")
-experiment = MemoryExperiment(
-    qec_system=system,
-    extraction_block_class=RotatedSurfaceCodeExtractionBlock,
-    rounds=3,
-    noise_params=NoiseConfig(p_1q=0.001, p_2q=0.005, p_meas=0.001),
-    noise_model="circuit_level",
-    basis="Z",
+noise = NoiseInjector.from_circuit_level_with_idling(
+    NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
 )
-noisy_circuit = experiment.build()
-
-# Decode with PyMatching
+noisy = Evaluation(circuit, noise_injector=noise)
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("pymatching"),
-    max_shots=100_000,
-    max_errors=100,
-    num_workers=4,
+    max_shots=10_000, max_errors=10_000, batch_size=10_000,
+    num_workers=1, seed=817, print_progress=False,
 )
-stats = pipeline.run(noisy_circuit, json_metadata={"d": 3, "p": 0.001})
-print(f"LER = {stats.logical_error_rate:.2e} "
-      f"({stats.errors} errors / {stats.post_selected_shots} shots)")
+stats = pipeline.run(noisy.circuit)
+interval = stats.ler_interval()
+if interval is None:
+    print("No shots scored. The logical error rate is undefined.")
+else:
+    low, high = interval
+    print(f"{stats.errors} errors in {stats.post_selected_shots} scored shots")
+    print(f"LER {stats.logical_error_rate:.2%}, 95% Wilson interval [{low:.2%}, {high:.2%}]")
 ```
+
+Here the number of attempts is fixed and every shot is scored. On Linux
+x86-64 with Stim 1.16.0 and PyMatching 2.4.0, one run gave 786 errors in
+10,000 attempts. Counts can vary across environments. The Wilson interval
+describes sampling uncertainty under the simulated model.
+
+Try the [evaluation tutorial](api/evaluation.md) next. It compares this
+baseline with a policy that rejects shots before final readout and follows
+a second protocol through physical T sampling and state fidelity.
 
 ---
 
@@ -209,8 +224,9 @@ LightStim supports five noise models, each adding errors at different circuit lo
 
 - A **detector** is a parity check on measurement outcomes that should be deterministic in the
   absence of errors. When a detector fires, it signals an error occurred.
-- A **logical observable** is a parity of measurements encoding the logical qubit state.
-  Decoding errors cause observable flips, which correspond to logical errors.
+- A **logical observable** here is a measurement parity used to check a
+  logical outcome. The decoder predicts whether it flipped relative to the
+  noiseless reference.
 
 LightStim generates detectors automatically using **Pauli tableau tracking**: as the circuit
 evolves, the `SyndromeTracker` maintains a tableau of stabilizers and their measurement records,
@@ -219,8 +235,9 @@ emitting `DETECTOR` instructions whenever a stabilizer is re-measured. No manual
 ### Decoding
 
 A **decoder** takes the syndrome (detector outcomes) and predicts which logical observables
-were flipped by errors. The **logical error rate** (LER) is the fraction of shots where the
-decoder's prediction disagrees with the actual observable.
+were flipped by errors. For one target, the **logical error rate** (LER) is
+the fraction of scored shots where the prediction disagrees with the
+observed flip. A run with no scored shots has an undefined rate.
 
 ---
 
@@ -237,4 +254,4 @@ decoder's prediction disagrees with the actual observable.
 | Debug unexpected detector counts or LER≈50% | [`skills/gotchas/`](../skills/gotchas/SKILL.md) |
 | Precise API signatures for every class | [`docs/api/ir.md`](api/ir.md), [`docs/api/simulation.md`](api/simulation.md) |
 | Reproduce paper figures | [`paper_artifact/README.md`](../paper_artifact/README.md) |
-| Browse demo notebooks | `notebooks/README.md` once the notebook bundle is restored |
+| Browse demo notebooks | [Notebook index](../notebooks/README.md) |

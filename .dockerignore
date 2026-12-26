@@ -1,0 +1,26 @@
+# Build the development image from project inputs only.
+**
+!LICENSE
+!CITATION.cff
+!README.md
+!CHANGELOG.md
+!pyproject.toml
+!setup.py
+!MANIFEST.in
+!requirements*.txt
+!pytest.ini
+!lightstim/
+!third_party/
+!server/
+!examples/
+!docs/
+!tests/
+!benchmarks/
+!notebooks/
+!tutorials/
+!paper_artifact/
+**/.git
+**/.venv
+**/__pycache__
+**/*.so
+**/.ipynb_checkpoints

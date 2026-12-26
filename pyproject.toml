@@ -1,22 +1,28 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel", "pybind11>=2.12"]
+requires = ["setuptools>=77.0.3", "wheel", "pybind11>=2.12"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "lightstim"
-version = "0.1.0"
-description = "QEC simulation framework built on Stim"
-requires-python = ">=3.10"
-license = {text = "Apache-2.0"}
+version = "1.0.0"
+description = "Build, verify and simulate quantum error correction protocols with Stim"
+readme = "docs/pypi.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = [
+    "LICENSE",
+    "third_party/stim/LICENSE",
+    "third_party/color_encoders/LICENSE",
+    "lightstim/simulation/complementary_gap/LICENSE.gap",
+]
 authors = [
     {name = "Xiang Fang"}
 ]
 classifiers = [
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 
@@ -25,10 +31,17 @@ dependencies = [
     "numpy>=1.20.0",
     "stim>=1.15.0",
     "sinter>=1.15.0",
-    "PyMatching>=2.0.0",
+    "PyMatching>=2.3.1",
+    "Pillow>=13",  # Security floor for the Matplotlib dependency.
     "pandas",
     "scipy>=1.9.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/QuTone/LightStim"
+Documentation = "https://github.com/QuTone/LightStim/blob/main/docs/getting_started.md"
+Issues = "https://github.com/QuTone/LightStim/issues"
+Changelog = "https://github.com/QuTone/LightStim/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 clifft = [
@@ -59,18 +72,11 @@ gpu = [
 ]
 dev = [
     "pytest",
+    "pytest-timeout",
     "jupyter",
     "ipykernel",
     "matplotlib",
     "seaborn",
-]
-
-[tool.setuptools]
-license-files = [
-    "LICENSE",
-    "third_party/stim/LICENSE",
-    "third_party/color_encoders/LICENSE",
-    "lightstim/simulation/complementary_gap/LICENSE.gap",
 ]
 
 [tool.setuptools.packages.find]
