@@ -7,7 +7,7 @@
 **Pipeline (4 steps)**:
 
 1. **Sampling** - `circuit.compile_detector_sampler().sample(batch_size, separate_observables=True)`
-2. **Post-selection** - Discard samples where any detector tagged `["post-select"]` flips; record keep/discard counts and post-selection rate
+2. **Post-selection** - Apply raw detector and observable filters, then optional gap rejection
 3. **Decoding** - Pass surviving samples to Decoder; compare predictions with logical observables to compute LER
 4. **Parallel execution** - Batch tasks across multiple workers (CPU/GPU) to maximize throughput
 
@@ -19,14 +19,18 @@ identical random samples or stopping counts.
 
 ---
 
-## 2. Post-Select Detector Identification
+## 2. Detector and observable selection
 
 | Mechanism | Implementation |
 |-----------|----------------|
-| **Tag on DETECTOR** | Add `tag="post-select"` when appending DETECTOR instructions |
-| **Fallback** | `PipelineConfig.post_select_detector_indices` for experiments that cannot add tags |
+| **Detector tag** | Add `tag="post-select"` when appending a `DETECTOR` |
+| **Observable tag** | Tag any `OBSERVABLE_INCLUDE` fragment to select its ID's final XOR |
+| **Explicit indices** | Supply a list for the corresponding raw filter to replace its tag selection |
 
-**Implementation**: `get_post_select_detector_indices(circuit)` iterates the circuit and returns detector indices with the post-select tag.
+`post_select_detector_indices` and `post_select_observable_indices` each
+default to `None`, which follows the circuit tags. An empty list disables
+the corresponding raw filter. Post-decode filtering on corrected observables
+requires explicit indices.
 
 ---
 
@@ -103,18 +107,26 @@ prediction.
 - `num_workers` — parallel processes
 - `decoder`: DecoderConfig
 - `post_select_detector_indices`: Optional[List[int]] — if None, infer from circuit tags
-- `post_select_observable_indices`: Optional[List[int]] — discard shots where any listed observable is wrong (pre-decode)
+- `post_select_observable_indices`: Optional[List[int]] — if None, infer from circuit tags
 - `post_select_corrected_observable_indices`: Optional[List[int]] — discard shots where corrected observable is non-zero (post-decode)
-- `target_observable_indices`: Optional[List[int]] — count errors only on these observables (None = all)
+- `target_observable_indices`: Optional[List[int]] — score all declared IDs by default. An explicit list must contain at least one declared ID and no duplicates.
 - `allow_gauge_detectors`: permit non-deterministic detectors in the decoder DEM; also enables decomposition and retains undecomposed errors on failure, consistently for all worker counts
 - `output_dir`, `output_filename`, `output_format` — optional CSV/JSON/Parquet output
 - `progress_enabled`, `progress_output`, `progress_interval_sec`, `progress_min_delta_shots` — unified progress controls
 - `progress_file_path` (+ rotating options) — optional file logging sink
 
-**Output stats** (`SimulationStats`):
-- `shots`, `post_selected_shots`, `post_selection_rate`, `errors`, `seconds`, `json_metadata`
-- `logical_error_rate` — `errors / post_selected_shots`
-- `ler_error_bar(z=1.96)` — half-width of a z-sigma Wilson confidence interval (95% CI by default)
+### Interpreting `SimulationStats`
+
+- `shots` counts attempts and `pre_decode_shots` counts survivors of the raw filters and optional gap rejection.
+- `post_selected_shots` counts shots scored after decoding, corrected-observable filtering and the configured decoder failure policy.
+- `post_selection_rate` is `post_selected_shots / shots`. The conditional `logical_error_rate` is `errors / post_selected_shots`. An empty denominator gives `None`.
+- `ler_interval(z=1.96)` gives the Wilson score endpoints and `ler_error_bar(z=1.96)` gives half their difference. Both return `None` when no shots were scored. The default interval is nominally 95% for independent Bernoulli trials with fixed sample size. Error-based stopping can change its coverage.
+
+To audit acceptance against available records, use
+`Evaluation.run(..., evaluation_mode="live")`. Its acceptance rate is
+`accepted / shots`, and its logical error rate is `errors / scored`.
+A subsequent decoder discard increases `unscored` while preserving the
+acceptance decision, so `scored = accepted - unscored`.
 
 ---
 
@@ -124,7 +136,7 @@ prediction.
 - **Single-process**: one process executes the full loop
 - **Multi-process**: worker processes only update shared counters; main process aggregates and emits progress
 - A worker process failure raises `RuntimeError` instead of returning partial or zero-shot results as a successful simulation
-- Progress output is unified across all paths (`shots kept errors LER elapsed ETA`) with dual-threshold throttling (time + shot delta)
+- Progress reports the current counts, error rate, Wilson endpoints when defined, elapsed time and ETA.
 
 ---
 

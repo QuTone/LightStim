@@ -8,7 +8,7 @@ Public API
 ----------
 build_distillation_circuit(d, rounds, y_prep) → (circuit, circuit_info, system)
 inject_noise(circuit, magic_qubits, p, p_injected, mode, data_indices) → circuit
-estimate_p_in(d, rounds, p_injected, p_background, ...) → float
+estimate_p_in(d, rounds, p_injected, p_background, ...) → float | None
 run_simulation(circuit, magic_qubits, p, p_injected, mode, ...) → stats
 """
 import time
@@ -227,7 +227,8 @@ def estimate_p_in(d, rounds, p_injected, p_background=0.0,
     Decoder parameters and failure policy match those accepted by run_simulation.
 
     Returns:
-        p_in (float): logical error rate of the prepared |Y⟩ state.
+        Logical error rate of the prepared |Y⟩ state, or None if no
+        calibration shots were scored.
     """
     patch = UnrotatedSurfaceCode(distance=d)
     patch.transpose_coords()

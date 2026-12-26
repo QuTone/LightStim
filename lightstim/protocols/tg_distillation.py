@@ -8,7 +8,7 @@ Public API
 ----------
 build_distillation_circuit(d, rounds_init, rounds_gate) → (circuit, circuit_info, system)
 inject_noise(circuit, magic_qubits, p, p_injected, mode) → circuit
-estimate_p_in(d, rounds_init, p_injected, p_background, ...) → float
+estimate_p_in(d, rounds_init, p_injected, p_background, ...) → float | None
 run_simulation(circuit, magic_qubits, p, p_injected, mode, T, ...) → stats
 analyze_observables(circuit, system, target_patch_names) → (T, target, ps, matrix, names)
 
@@ -33,7 +33,7 @@ from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.simulation.decoder_backend.pipeline import SimulationPipeline
-from lightstim.simulation.decoder_backend.config import DecoderConfig
+from lightstim.simulation.decoder_backend.config import DecoderConfig, SimulationStats
 from ._distillation_noise import inject_distillation_noise
 from lightstim.noise.rules import FlipAfterYResetFiltered
 from lightstim.simulation.observable_analysis import (
@@ -232,7 +232,8 @@ def estimate_p_in(d, rounds_init=None, p_injected=1e-3, p_background=0.0,
         on_decode_failure: Error/discard/ignore policy for flagged failures.
 
     Returns:
-        p_in (float): logical error rate of the corner-injected |Y⟩ state.
+        Logical error rate of the corner-injected |Y⟩ state, or None if no
+        calibration shots were scored.
     """
     if rounds_init is None:
         rounds_init = d
@@ -310,7 +311,13 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     n_obs = circuit.num_observables
     n_det = circuit.num_detectors
 
-    if np.array_equal(T, np.eye(T.shape[0], dtype=int)):
+    T = np.asarray(T)
+    if T.shape != (n_obs, n_obs):
+        raise ValueError("T must have one row and column per observable")
+    if not np.isin(T, [0, 1]).all():
+        raise ValueError("T must be a binary matrix")
+    T = T.astype(np.uint8, copy=False)
+    if np.array_equal(T, np.eye(n_obs, dtype=int)):
         pipeline = SimulationPipeline(
             decoder_config=decoder_config,
             max_shots=max_shots,
@@ -325,9 +332,24 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         )
         return pipeline.run(noisy)
 
-    from lightstim.simulation.decoder_backend._accounting import count_batch
+    from lightstim.simulation.decoder_backend._accounting import (
+        count_batch, validate_indices, validate_target_indices, validate_targets,
+    )
     from lightstim.simulation.decoder_backend.registry import get_decoder
 
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    if ps_indices is None:
+        raise ValueError("Specify ps_indices in the transformed basis or use [] to disable selection")
+    ps_indices = validate_indices(ps_indices, range(n_obs), "ps_indices")
+    target_indices = validate_target_indices(target_indices, n_obs)
+    target_rows = T if target_indices is None else T[target_indices]
+    if not target_rows.any(axis=1).all():
+        raise ValueError("Each transformed target must reference at least one observable")
+    if not T[ps_indices].any(axis=1).all():
+        raise ValueError("Each transformed filter must reference at least one observable")
+    used = target_rows.any(axis=0) | T[ps_indices].any(axis=0)
+    validate_targets(circuit, np.flatnonzero(used))
     decoder = get_decoder(
         decoder_config.name,
         backend=decoder_config.backend,
@@ -341,9 +363,15 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     sampler = noisy.compile_detector_sampler(seed=seed)
 
     total_shots = 0
+    pre_decode_shots = 0
     kept_shots = 0
     errors = 0
     t0 = time.perf_counter()
+
+    def report_progress():
+        rate = f"{errors / kept_shots:.2e}" if kept_shots else "undefined"
+        print(f"shots={total_shots:,} kept={kept_shots:,} errors={errors} "
+              f"LER={rate} elapsed={time.perf_counter() - t0:.1f}s")
 
     while total_shots < max_shots and errors < max_errors:
         shots_to_take = min(batch_size, max_shots - total_shots)
@@ -355,10 +383,10 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
 
         obs_t = transform_observables(obs, T)
         mask = np.all(obs_t[:, ps_indices] == 0, axis=1)
-        if not np.any(mask):
-            elapsed = time.perf_counter() - t0
-            print(f"shots={total_shots:,} kept={kept_shots:,} errors={errors} "
-                  f"LER={errors/max(kept_shots, 1):.2e} elapsed={elapsed:.1f}s")
+        retained = int(mask.sum())
+        pre_decode_shots += retained
+        if not retained:
+            report_progress()
             continue
 
         dets_kept = dets[mask]
@@ -383,23 +411,13 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         kept_shots += batch_kept
         errors += batch_errors
 
-        elapsed = time.perf_counter() - t0
-        ler = errors / kept_shots if kept_shots > 0 else 0
-        print(f"shots={total_shots:,} kept={kept_shots:,} errors={errors} "
-              f"LER={ler:.2e} elapsed={elapsed:.1f}s")
+        report_progress()
 
-    class _Stats:
-        pass
-
-    stats = _Stats()
-    stats.shots = total_shots
-    stats.post_selected_shots = kept_shots
-    stats.post_selection_rate = kept_shots / total_shots if total_shots > 0 else 0
-    stats.errors = errors
-    stats.logical_error_rate = errors / kept_shots if kept_shots > 0 else 0
-    stats.seconds = time.perf_counter() - t0
-    stats.decoder = decoder_name
-    return stats
+    return SimulationStats(
+        shots=total_shots, pre_decode_shots=pre_decode_shots,
+        post_selected_shots=kept_shots, errors=errors,
+        seconds=time.perf_counter() - t0, decoder=decoder_name, json_metadata={},
+    )
 
 
 def analyze_observables(circuit, system, target_patch_names=None):

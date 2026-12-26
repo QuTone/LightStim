@@ -41,7 +41,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parents[1]))  # repo root
 from lightstim.protocols.cross_ls import CrossLSExperiment
 from benchmarks._config import (
     add_run_options, benchmark_decoder, benchmark_noise, checkpoint_key, checkpoint_rows,
-    decoder_metadata, validate_run_options,
+    decoder_metadata, format_rate, validate_run_options,
 )
 from lightstim.config.results import append_result_row
 from lightstim.config.runner import run_config_cli, sample_full_postselection
@@ -133,7 +133,7 @@ def _run_experiment(args, out_path: Path, experiment: str) -> None:
             append_result_row(out_path, row)
             done.add(_ck_key(row))
             print(f"  PQRM{tuple(pqrm)} d={d} rounds={rounds} {state} p={p:.2g} "
-                  f"LER={row['ler']:.2e} ({row['errors']}/{row['kept']:,})")
+                  f"LER={format_rate(row['ler'])} ({row['errors']}/{row['kept']:,})")
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────

@@ -5,6 +5,8 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from lightstim.simulation.decoder_backend.config import _wilson_interval
+
 
 def compute_error_bars(
     df: pd.DataFrame,
@@ -13,18 +15,25 @@ def compute_error_bars(
     y_col: str = "logical_error_rate",
     confidence: float = 1.96,
 ) -> pd.DataFrame:
-    """
-    Add error bar column for binomial LER: y_err = z * sqrt(p*(1-p)/n).
-    Returns a copy of df with {y_col}_err column added.
+    """Return a copy with Wilson bounds and half-width for scored shots.
+
+    The confidence argument is the normal critical value z. The columns
+    {y_col}_low and {y_col}_high are the endpoints. The legacy {y_col}_err
+    column holds half their difference. Empty denominators produce NaN.
     """
     df = df.copy()
     if errors_col not in df.columns or shots_col not in df.columns:
         return df
-    n = df[shots_col].values
-    p = df[errors_col].values / np.maximum(n, 1)
-    p = np.clip(p, 1e-10, 1 - 1e-10)
-    err = confidence * np.sqrt(p * (1 - p) / np.maximum(n, 1))
-    df[f"{y_col}_err"] = err
+    bounds = np.full((len(df), 2), np.nan)
+    for i, (errors, shots) in enumerate(zip(df[errors_col], df[shots_col])):
+        if pd.notna(errors) and pd.notna(shots):
+            interval = _wilson_interval(errors, shots, confidence)
+            if interval is not None:
+                bounds[i] = interval
+    low, high = bounds.T
+    df[f"{y_col}_low"] = low
+    df[f"{y_col}_high"] = high
+    df[f"{y_col}_err"] = (high - low) / 2
     return df
 
 

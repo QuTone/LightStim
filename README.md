@@ -2,6 +2,50 @@
 
 LightStim is a modular Quantum Error Correction (QEC) framework built on [Stim](https://github.com/quantumlib/Stim). It provides high-level abstractions for constructing fault-tolerant circuits with **automatic detector generation**, running simulation and decoding pipelines, and comparing logical error rates across codes and protocols.
 
+## Quick start
+
+LightStim 1.0.0 targets CPython 3.11–3.13 on Linux x86-64 with
+`manylinux_2_28` wheels. In a fresh environment, install the pinned version
+once it is available on PyPI. For a local build, use the path to the wheel
+in place of the package requirement.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install "lightstim==1.0.0"
+python -m pip check
+```
+
+Build a distance-3 memory and check the outcome of three noiseless rounds.
+
+```python
+from lightstim import Evaluation
+from lightstim.protocols import MemoryExperiment
+from lightstim.qec_code.surface_code.rotated import (
+    RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
+)
+
+memory = MemoryExperiment(
+    qec_patch=RotatedSurfaceCode(distance=3),
+    extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+    basis="Z", rounds=3, live_boundary=True,
+)
+task = Evaluation(memory.build(), postselect_detectors=[19])
+result = task.run(shots=256, evaluation_mode="live")
+print(result.metrics)
+```
+
+Expect 256 accepted shots and zero errors. Detector 19 is available before
+final data readout. Selecting detector 20 instead raises an error because
+its inputs arrive too late.
+
+The [evaluation tutorial](docs/api/evaluation.md) adds noise and measures
+how selection changes the conditional logical error rate and the cost per
+accepted block. With optional Clifft 0.15.0 on Python 3.12, it shows how a
+Z fault after a physical T gate can leave every detector quiet while the
+encoded state is orthogonal to its target. See [installation options](docs/getting_started.md) for the
+source fallback and [release notes](CHANGELOG.md) for migration guidance.
+
 ## What this repo is for
 
 - Build QEC experiments from reusable abstractions (`QECPatch`, `QECSystem`, `CircuitBuilder`, `SyndromeTracker`)
@@ -17,6 +61,7 @@ LightStim is a modular Quantum Error Correction (QEC) framework built on [Stim](
 LightStim/
 ├── lightstim/                  # Main library package
 │   ├── config/                 # Experiment JSON schema, compiler and local runner
+│   ├── evaluation/             # Verification, postselection, metrics and logical targets
 │   ├── ir/                     # Core abstractions (QECPatch, QECSystem, CircuitBuilder, SyndromeTracker)
 │   ├── qec_code/               # Code implementations (surface, toric, BB, color, PQRM, repetition)
 │   ├── noise/                  # Noise config and injectors
@@ -39,57 +84,39 @@ LightStim/
 │   ├── extend-new-decoder/     # Add a new decoder backend
 │   └── gotchas/                # Known pitfalls and debugging patterns
 ├── notebooks/                  # Jupyter notebooks by topic
-├── examples/                   # Executable cross-project integration examples
+├── examples/                   # Evaluation scripts, configs and integrations
 ├── benchmarks/                 # Simulation scripts and paper artifacts
 ├── requirements.txt
 └── Dockerfile
 ```
 
-## Quick start
-
-### 1) Install
+## Install from a checkout
 
 ```bash
-git clone https://github.com/QuTone/LightStim.git
+git clone --recurse-submodules https://github.com/QuTone/LightStim.git
 cd LightStim
-
-python3 -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-
-pip install -e .                   # core library (PyMatching included)
-pip install -e ".[decoders]"       # optional CPU decoders: BP+OSD, MWPF, Relay-BP, Tesseract
-pip install -e ".[server]"         # optional FastAPI server for the web UI
-pip install -e ".[dev]"            # development / notebook environment
-pip install -e ".[gpu]"            # optional NVIDIA GPU decoder (requires CUDA)
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-Optional native Tracker acceleration uses a pinned Stim source submodule:
-
-```bash
-git submodule update --init third_party/stim
-pip install -e .
-```
-
-A C++20 compiler builds the inverse-tableau and packed Pauli kernels; ordinary
-installation still works without them. The default `LIGHTSTIM_PAULI_BACKEND=auto`
+A C++20 compiler and the pinned Stim submodule enable native Tracker
+acceleration. Source installs can fall back to the reference implementation
+without the optional extensions. The default `LIGHTSTIM_PAULI_BACKEND=auto`
 uses available kernels while preserving the current bare/dressed Tracker.
 Use `reference` to compare against the original algebra or `native` to require
 the extension. See [native Tracker algebra](docs/api/native_tracker.md) for
 scope, validation, and credit to Hou Yuewen's [PR #110](https://github.com/QuTone/LightStim/pull/110).
 
 > **GPU decoder** (`nv-qldpc-decoder`) requires NVIDIA GPU + CUDA 12.x. Install it only with
-> `pip install -e ".[gpu]"` on compatible systems.
+> `python -m pip install -e ".[gpu]"` on compatible systems.
 >
 > **Tesseract**: a prebuilt `tesseract-decoder` wheel may not match every CPU. If it fails to
 > import on your machine, build it from source (the repo's `CMakeLists.txt` uses `-march=native`).
 > LightStim imports `tesseract_decoder` lazily, so this only affects the Tesseract decoder — not
 > `import lightstim` or the other decoders.
 
-### 2) Optional: Jupyter kernel
-
-```bash
-python -m ipykernel install --user --name=lightstim --display-name="LightStim"
-```
+For notebooks and optional decoders see [Getting Started](docs/getting_started.md).
 
 ## Usage examples
 
@@ -106,7 +133,8 @@ This command runs one distance and two physical error rates from the repository 
 
 ```bash
 python -m lightstim.config --config examples/config/rotated-surface-memory.json \
-    --distances 3 --p-values 0.001 0.002 --max-shots 1000 --num-workers 1 --output memory.csv
+    --distances 3 --p-values 0.001 0.002 --max-shots 1000 --max-errors 1000 \
+    --num-workers 1 --output memory.csv
 ```
 
 The source distribution includes both example files. With a wheel installation,
@@ -173,11 +201,17 @@ noisy = builder.build_noisy_circuit(
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig('pymatching'),
     max_shots=100_000,
-    max_errors=200,
-    num_workers=4,
+    max_errors=100_000,  # Use a fixed number of attempts.
+    num_workers=1,
+    print_progress=False,
 )
 stats = pipeline.run(noisy)
-print(f"LER: {stats.logical_error_rate:.3e} ± {stats.ler_error_bar():.3e}")
+interval = stats.ler_interval()
+if interval is None:
+    print("No shots scored. The logical error rate is undefined.")
+else:
+    low, high = interval
+    print(f"LER {stats.logical_error_rate:.3e}, 95% Wilson interval [{low:.3e}, {high:.3e}]")
 ```
 
 ### Inspect the atomic operations
@@ -371,16 +405,17 @@ the viewer shows physical gates and detector regions without operation labels.
 
 ## Interactive web UI (optional)
 
-LightStim ships with a small FastAPI server (`server/`) that exposes every
-protocol over HTTP. Pair it with the
+The Git checkout contains the FastAPI application in `server/`. The
+`server` extra installs its dependencies only. Run the application from
+the checkout root and pair it with the
 [LightStim-front-end](https://github.com/QuTone/LightStim-front-end) React
 app (needs Node.js 18+) to inspect circuits in your browser: 3D
 detector-error-model viewer, circuit timeline, detslice animator, etc.
 
 ```bash
-# Terminal 1 — backend (this repo; venv activated)
-pip install -e ".[server]"          # one-time: installs FastAPI + uvicorn
-venv/bin/uvicorn server.main:app --port 9999
+# Terminal 1 — backend in the activated environment
+python -m pip install -e ".[server]"
+python -m uvicorn server.main:app --port 9999
 
 # Terminal 2 — front-end (separate repo — clone it next to LightStim)
 git clone https://github.com/QuTone/LightStim-front-end.git ../LightStim-front-end
@@ -423,19 +458,24 @@ simulation parameters — the same way a collaborator who knows the codebase wou
 
 ## Documentation
 
+- [Evaluate a memory and an encoded T state](docs/api/evaluation.md)
+- [Release notes and migration](CHANGELOG.md)
+- [Maintainer release guide](docs/releasing.md)
 - [IR reference](docs/api/ir.md) — `QECPatch`, `QECSystem`, `CircuitBuilder`, `SyndromeTracker`, `LogicalCouplerProtocol`
 - [Atomic Operation Trace](docs/api/atomic_operations.md) — gate ownership, detector dependencies, detector slice exports and code structure
-- `docs/api/simulation.md` — `SimulationPipeline`, `DecoderConfig`, `SimulationStats`, MWPF configuration
-- `docs/getting_started.md` — installation, quick start, and QEC concepts
+- [Simulation](docs/api/simulation.md) — `SimulationPipeline`, `DecoderConfig`, `SimulationStats`, MWPF configuration
+- [Getting started](docs/getting_started.md) — installation, quick start, and QEC concepts
 - `docs/vision.md` — design philosophy, key abstractions, and the LightStim + AI workflow
 - `lightstim/simulation/README.md` — decoder backend architecture
 - `skills/` — task-oriented instructions for AI-assisted development
 
 ## Testing
 
+After the [development setup](CONTRIBUTING.md#1-development-setup),
+run the main test selection from the checkout root.
+
 ```bash
-pip install pytest pytest-timeout
-pytest tests/ -m "not slow" --timeout=90 -q   # 89 tests, ~30s
+python -m pytest tests/ -m "not slow" --timeout=90 -q
 ```
 
 See [`tests/README.md`](tests/README.md) for the full test structure, and
@@ -450,7 +490,8 @@ open a [GitHub issue](https://github.com/QuTone/LightStim/issues).
 
 ### Citation
 
-If this library helped your work, please cite us:
+See [CITATION.cff](CITATION.cff) for the preferred citation. Report the
+software version and the simulator and decoder versions alongside the results.
 
 ```bibtex
 @article{fang2026lightstim,

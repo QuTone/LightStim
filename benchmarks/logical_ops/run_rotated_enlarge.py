@@ -35,19 +35,6 @@ FIELDS = [
 ]
 
 
-def wilson_interval(errors, accepted, z=1.96):
-    """Binomial Wilson interval, including an upper bound when no errors occur."""
-    if not accepted:
-        return math.nan, math.nan
-    rate = errors / accepted
-    denominator = 1 + z * z / accepted
-    center = (rate + z * z / (2 * accepted)) / denominator
-    radius = z * math.sqrt(
-        rate * (1 - rate) / accepted + z * z / (4 * accepted * accepted)
-    ) / denominator
-    return max(0.0, center - radius), min(1.0, center + radius)
-
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-distance", type=int, default=3)
@@ -130,10 +117,10 @@ def main(argv=None):
                       protocol=experiment_config, noise=asdict(noise),
                       decoder=asdict(decoder), sampling=sampling,
                       allow_gauge_detectors=False, target_observable_indices=None,
-                      seed_policy="native pipeline: 0 for single worker; process ID based for multiple workers",
+                      seed_policy="Stim seed 0 for a single worker, streams derived from seed 0 for parallel workers",
                       quick=args.quick)
         stats = pipeline.run(circuit, json_metadata=config)
-        low, high = wilson_interval(stats.errors, stats.post_selected_shots)
+        low, high = stats.ler_interval() or (math.nan, math.nan)
         rate = stats.errors / stats.post_selected_shots if stats.post_selected_shots else math.nan
         row = dict(
             run_id=run_id, row_id=uuid.uuid4().hex, task_index=index,
@@ -148,7 +135,7 @@ def main(argv=None):
         )
         append_result(args.output, row)
         print(f"  errors={stats.errors}/{stats.post_selected_shots}, LER={rate:.6g}, "
-              f"95% CI=[{low:.6g}, {high:.6g}], {stats.seconds:.2f}s", flush=True)
+              f"Wilson=[{low:.6g}, {high:.6g}], {stats.seconds:.2f}s", flush=True)
     return 0
 
 

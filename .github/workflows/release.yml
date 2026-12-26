@@ -1,0 +1,122 @@
+name: Publish distributions
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful push-to-main CI run ID for this exact commit
+        required: true
+        type: string
+      index:
+        description: Destination index
+        type: choice
+        required: true
+        default: testpypi
+        options: [testpypi, pypi]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-lightstim
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'QuTone/LightStim'
+    runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.source.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Require the correct ref and a successful main build of this commit
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.ci_run_id }}
+          INDEX: ${{ inputs.index }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          case "$INDEX" in
+            testpypi) test "$GITHUB_REF" = refs/heads/main ;;
+            pypi) test "$GITHUB_REF" = "refs/tags/v$version" ;;
+            *) exit 2 ;;
+          esac
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          gh api "$run" | jq -e --arg sha "$GITHUB_SHA" '
+            .path == ".github/workflows/ci.yml" and .event == "push" and
+            .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
+          id=$(gh api "$run/artifacts?name=distributions" | jq -er '
+            [.artifacts[] | select(.name == "distributions" and (.expired | not))]
+            | select(length == 1) | .[0].id')
+          echo "artifact=$id" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          merge-multiple: true
+          path: dist/
+      - name: Verify archives and require a matching TestPyPI rehearsal for production
+        env:
+          INDEX: ${{ inputs.index }}
+        run: |
+          if [[ "$INDEX" == pypi ]]; then
+            python .github/scripts/check_dist.py --index testpypi
+            bash .github/scripts/test_packages.sh testpypi
+          else
+            python .github/scripts/check_dist.py
+          fi
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.index }}
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          artifact-ids: ${{ needs.check.outputs.artifact }}
+          merge-multiple: true
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: ${{ inputs.index == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
+
+  verify:
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          artifact-ids: ${{ needs.check.outputs.artifact }}
+          merge-multiple: true
+          path: dist/
+      - name: Verify index hashes and clean install
+        env:
+          INDEX: ${{ inputs.index }}
+        run: |
+          python .github/scripts/check_dist.py --index "$INDEX"
+          bash .github/scripts/test_packages.sh "$INDEX"

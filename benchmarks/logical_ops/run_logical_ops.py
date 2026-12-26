@@ -89,7 +89,7 @@ from lightstim.protocols.ghz import GHZExperiment
 from lightstim.protocols.two_patch_ls import TwoPatchLSExperiment
 from benchmarks._config import (
     add_run_options, benchmark_decoder, benchmark_noise, checkpoint_key, checkpoint_rows,
-    decoder_metadata, validate_run_options,
+    decoder_metadata, format_rate, validate_run_options,
 )
 from lightstim.config.results import append_result_row
 from lightstim.config.runner import run_config_cli
@@ -640,8 +640,9 @@ def _run_tasks(task_list, decoder_cfg: DecoderConfig,
         }
         # Persist immediately — a kill/OOM never loses this result
         _append_result_row(output_path, row)
-        print(f"  -> LER={stats.logical_error_rate:.2e} "
-              f"({stats.errors} errors, {stats.shots:,} shots, {elapsed:.1f}s)", flush=True)
+        print(f"  -> LER={format_rate(stats.logical_error_rate)} "
+              f"({stats.errors} errors, {stats.post_selected_shots:,} scored, "
+              f"{stats.shots:,} attempts, {elapsed:.1f}s)", flush=True)
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────

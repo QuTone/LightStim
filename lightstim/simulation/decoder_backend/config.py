@@ -1,5 +1,6 @@
 """Configuration dataclasses for the decoder backend pipeline."""
 
+import math
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -178,25 +179,50 @@ class SimulationStats:
     pre_decode_shots: Optional[int] = None
 
     @property
-    def post_selection_rate(self) -> float:
+    def post_selection_rate(self) -> Optional[float]:
+        """Fraction scored, undefined when there were no attempts."""
         if self.shots == 0:
-            return 0.0
+            return None
         return self.post_selected_shots / self.shots
 
     @property
-    def logical_error_rate(self) -> float:
+    def logical_error_rate(self) -> Optional[float]:
+        """Logical errors per scored shot, undefined when none were scored."""
         if self.post_selected_shots == 0:
-            return 0.0
+            return None
         return self.errors / self.post_selected_shots
 
-    def ler_error_bar(self, z: float = 1.96) -> float:
-        """Half-width of a z-sigma Wilson confidence interval on the LER.
+    def ler_interval(self, z: float = 1.96) -> tuple[float, float] | None:
+        """Wilson score interval for the error probability among scored shots.
 
-        For small error counts (< ~5), prefer a Poisson-based interval instead;
-        this formula undercovers in that regime.
+        Return None if no shots were scored. The default z gives a nominal
+        95% interval for a fixed number of independent Bernoulli trials.
+        Stopping on the observed error count can change coverage.
         """
-        n = self.post_selected_shots
-        if n == 0:
-            return 0.0
-        p = self.logical_error_rate
-        return z * (p * (1 - p) / n) ** 0.5
+        return _wilson_interval(self.errors, self.post_selected_shots, z)
+
+    def ler_error_bar(self, z: float = 1.96) -> float | None:
+        """Half the Wilson interval width, or None when no shots were scored.
+
+        Use ler_interval() for endpoints. The interval is generally asymmetric
+        about the measured logical error rate.
+        """
+        bounds = self.ler_interval(z)
+        return None if bounds is None else (bounds[1] - bounds[0]) / 2
+
+
+def _wilson_interval(errors: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """Compute the binomial score interval using the scored denominator."""
+    if not math.isfinite(z) or z <= 0:
+        raise ValueError("z must be finite and positive")
+    if not 0 <= errors <= n:
+        raise ValueError("Expected 0 <= errors <= scored shots")
+    if n == 0:
+        return None
+    z2 = z * z
+    scale = n + z2
+    center = (errors + z2 / 2) / scale
+    radius = z * math.sqrt(errors * (1 - errors / n) + z2 / 4) / scale
+    low = 0.0 if errors == 0 else max(0.0, center - radius)
+    high = 1.0 if errors == n else min(1.0, center + radius)
+    return low, high

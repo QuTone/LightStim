@@ -1,5 +1,5 @@
 anyio==4.16.0
-appnope==1.0.0
+appnope==1.0.0; sys_platform == "darwin"
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
 arrow==1.4.0
@@ -67,7 +67,7 @@ packaging==26.4
 pandocfilters==1.5.1
 parso==0.8.8
 pexpect==4.9.0
-pillow==12.3.0
+pillow==13.0.0
 platformdirs==4.12.4
 prometheus_client==0.27.0
 prompt_toolkit==3.0.53
@@ -105,7 +105,7 @@ relay-bp[stim]
 tesseract-decoder
 pandas
 seaborn
-PyMatching
+PyMatching>=2.3.1
 terminado==0.18.1
 tinycss2==1.5.1
 tomli==2.5.0

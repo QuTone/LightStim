@@ -63,15 +63,16 @@ CSV rows include:
   This experiment has no intended postselection, so `accepted` equals `shots`.
 - `logical_error_rate`, `ci95_low`, `ci95_high`: errors / accepted and the
   two-sided Wilson binomial interval (`z=1.96`). Zero observed errors retain a
-  positive upper bound; zero accepted shots would produce `nan`.
+  positive upper bound. Zero accepted shots would produce `nan`. The nominal
+  95% coverage assumes a fixed sample size. Stopping at `max_errors` can
+  change coverage.
 - `seconds`: pipeline sampling/decoding wall time, excluding circuit construction.
 - `circuit_sha256`: hash of the generated noisy Stim circuit.
 - `config_json`: complete effective per-task protocol, noise, decoder, and
   sampling configuration, including decoder defaults and the quick-mode flag.
 
 Quick runs check construction and pipeline integration; their small counts
-are not precision estimates or evidence for a threshold. The runner does not
-expose a sampling seed because the native pipeline has no seed parameter.
-The current native pipeline uses seed 0 for one worker and process-based seeds
-for multiple workers; this policy is recorded in `config_json`. Repeated
-single-worker runs are not independent samples and should not be pooled as such.
+are not precision estimates or evidence for a threshold. This runner uses the
+pipeline default seed 0. Parallel workers use streams derived from that seed,
+and scheduling can change the batch counts. Repeated runs can reuse samples,
+so avoid pooling them as independent trials.

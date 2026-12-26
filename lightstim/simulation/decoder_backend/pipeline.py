@@ -13,7 +13,7 @@ import stim
 
 from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
-from ._accounting import count_batch
+from ._accounting import count_batch, observable_ids, validate_indices, validate_targets
 from .config import DecoderConfig, PipelineConfig, SimulationStats
 from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
@@ -24,6 +24,14 @@ from .worker import _decode_worker_cpu
 if TYPE_CHECKING:
     from lightstim.analysis.faults import FaultReport, QuantumLimits
     from lightstim.analysis.faults._scoring import BranchLoss
+
+
+_BATCH_FIELDS = (
+    "shots", "pre_decode_shots", "post_selected_shots", "post_selection_rate",
+    "errors", "logical_error_rate", "seconds", "decoder",
+)
+# The result exporter derives these fields from the pipeline's shot counts.
+_RESERVED_FIELDS = frozenset(_BATCH_FIELDS) | {"accepted", "rejected", "acceptance"}
 
 
 class ExperimentTask:
@@ -125,7 +133,10 @@ class SimulationPipeline:
     def _resolve_post_select_indices(self, circuit: stim.Circuit) -> List[int]:
         """Get post-select detector indices from config or circuit tags."""
         if self.config.post_select_detector_indices is not None:
-            return self.config.post_select_detector_indices
+            return validate_indices(
+                self.config.post_select_detector_indices, range(circuit.num_detectors),
+                "post_select_detector_indices",
+            )
         return get_post_select_detector_indices(circuit)
 
     def run(
@@ -133,9 +144,19 @@ class SimulationPipeline:
         circuit: stim.Circuit,
         json_metadata: Optional[Dict[str, Any]] = None,
     ) -> SimulationStats:
+        """Sample and score a circuit with at least one declared observable.
+
+        Targets default to all declared observable IDs. Explicit targets must
+        be distinct and declared, including when the IDs have gaps.
         """
-        Run simulation on a single circuit via the unified custom pipeline.
-        """
+        if self.config.batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        declared = set(observable_ids(circuit))
+        targets = validate_targets(circuit, self.config.target_observable_indices, declared=declared)
+        for name in ("post_select_observable_indices", "post_select_corrected_observable_indices"):
+            values = getattr(self.config, name)
+            if values is not None:
+                validate_indices(values, declared, name)
         # Validate the decoder config in the parent process before spawning
         # workers. Params are included so a chain resolves (and validates) its
         # stage names here rather than dying silently inside a worker.
@@ -146,7 +167,7 @@ class SimulationPipeline:
         )
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
-        return self._run_custom(circuit, meta, post_indices)
+        return self._run_custom(circuit, meta, post_indices, targets)
 
     def enumerate_faults(
         self,
@@ -205,6 +226,7 @@ class SimulationPipeline:
         circuit: stim.Circuit,
         json_metadata: Dict[str, Any],
         post_select_indices: List[int],
+        targets: Optional[List[int]],
     ) -> SimulationStats:
         """Custom sampling loop with post-selection (single or multi-process)."""
         decoder_name = self.config.decoder.name
@@ -214,11 +236,6 @@ class SimulationPipeline:
         post_observables = self.config.post_select_observable_indices
         if post_observables is None:
             post_observables = get_post_select_observable_indices(circuit)
-        has_post_selection = (len(post_select_indices) > 0 or
-                              bool(post_observables) or
-                              self.config.soft_postselection is not None or
-                              bool(self.config.post_select_corrected_observable_indices))
-
         if self.config.num_workers <= 1:
             return self._run_custom_single(
                 circuit,
@@ -228,7 +245,7 @@ class SimulationPipeline:
                 decoder_name,
                 start,
                 reporter,
-                has_post_selection,
+                targets,
             )
 
         # Multi-process
@@ -256,7 +273,7 @@ class SimulationPipeline:
                     post_select_indices,
                     post_observables,
                     self.config.post_select_corrected_observable_indices,
-                    self.config.target_observable_indices,
+                    targets,
                     shots_counter,
                     post_counter,
                     errors_counter,
@@ -279,13 +296,14 @@ class SimulationPipeline:
             procs.append(p)
 
         while any(p.is_alive() for p in procs):
-            snapshot = self._build_snapshot(
-                shots=completed_counter.value,
-                kept=post_counter.value,
-                errors=errors_counter.value,
-                start=start,
-                has_post_selection=has_post_selection,
-            )
+            # Read all three counts at the same completed batch boundary.
+            with lock:
+                snapshot = self._build_snapshot(
+                    shots=completed_counter.value,
+                    kept=post_counter.value,
+                    errors=errors_counter.value,
+                    start=start,
+                )
             reporter.emit(snapshot)
             time.sleep(self.config.progress_poll_interval_sec)
 
@@ -304,7 +322,6 @@ class SimulationPipeline:
             kept=post_counter.value,
             errors=errors_counter.value,
             start=start,
-            has_post_selection=has_post_selection,
         )
         reporter.emit(final_snapshot, final=True)
         return SimulationStats(
@@ -326,7 +343,7 @@ class SimulationPipeline:
         decoder_name: str,
         start: float,
         reporter: ProgressReporter,
-        has_post_selection: bool,
+        targets: Optional[List[int]],
     ) -> SimulationStats:
         """Single-threaded custom loop."""
         decoder_instance = get_decoder(
@@ -376,7 +393,6 @@ class SimulationPipeline:
                             kept=post_selected_shots,
                             errors=errors,
                             start=start,
-                            has_post_selection=has_post_selection,
                         )
                     )
                     continue
@@ -393,7 +409,7 @@ class SimulationPipeline:
                     post_select_corrected_observable_indices=(
                         self.config.post_select_corrected_observable_indices
                     ),
-                    target_observable_indices=self.config.target_observable_indices,
+                    target_observable_indices=targets,
                     observable_failure_mode=self.config.observable_failure_mode,
                     flags=getattr(compiled, "last_flags", None),
                     on_decode_failure=self.config.decoder.on_decode_failure,
@@ -406,7 +422,6 @@ class SimulationPipeline:
                         kept=post_selected_shots,
                         errors=errors,
                         start=start,
-                        has_post_selection=has_post_selection,
                     )
                 )
 
@@ -417,7 +432,6 @@ class SimulationPipeline:
                 kept=post_selected_shots,
                 errors=errors,
                 start=start,
-                has_post_selection=has_post_selection,
             ),
             final=True,
         )
@@ -435,8 +449,9 @@ class SimulationPipeline:
         self,
         tasks: List[Union[ExperimentTask, tuple]],
     ) -> pd.DataFrame:
-        """
-        Run simulation on multiple tasks. Returns a DataFrame with all stats.
+        """Run multiple tasks, returning a DataFrame of statistics and metadata.
+
+        A metadata key matching a statistics column raises before sampling.
         """
         # Normalize to ExperimentTask
         normalized = []
@@ -448,20 +463,17 @@ class SimulationPipeline:
             else:
                 raise ValueError(f"Invalid task: {t}")
 
+        for task in normalized:
+            conflicts = _RESERVED_FIELDS.intersection(task.json_metadata)
+            if conflicts:
+                raise ValueError(f"json_metadata conflicts with reserved result columns: {sorted(conflicts)}")
+
         records = []
         for i, task in enumerate(normalized):
             self._emit_status(f"Task {i + 1}/{len(normalized)}: {task.json_metadata}")
             stats = self.run(task.circuit, task.json_metadata)
-            row = {
-                "shots": stats.shots,
-                "post_selected_shots": stats.post_selected_shots,
-                "post_selection_rate": stats.post_selection_rate,
-                "errors": stats.errors,
-                "logical_error_rate": stats.logical_error_rate,
-                "seconds": stats.seconds,
-                "decoder": stats.decoder,
-                **stats.json_metadata,
-            }
+            row = {field: getattr(stats, field) for field in _BATCH_FIELDS}
+            row.update(stats.json_metadata)
             records.append(row)
 
         df = pd.DataFrame(records)
@@ -512,13 +524,11 @@ class SimulationPipeline:
         kept: int,
         errors: int,
         start: float,
-        has_post_selection: bool,
     ) -> ProgressSnapshot:
         elapsed = max(0.0, time.perf_counter() - start)
-        effective_kept = kept if has_post_selection else shots
         return ProgressSnapshot(
             shots_total=shots,
-            shots_kept=effective_kept,
+            shots_kept=kept,
             errors_total=errors,
             elapsed_sec=elapsed,
             max_shots=self.config.max_shots,

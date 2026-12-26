@@ -1,5 +1,4 @@
 from typing import Tuple, Dict, List, Optional, Literal, Set, Any
-from typing_extensions import ParamSpecKwargs
 import stim
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.ir.coupler import LogicalCouplerProtocol

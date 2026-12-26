@@ -11,48 +11,50 @@ abstractions for each kind of contribution.
 
 ## 1. Development setup
 
+To use a released version, start with [Getting Started](docs/getting_started.md).
+For development, clone the pinned Stim submodule with the repository.
+The commands below use CPython 3.11 to match the main test job.
+
 ```bash
-git clone https://github.com/QuTone/LightStim.git
+git clone --recurse-submodules https://github.com/QuTone/LightStim.git
 cd LightStim
-python3 -m venv venv
+python3.11 -m venv venv
 source venv/bin/activate
-pip install -e ".[dev]"        # core + decoders + notebook tooling
-pip install -e ".[gpu]"        # optional NVIDIA GPU decoder (requires CUDA 12.x)
+python -m pip install -r requirements.txt
+python -m pip install -e . pytest pytest-timeout seaborn "httpx==0.28.1"
+python -m pip check
 ```
 
-**Always work inside the venv.** The GPU decoder (`cudaq_qec` /
-`nv-qldpc-decoder`) is venv-only — running with system Python silently
-falls back to garbage results (LER ≈ 99%) instead of erroring out.
+In an existing clone, run `git submodule update --init third_party/stim`
+before the editable install. Use a C++20 compiler to exercise the
+[native Tracker](docs/api/native_tracker.md). The reference implementation
+works without the optional extensions. For Clifft tests, use Python 3.12
+and `python -m pip install -e ".[clifft]"` or configure a
+[separate worker](docs/api/simulation.md#clifftsampler).
 
-For notebook contributions:
+For notebook contributions, register the active environment and select
+the **LightStim** kernel in Jupyter.
+
 ```bash
+python -m pip install -e ".[dev]"
 python -m ipykernel install --user --name=lightstim --display-name="LightStim"
 ```
-and **always pick the "LightStim" kernel** in Jupyter — same reason.
 
 ## 2. Running tests
 
-The suite is layered by speed marker:
-
-| Marker | Use | When |
-|---|---|---|
-| `smoke` | Core invariants, < 30s | Every commit |
-| *(none)* | Full integration tests | Before opening a PR |
-| `slow` | > 1 min (e.g. end-to-end CLI) | Manual / pre-release |
+Run the main test selection, a targeted smoke check or the full suite
+from the checkout root.
 
 ```bash
-# What CI runs (must pass before merge):
-venv/bin/python -m pytest tests/ -m "not slow" --timeout=90 -q   # ~30s, 89 tests
-
-# Quick local sanity check:
-venv/bin/python -m pytest tests/ -m smoke -q                     # ~15s
-
-# Everything including slow tests:
-venv/bin/python -m pytest tests/ -q
+python -m pytest tests/ -m "not slow" --timeout=90 -q
+python -m pytest tests/ -m smoke -q
+python -m pytest tests/ -q
 ```
 
-CI runs on every push and PR (`.github/workflows/ci.yml`). PRs whose CI is
-red won't be merged — fix locally first.
+[CI](.github/workflows/ci.yml) runs on pull requests and pushes to main.
+For changes to acceptance or scoring, check the
+[evaluation examples](docs/api/evaluation.md) with an installed build.
+Maintainers can follow the [release guide](docs/releasing.md) for artifact checks.
 
 ## 3. Adding a new QEC code
 
@@ -65,11 +67,12 @@ red won't be merged — fix locally first.
    (coordinate system, stabilizer encoding, what the auto-detector pipeline
    needs from you).
 4. Add a noiseless-build test for memory experiments using your code in
-   `tests/test_protocols.py` (the `TestNoiselessMemory` class).
+   `tests/test_protocols.py` (the `TestMemory` class).
 
-The bar to merge: noiseless circuits produce **zero detection events and
-zero observable errors**. If your code passes this, the auto-detector
-pipeline accepts it.
+For deterministic memory experiments, check noiseless detector and
+observable flips, the expected logical sign, and the independent count of
+detector and observable parities. Compare with a physical or logical
+prediction for the patch.
 
 ## 4. Adding a new protocol / HTTP endpoint
 
@@ -150,8 +153,7 @@ Notebooks in `notebooks/` are tracked **with outputs** for reproducibility
 - **Trim oversized SVG outputs** (single cell > 10 MB) — stim circuit
   diagrams can balloon; comment out the `.diagram(...)` call and leave a
   note (e.g. `# uncomment to render, large SVG`) instead of shipping it
-- **Always run with the `LightStim` kernel** (venv) — system kernel
-  produces wrong results for any cudaq_qec code
+- Select the `LightStim` kernel with the dependencies used by your notebook.
 - **Don't commit `.ipynb_checkpoints/`** (already gitignored)
 - For a new feature, add or update a notebook in the matching subdir
   (`Memory/`, `LogicalOps/`, `LogicalCircuits/`, `System/`, `CrossLS/`)
@@ -197,7 +199,7 @@ We use Conventional Commits. Common prefixes:
 feat(api): add /api/circuit/multi-patch-ls endpoint with init_basis override
 fix(tracker): handle paused stabilizer reclassification for N>2 coupler
 refactor(simulation): split decoder backend into per-decoder modules
-test(protocols): cover noiseless build for all 17 protocols
+test(protocols): cover noiseless memory builds
 ```
 
 ## 10. PR scope and paper artifacts

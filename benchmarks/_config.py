@@ -12,6 +12,11 @@ from lightstim.simulation.decoder_backend.config import (
 )
 
 
+def format_rate(rate, spec=".2e"):
+    """Format a measured rate or mark a missing denominator explicitly."""
+    return format(rate, spec) if rate is not None and isfinite(rate) else "undefined"
+
+
 def json_object(value):
     try:
         parsed = json.loads(value)

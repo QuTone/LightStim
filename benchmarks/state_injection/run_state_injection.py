@@ -48,7 +48,7 @@ sys.path.insert(0, str(SCRIPT_DIR.parents[1]))  # repo root → lightstim import
 from lightstim.protocols.state_injection import StateInjectionExperiment
 from benchmarks._config import (
     add_run_options, benchmark_decoder, benchmark_noise, checkpoint_key, checkpoint_rows,
-    decoder_metadata, validate_run_options,
+    decoder_metadata, format_rate, validate_run_options,
 )
 from lightstim.config.results import append_result_row
 from lightstim.config.runner import run_config_cli, sample_full_postselection
@@ -177,8 +177,9 @@ def _run_tasks(task_list, decoder_cfg: DecoderConfig,
             **result, "seconds": elapsed, "decoder": meta["decoder_name"],
         }
         append_result_row(output_path, row)
-        print(f"  -> LER={row['logical_error_rate']:.2e} "
-              f"({row['errors']} errors, {row['shots']:,} shots, {elapsed:.1f}s)", flush=True)
+        print(f"  -> LER={format_rate(row['logical_error_rate'])} "
+              f"({row['errors']} errors, {row['post_selected_shots']:,} scored, "
+              f"{row['shots']:,} attempts, {elapsed:.1f}s)", flush=True)
 
 
 # ── CLI ────────────────────────────────────────────────────────────────────────

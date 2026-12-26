@@ -11,6 +11,7 @@ import numpy as np
 
 from lightstim.noise.config import NoiseConfig
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation.decoder_backend._accounting import validate_targets
 from lightstim.simulation.decoder_backend.config import PipelineConfig
 from lightstim.simulation.decoder_backend.post_select import (
     get_post_select_detector_indices,
@@ -22,13 +23,14 @@ from .results import append_result_row, canonical_json, config_digest, point_con
 
 def sample_full_postselection(circuit, *, max_shots, max_errors, batch_size, seed=0,
                               num_workers=1, target_observable_indices=None, observable_failure_mode="any"):
-    """Count raw observable failures among shots with all detectors quiet."""
+    """Count raw failures on declared targets. The rate is NaN if no shot survives."""
     if min(batch_size, max_errors, max_shots, num_workers) < 1:
         raise ValueError("Shot, error, worker and batch limits must be positive")
     if type(seed) is not int or not 0 <= seed < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
     if observable_failure_mode not in {"any", "parity"}:
         raise ValueError(f"Unknown observable_failure_mode {observable_failure_mode!r}")
+    target_observable_indices = validate_targets(circuit, target_observable_indices)
     # Check detector and observable determinism. Sampling below uses the original
     # circuit, including the exact correlations of disjoint Pauli channels.
     circuit.detector_error_model(decompose_errors=False, approximate_disjoint_errors=True)
@@ -75,11 +77,7 @@ def _sample(circuit, point, *, progress=False, progress_interval=30.0):
     sim = point["simulation"]
     mode = sim["mode"]
     policy = sim.get("observable_failure_mode", "any")
-    target = _check_indices("target_observable_indices", sim.get("target_observable_indices"),
-                            circuit.num_observables)
-    if not circuit.num_observables or target == []:
-        raise ValueError("Measuring a logical error rate requires at least one target observable. "
-                         "Check the initialization and readout bases and target_observable_indices.")
+    target = sim.get("target_observable_indices")
     settings = {k: sim.get(k, getattr(PipelineConfig, k)) for k in
                 ("max_shots", "max_errors", "batch_size", "seed", "num_workers")}
     ps = sim.get("postselection", {})
