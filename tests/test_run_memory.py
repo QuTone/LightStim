@@ -852,12 +852,17 @@ def test_cli_rejects_mle_budget_for_other_decoder(tmp_path):
 def test_cli_cpu_bposd_bb(tmp_path):
     """cpu_bposd on bb_72_12_6 — slow due to OSD precomputation."""
     out = tmp_path / "bb_bposd.csv"
+    # Check the error budget between small batches. The default batch
+    # would decode all 300 shots before checking the three-error stop.
     r = _run_cli(["--codes", "bb_72_12_6", "--p-values", "1e-2",
                   "--decoder", "cpu_bposd",
-                  "--max-shots", "300", "--max-errors", "3"], out, timeout=300)
+                  "--max-shots", "300", "--max-errors", "3", "--batch-size", "4"], out, timeout=300)
     assert r.returncode == 0, r.stderr
     df = pd.read_csv(out)
     assert (df["decoder_name"].iloc[0], df["backend"].iloc[0]) == ("bposd", "cpu")
+    row = df.iloc[0]
+    assert 0 < row.accepted == row.shots <= 300
+    assert row.logical_error_rate == pytest.approx(row.errors / row.accepted)
 
 
 @pytest.mark.slow
