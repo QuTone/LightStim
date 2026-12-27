@@ -105,6 +105,11 @@ def test_boundary_before_first_measurement_and_manual_count():
     assert ev.audit_acceptance().status == "violation"
     with pytest.raises(ValueError, match="D0 uses measurement 0"):
         ev.verify(evaluation_mode="live")
+    with pytest.raises(ValueError, match="D0 uses measurement 0"):
+        Evaluation(circuit, postselect_detectors=None, evaluation_mode="live").verify()
+    with pytest.warns(UserWarning, match="overrides"):
+        cleared = Evaluation(circuit, postselect_detectors=[], evaluation_mode="live").verify()
+    assert cleared.postselect_detectors == () and cleared.postselect_source == "explicit"
     assert Evaluation.from_stim(circuit, available_measurements=0).audit_acceptance() == ev.audit_acceptance()
     with pytest.raises(ValueError, match="conflicts"):
         Evaluation.from_stim(circuit, available_measurements=1)
@@ -124,6 +129,37 @@ def test_live_requires_known_boundary_and_uses_the_resolved_selection():
     late = Evaluation(circuit, available_measurements=1, postselect_detectors="all")
     with pytest.raises(ValueError, match="D1 uses measurement 1 from MPP"):
         late.verify(evaluation_mode="live")
+
+
+@pytest.mark.parametrize("mode, conflict", [("live", "diagnostic"), ("diagnostic", "live")])
+def test_one_task_mode_for_verification_and_sampling(mode, conflict):
+    task = Evaluation.from_stim(
+        _boundary_example(), postselect_detectors=[0], available_measurements=1, evaluation_mode=mode,
+    )
+    assert task.evaluation_mode == mode
+    assert task.verify().evaluation_mode == task.verify(evaluation_mode=mode).evaluation_mode == mode
+    assert task.run(shots=8, decoder=None).verification.evaluation_mode == mode
+    with pytest.raises(ValueError, match="conflicts"):
+        task.verify(evaluation_mode=conflict)
+    with pytest.raises(ValueError, match="conflicts"):
+        task.run(shots=8, decoder=None, evaluation_mode=conflict)
+
+
+def test_live_task_cannot_silently_fall_back_to_diagnostic():
+    circuit = _boundary_example()
+    with pytest.raises(ValueError, match="evaluation_mode"):
+        Evaluation(circuit, evaluation_mode="liv")
+    task = Evaluation(circuit, evaluation_mode="live", postselect_detectors=[0])
+    assert task.verify_causality().status == "unknown"
+    with pytest.raises(ValueError, match="live-boundary"):
+        task.verify()
+    with pytest.raises(ValueError, match="live-boundary"):
+        task.run(shots=8, decoder=None)
+
+    default = Evaluation(circuit, available_measurements=1, postselect_detectors=[0])
+    assert default.evaluation_mode == "diagnostic"
+    assert default.verify(evaluation_mode="live").evaluation_mode == "live"
+    assert default.verify().evaluation_mode == "diagnostic"
 
 
 def test_equivalent_selection_preserves_tags_without_warning():
@@ -175,6 +211,13 @@ def test_raw_observable_tag_override_is_independent_of_detectors(decoder):
     """)
     ev = Evaluation(circuit, target_observables=[1])
     report = ev.verify()
+    for selection in (None, "tagged"):
+        inferred = Evaluation.from_stim(
+            circuit, target_observables=[1], postselect_detectors=selection, postselect_observables=selection,
+        )
+        assert inferred.verify() == report
+        assert inferred.run(shots=8, decoder=decoder).metrics.accepted == 0
+    assert report.postselect_source == "tagged" and report.postselect_detectors == (0,)
     assert report.observable_references[0]
     assert report.postselect_observables == report.tagged_observables == (0,)
     assert report.observable_postselect_source == "tagged"
@@ -186,7 +229,7 @@ def test_raw_observable_tag_override_is_independent_of_detectors(decoder):
     assert result.verification.postselect_detectors == (0,)
     assert result.verification.observable_postselect_source == "explicit"
     assert result.verification.overrides_tags
-    with pytest.warns(UserWarning, match="filters scoring targets"):
+    with pytest.warns(UserWarning, match="filters target observables"):
         Evaluation(circuit).verify()
 
 

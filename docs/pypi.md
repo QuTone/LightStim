@@ -27,8 +27,8 @@ experiment = MemoryExperiment(
     extraction_block_class=RotatedSurfaceCodeExtractionBlock,
     rounds=3, basis="Z", live_boundary=True,
 )
-task = Evaluation(experiment.build(), postselect_detectors=[19])
-result = task.run(shots=256, evaluation_mode="live")
+task = Evaluation(experiment.build(), postselect_detectors=[19], evaluation_mode="live")
+result = task.run(shots=256)
 print(result.metrics)
 ```
 

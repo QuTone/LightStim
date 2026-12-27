@@ -33,6 +33,8 @@ import stim
 T_TAG = "ENUM_T"
 T_DAG_TAG = "ENUM_T_DAG"
 EXP_VAL_TAG = "ENUM_EXP_VAL"
+# Native Clifford substitutes used for drawing circuits with physical rotations.
+ROTATION_STANDINS = frozenset({("S", "RZ_STANDIN"), ("SQRT_ZZ", "RZZ_STANDIN")})
 _PHYSICAL_NAMES = {T_TAG: "T", T_DAG_TAG: "T_DAG", EXP_VAL_TAG: "EXP_VAL"}
 _ANNOTATIONS = {"TICK", "DETECTOR", "OBSERVABLE_INCLUDE", "QUBIT_COORDS", "SHIFT_COORDS"}
 _NOISE = {"X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2",

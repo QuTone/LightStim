@@ -8,6 +8,40 @@ import stim
 from lightstim.analysis.faults import FaultEnumerator
 from lightstim.analysis.faults._catalogue import catalogue
 from lightstim.analysis.faults._clifford import clifford_signatures
+from lightstim.noise import NoiseConfig, NoiseInjector
+
+
+@pytest.mark.parametrize("backend", ["clifford", "born"])
+def test_same_xx_after_cnot_has_different_orders_for_different_channels(backend):
+    # An even parity check accepts XX and rejects either isolated X.
+    p = .03
+    clean = stim.Circuit("""
+        CX 0 1
+        M 0 1
+        DETECTOR[post-select] rec[-2] rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-2]
+    """)
+    injector = NoiseInjector.from_circuit_level(NoiseConfig(p_2q=p), [0, 1])
+    joint = FaultEnumerator(injector.inject_noise(clean.copy()), backend=backend)
+    pair, = joint.locations
+    assert pair.gate == "DEPOLARIZE2" and pair.qubits == (0, 1)
+    assert len(pair.alternatives) == 15
+    assert sum(len(a.paulis) == 2 for a in pair.alternatives) == 9
+    xx = next(i for i, a in enumerate(pair.alternatives) if a.paulis == ((0, "X"), (1, "X")))
+    assert pair.alternatives[xx].probability == pytest.approx(p / 15)
+    joint_rows = joint.enumerate(max_order=2).per_order
+    assert [r.configurations for r in joint_rows] == [1, 15]
+    assert joint_rows[1].loss_mass == pytest.approx(4 * p / 15)  # XX, XY, YX, YY
+
+    split = clean[:1] + stim.Circuit(f"X_ERROR({p}) 0 1") + clean[1:]
+    independent = FaultEnumerator(split, backend=backend)
+    assert [f.qubits for f in independent.locations] == [(0,), (1,)]
+    separate_rows = independent.enumerate(max_order=2).per_order
+    assert [r.configurations for r in separate_rows] == [1, 2, 1]
+    assert separate_rows[1].loss_mass == 0
+    assert separate_rows[2].loss_mass == pytest.approx(p**2)
+    assert joint.evaluate(((0, xx),)) == independent.evaluate(((0, 0), (1, 0)))
+    assert joint.evaluate(((0, xx),)).accepted_loss == 1
 
 
 def test_physical_locations_retain_exclusive_and_invisible_alternatives():

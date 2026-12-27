@@ -31,7 +31,7 @@ Both scripts check their results and print JSON. Save the output along with
 below use Linux x86-64, Python 3.12, Stim 1.16.0 and PyMatching 2.4.0.
 Random counts can change with the simulator version, hardware or batch size.
 
-## 1. Decide before readout, score after readout
+## 1. Decide before readout, recover after readout
 
 The memory stores logical `+Z` for three rounds of syndrome extraction.
 LightStim builds the circuit, including detectors and the logical observable.
@@ -50,8 +50,8 @@ experiment = MemoryExperiment(
     basis="Z", rounds=3, live_boundary=True,
 )
 circuit = experiment.build()
-clean = Evaluation(circuit)
-print(clean.verify(evaluation_mode="live").observable_references)
+clean = Evaluation(circuit, evaluation_mode="live")
+print(clean.verify().observable_references)
 print(clean.verify_completeness().covered_rank)
 print(clean.verify_classification(experiment).status)
 ```
@@ -117,11 +117,11 @@ from lightstim.noise import NoiseConfig, NoiseInjector
 noise = NoiseInjector.from_circuit_level_with_idling(
     NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
 )
-selected = Evaluation(circuit, noise_injector=noise, postselect_detectors=[19])
+selected = Evaluation(circuit, noise_injector=noise, postselect_detectors=[19], evaluation_mode="live")
 gap = ComplementaryGap(observable=0, detector_indices=selected.available_detector_indices)
 result = selected.run(
     shots=10_000, seed=817, batch_size=10_000, decoder="pymatching",
-    evaluation_mode="live", soft_postselection=GapRejection(2, gap=gap),
+    soft_postselection=GapRejection(2, gap=gap),
 )
 print(result.metrics)
 ```
@@ -130,7 +130,7 @@ PyMatching compares the costs of two logical hypotheses in a graph model.
 A larger gap means the model favors one hypothesis more strongly. The gap
 uses the visible detector outcomes and retains readout noise in its model.
 It does not consume the observed logical bit. Final recovery can use **all**
-24 detectors to score the retained shots. The script replays the same Stim
+24 detectors to predict logical flips on retained shots. The script replays the same Stim
 batch and checks the selection mask and error counts with a separate
 PyMatching decode.
 
@@ -185,9 +185,10 @@ instead of a count to specify the exact visible set. All IDs must precede
 any declared deadline. An empty list means no visible records. When no
 availability information is supplied, the status is `unknown`.
 
-The audit reports what the decision reads. The caller chooses which claim
-to enforce when calling `verify()` or `run()`. For example, a rule that
-passes the audit can still be used in an offline analysis.
+The audit reports what the decision reads. Set `evaluation_mode` on the
+`Evaluation` task to specify the acceptance requirement once. The same
+requirement applies to `verify()`, `run()` and `verify_fault_tolerance()`.
+A rule that passes the audit can still be used in an offline analysis.
 
 | `verify_causality().status` | `evaluation_mode="diagnostic"` (default) | `evaluation_mode="live"` |
 | --- | --- | --- |
@@ -196,6 +197,9 @@ passes the audit can still be used in an offline analysis.
 | `unknown` | Continue with availability unresolved | Require an explicit boundary or visible set |
 
 Even with no selection, an explicit live claim requires known availability.
+For compatibility, `verify()` and `run()` still accept a per-call mode when
+the task leaves it unspecified. This choice applies to that call only.
+A conflicting mode on a task with an explicit setting raises `ValueError`.
 The mode also determines how to count decoder discards, as described above.
 To replay an early delivery, retain the original marker and delivery tick.
 The effective prefix can be shorter than the marker.
@@ -215,12 +219,236 @@ visible = ComplementaryGap(detector_indices=decision.available_detector_indices)
 assert decision.verify_causality(soft_postselection=GapRejection(2, gap=visible)).status == "ok"
 ```
 
+### Choose the evaluation target
+
+Set `target_observables` to the logical IDs to protect. The default includes
+all declared observables. With `observable_failure_mode="any"`, a flip on
+any target is a failure. With `"parity"`, only an odd number of target flips
+is a failure. A raw observable filter instead determines which shots to keep.
+For a state target, the standalone fault enumerator can use a custom
+[`loss` function](simulation.md#evaluate-physical-branches).
+
+### Distinguish a decoding failure from a silent logical flip
+
+Consider the same memory with independent measurement faults only. Each
+of 33 locations costs one fault. The following search includes the ideal
+case and all 6,017 configurations of orders one through three.
+
+```python
+from lightstim.noise import NoiseConfig
+
+memory = MemoryExperiment(
+    qec_patch=RotatedSurfaceCode(distance=3),
+    extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+    basis="Z", rounds=3, live_boundary=True,
+    noise_model="circuit_level", noise_params=NoiseConfig(p_meas=0.01),
+).build()
+task = Evaluation(
+    memory, postselect_detectors=range(20), evaluation_mode="live",
+    decoder="pymatching", required_fault_distance=3,
+)
+policy = task.verify_fault_tolerance(max_order=3)
+bound = task.fault_distance(max_order=2)
+silent = task.fault_distance(max_order=3)
+assert bound.minimum_order is None and bound.lower_bound == 3
+assert bound.distance_verdict == silent.distance_verdict == "met"
+assert policy.minimum_order == 2 and silent.minimum_order == 3
+print(policy.first_failure.faults, silent.first_failure.faults)
+print(policy.enumeration.acceptance_bounds, policy.enumeration.full_loss_bounds)
+```
+
+| Order | Configurations | Accepted live | Accepted and decoded incorrectly | All detectors quiet | Quiet with raw L0 flip |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 1 | 0 | 1 | 0 |
+| 1 | 33 | 9 | 0 | 0 | 0 |
+| 2 | 528 | 36 | 18 | 2 | 0 |
+| 3 | 5456 | 88 | 56 | 12 | 8 |
+
+The **first accepted failure order** is the smallest number of distinct
+faulty locations with positive acceptance and harmful conditional loss
+under the chosen selection and recovery. Here D0 through D19 decide
+acceptance. PyMatching uses all 24 detectors for final recovery. Flipping
+readouts 24 and 27 produces the same D22 syndrome as flipping readout 30
+alone, with the opposite logical parity. The decoder favors the single fault.
+
+Set `decoder` on the task to share one recovery between
+`verify_fault_tolerance()` and `run()`. The default is PyMatching. An
+explicit decoder on either method overrides the task for that call.
+Pass `decoder=None` to count raw flips. The report records the effective
+decoder. The separate distance search always uses raw flips.
+
+`verify_fault_tolerance()` checks the task's acceptance requirement
+before enumeration. This can reject a late decision, but it never changes
+the fault locations, weights or decoder inputs. The same valid hard rule
+with the same recovery yields the same first failure order in either mode.
+
+The **fault distance** here is the minimum number of faulty locations
+that leave **all declared detectors** quiet and flip the protected raw
+observable predicate relative to the ideal reference. The search ignores
+postselection tags and decoder settings and takes no evaluation mode.
+The triple (24, 27, 30) is one
+witness. Both checks honor the target IDs and the `any` or `parity` predicate.
+Adding gate noise changes the fault model and requires a new search.
+Neither result establishes correctability of an arbitrary encoded output.
+
+Both searches accept `backend="auto"` (default), `"clifford"` or `"born"`.
+An `Evaluation` task reads a Stim circuit or file, so automatic selection
+uses Clifford signatures. For a small supported circuit, pass
+`backend="born"` to cross-check the same target using measurement branches.
+Inspect `report.enumeration.backend` when enumeration succeeds.
+The backend selects the propagation method. The decoder independently
+selects recovery for the accepted-loss check. For physical T gates use
+[extended text with FaultEnumerator](simulation.md#evaluate-physical-branches).
+
+| Search | Found a witness | Ruled out failures through the checked order |
+| --- | --- | --- |
+| `verify_fault_tolerance()` | `counterexample` | `passed_through_order` |
+| `fault_distance()` | `exact` | `lower_bound` |
+
+With a witness, `minimum_order` is the exact first failure order. Without
+one, a completed search gives a lower bound of `checked_through + 1` and
+leaves `minimum_order` unset. An `inconclusive` search gives a reason in
+`detail` and no bound.
+Examples include a missing loss or fault model, no accepted ideal branch,
+an exhausted enumeration budget, a decoder discard policy or gap rejection.
+The distance check also rejects a target fixed by detector silence, such
+as two identical observables combined by XOR. This check uses at most
+32,768 measurement columns. Use classification to check logical roles.
+Invalid inputs and unsupported physical instructions can raise errors.
+
+The live conditional loss over the enumerated orders is about 0.17304%.
+Orders above three carry probability 0.00032453. Allowing any outcome on
+those orders bounds the full conditional logical error rate between
+0.17297% and 0.21427% (rounded outwards). See the
+[simulation API](simulation.md#enumerate-physical-faults) for the
+probability accounting, witness replay and a physical T example.
+
+### Check a distance requirement before searching for the exact value
+
+Set `required_fault_distance=D` to ask whether the silent flip distance
+is at least D in the declared physical model. A witness below D gives
+`distance_verdict="below_target"`. Excluding all orders below D gives
+`"met"`, including when the finite model is exhausted. A shorter search
+without enough evidence gives `"inconclusive"`. Without a requirement,
+or for an accepted-loss check, the verdict is `None`.
+
+The same nominal distance-three patch can give different answers after
+changing the CNOT schedule. Try a three-round X memory with gate, reset
+and measurement noise.
+
+```python
+for schedule in ("parallel", "perpendicular"):
+    memory_x = MemoryExperiment(
+        qec_patch=RotatedSurfaceCode(distance=3), rounds=3, basis="X",
+        extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+        se_block_kwargs={"scheduling": schedule}, noise_model="circuit_level",
+        noise_params=NoiseConfig(p_1q=.001, p_2q=.001, p_reset=.001, p_meas=.001),
+    ).build()
+    report = Evaluation(memory_x, required_fault_distance=3).fault_distance(max_order=2)
+    print(schedule, report.status, report.lower_bound, report.distance_verdict)
+```
+
+| Schedule | Search evidence | Verdict for D = 3 |
+| --- | --- | --- |
+| `parallel` | `exact`, two faults flip L0 silently | `below_target` |
+| `perpendicular` | `lower_bound`, no silent flip through order two | `met` |
+
+The second search alone leaves the exact distance open. The
+[replay test](../../tests/test_evaluation_fault_memory.py) also flips a
+row of three final X readouts and checks the resulting silent L0 flip,
+establishing the matching upper bound for this example. Choose the
+requirement for the protected logical task. A circuit alone can lack
+patch metadata, and the smallest patch can be an auxiliary block.
+
+### Choose between fault enumeration and Monte Carlo
+
+Use enumeration to rule out failures through a specified order or recover
+a physical counterexample. For a rate estimate, compare the cost of covering
+the important fault orders with the cost of observing enough failures.
+
+**Count alternatives before enumerating.** In a deterministic Clifford
+circuit the enumerator compiles each one-fault DET and OBS flip pattern
+once. Multiple independent faults combine by XOR. A decoder's response
+to that combined syndrome still needs to be evaluated. Two different
+fault sets can have the same syndrome and opposite logical flips.
+
+For the same number of qubits and rounds, adding gate and reset faults
+changes the search size dramatically. Count the configurations through
+order three without generating the triples. Each site contributes either
+no fault or one of its alternatives. Updating the counts in descending
+order prevents taking two alternatives from the same site.
+
+```python
+from lightstim.analysis.faults import FaultEnumerator
+
+def counts_by_order(locations, k):
+    counts = [1] + [0] * k
+    for site in locations:
+        for order in range(k, 0, -1):
+            counts[order] += counts[order - 1] * len(site.alternatives)
+    return counts
+
+noisy = MemoryExperiment(
+    qec_patch=RotatedSurfaceCode(distance=3), rounds=3, basis="Z",
+    extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+    live_boundary=True, noise_model="circuit_level",
+    noise_params=NoiseConfig(p_1q=.001, p_2q=.001, p_meas=.001, p_reset=.001, p_idle=0),
+).build()
+quiet = FaultEnumerator(
+    noisy, post_select_detector_indices=range(noisy.num_detectors),
+    post_select_observable_indices=[], decoder_config=None,
+)
+counts = counts_by_order(quiet.locations, 3)
+assert counts[:3] == [1, 1218, 733521]
+assert sum(counts) == 291_933_812
+pairs = quiet.enumerate(max_order=2).per_order[2]
+assert pairs.accepted_configurations == 11_961
+```
+
+| Rotated Z memory | Qubits | Noise locations | Through order 2 | Through order 3 |
+| --- | ---: | ---: | ---: | ---: |
+| d = 3, three rounds, measurement only | 17 | 33 | 562 | 6,018 |
+| d = 3, three rounds, circuit noise above | 17 | 162 | 734,740 | 291,933,812 |
+| d = 5, five rounds, same circuit noise | 49 | 810 | 22,072,216 | 48,731,988,976 |
+
+The totals include order zero and count combinations before filtering.
+The default `max_configurations` is 5,000,000. At order two the Clifford
+backend groups alternatives by their selected detector flips. Only two
+distinct sites with matching patterns pass the detector veto. In the d = 3
+example just 11,961 of 733,521 pairs need further evaluation. Removing
+the detector veto sends every pair through. Orders three and above use
+general combination enumeration. Reuse a `FaultEnumerator` to reuse
+compiled signatures. Each high-level check constructs a new enumerator.
+
+**Check the precision.** If `full_loss_bounds` is narrow enough for the
+question, stop. If the interval is wide, try another order only after
+checking its cost. A zero truncated loss can hide failures at higher
+orders. In the measurement-only example, 18 accepted pairs fail with
+PyMatching and the ideal circuit always passes. With independent equal
+readout rates p and the same low-noise recovery decisions, the conditional
+logical error rate starts at 18p². At p = 0.0001 the three-order interval
+is approximately [1.799300, 1.799341] × 10⁻⁷.
+
+**Time a sampling pilot.** Include the actual decoder and postselection.
+For independent attempts, let a be the fraction contributing to the
+logical error rate and r the anticipated conditional error rate. About
+`(1 - r) / (a * r * e**2)` attempts give relative standard error e.
+For 10% relative standard error plan for about 100 observed failures.
+At r = 10⁻⁸ and a = 1 this means about 10 billion attempts, or 2.8 hours
+at a million attempts per second. At a = 0.1 the time grows tenfold at
+the same throughput. These are planning estimates. Sampling alone cannot
+certify that no low-order failure exists.
+
 ### Bring an annotated Stim circuit
 
 Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
 `stim.Circuit(text)` first. Use `inspect()` to see absolute, zero-based record
-indices. Explicit selections replace the corresponding `post-select` tags,
-and an empty list clears them. For a file without a marker, supply
+indices. For each of `postselect_detectors` and `postselect_observables`,
+omitting the argument, passing `None` or passing `"tagged"` reads the
+corresponding `DETECTOR[post-select]` or `OBSERVABLE_INCLUDE[post-select]`
+tags. Without matching tags the selection is empty. An explicit list
+replaces that kind of selection and `[]` clears it. In the CLI, the
+string `none` means `[]`. For a file without a marker, supply
 `available_measurements` when you know the number of records available at
 decision time. The CLI accepts `--available-measurements N` or
 `--available-records 15,23` (use `none` for an empty set).
@@ -256,10 +484,10 @@ older worker there. The JSON reports the version loaded by the Clifft worker.
    It accepts a trajectory if every parity is zero.
 3. The state remains encoded, with zero terminal observables. The script uses
    `EXP_VAL` to get conditional Pauli expectations on each trajectory.
-   `Evaluation.run()` needs a target observable for flip scoring. This
-   example scores a state directly with `LogicalIntent.fidelity()`.
+   `Evaluation.run()` needs a target observable to count logical flips.
+   This example evaluates the state directly with `LogicalIntent.fidelity()`.
 
-### Apply the frame before scoring
+### Apply the frame before evaluating the target state
 
 For each accepted trajectory, multiply each measured check expectation by
 `(-1)^b`, using the corresponding frame bit below. Every corrected check

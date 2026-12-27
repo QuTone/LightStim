@@ -221,7 +221,8 @@ def test_live_memory_allows_terminal_scoring_but_rejects_late_filters_before_sam
     assert late.audit_acceptance().status == "violation"
 
 
-def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monkeypatch):
+@pytest.mark.parametrize("mode_on_task", [True, False])
+def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monkeypatch, mode_on_task):
     class TerminalFlagDecoder(ExternalDecoder):
         output_type = "observables"
 
@@ -242,6 +243,9 @@ def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monke
 
     def run(policy, mode="live"):
         decoder = DecoderConfig("test-terminal", on_decode_failure=policy)
+        if mode_on_task:
+            task = Evaluation(circuit, postselect_detectors=[19], evaluation_mode=mode)
+            return task.run(shots=len(det), seed=37, decoder=decoder).metrics
         return ev.run(shots=len(det), seed=37, decoder=decoder, evaluation_mode=mode).metrics
 
     with pytest.warns(UserWarning, match="Decoder discarded"):
