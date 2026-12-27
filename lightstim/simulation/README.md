@@ -182,12 +182,12 @@ simulation/
 - `stim` — circuit representation and sampling
 - `sinter` — Decoder interface
 - `pymatching` — MWPM decoder: `pip install pymatching`
-- `stimbposd` — CPU BP+OSD: `pip install stimbposd`
+- `stimbposd` — CPU BP+OSD: `pip install stimbposd "ldpc>=2,<3"`
 - `mwpf` — MWPF decoder: `pip install mwpf frozendict frozenlist`
 - `relay_bp` — Relay-BP decoder: `pip install "relay-bp[stim]"`
 - `tesseract_decoder` — Tesseract beam-search MLE: `pip install tesseract-decoder` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
 - IonQ BeamSearchDecoder — optional BP-guided beam search; build its C++ extension separately and follow [the setup guide](../../docs/decoder/ionq_beam_search.md)
-- `ldpc` — Plain BP decoder: `pip install ldpc`
+- `ldpc` — Plain BP decoder: `pip install "ldpc>=2,<3"`
 - `scipy>=1.9` — exact MLE (`scipy.optimize.milp`)
 - `cudaq_qec` — GPU BP+OSD: `pip install cudaq_qec` (NVIDIA GPU required)
 
