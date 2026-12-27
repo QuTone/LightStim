@@ -60,6 +60,19 @@ Expect `{0: False}`, `25` and `correct_and_complete`. To inspect the operations
 and detector slices together, display `circuit.diagram("detslice-with-ops-svg")`
 in a notebook.
 
+### Verify the delivered state
+
+Call `lightstim.evaluation.verify_logical_intent(context, intent)` to check
+the ideal state on sampled accepted trajectories. Provide a
+`DeliveryContext` with the prefix, data qubits, code checks, ordered logical
+X/Z pairs and acceptance conditions. `DeliveryContext.from_stim` cuts
+before an existing zero-based TICK or unique TICK tag. A
+`FramedPauli` supplies a signed physical representative and the absolute
+zero-based record indices whose XOR flips its sign. Use `()` after executed
+feedback and `None` for an unknown correction. Each `postselect` entry
+requires the parity of its indices to match the supplied bit. Use `()` to
+accept all shots. The verifier relies on the supplied encoding and rules.
+
 ### Check the ideal predictions
 
 - **Signs.** Logical Z is the parity of the first three data readouts,
