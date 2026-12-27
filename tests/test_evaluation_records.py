@@ -132,3 +132,57 @@ def test_work_limit_counts_nested_loops_and_targets_before_expansion():
         analyze_records(circuit)
     with pytest.raises(ValueError, match="max_work"):
         analyze_records(stim.Circuit("M 0 1"), max_work=2)
+
+
+def test_record_prefix_is_limited_by_delivery():
+    marked = analyze_records(stim.Circuit("M 0 1\nTICK[live-boundary]\nM 2"))
+    assert marked.available_records(delivery_measurements=1) == range(1)
+    assert marked.available_records(delivery_measurements=3) == range(2)
+    with pytest.raises(ValueError, match="conflicts"):
+        marked.available_records(available_measurements=3, delivery_measurements=1)
+
+    unmarked = analyze_records(stim.Circuit("M 0 1 2"))
+    assert unmarked.available_records() is None
+    assert unmarked.available_records(delivery_measurements=0) == range(0)
+    assert unmarked.available_records(delivery_measurements=2) == range(2)
+    assert unmarked.available_records(available_measurements=1, delivery_measurements=2) == range(1)
+
+
+def test_sparse_visibility_distinguishes_outputs_from_other_readouts_in_one_layer():
+    records = analyze_records(stim.Circuit("""
+        M 0 1 2
+        TICK[live-boundary]
+        DETECTOR rec[-3] rec[-1]
+        DETECTOR rec[-2]
+        OBSERVABLE_INCLUDE(7) rec[-2] rec[-3]
+    """))
+    visible = records.available_records(available_records=[2, 0])
+    assert visible == frozenset({0, 2})
+    audit = records.audit(
+        detector_indices=[0, 1], observable_indices=[7], available_records=visible,
+    )
+    assert audit.status == "violation"
+    assert audit.violations == (RecordViolation("detector", 1, 1, "M"), RecordViolation("observable", 7, 1, "M"))
+    assert records.audit(
+        detector_indices=[0], observable_indices=[], available_records=visible,
+    ).status == "ok"
+    empty = records.available_records(available_records=[])
+    assert records.audit(
+        detector_indices=[0], observable_indices=[], available_records=empty,
+    ).status == "violation"
+
+
+def test_explicit_records_cannot_exceed_limits_or_replace_explicit_count():
+    records = analyze_records(stim.Circuit("M 0 1\nTICK[live-boundary]\nM 2"))
+    with pytest.raises(ValueError, match="available_records"):
+        records.available_records(available_records=[2])
+    with pytest.raises(ValueError, match="available_records"):
+        records.available_records(available_records=[1], delivery_measurements=1)
+    with pytest.raises(ValueError, match="available_measurements"):
+        records.available_records(available_records=[], available_measurements=2)
+    for invalid in ([-1], [0, 0], [True], [1.0], [3]):
+        with pytest.raises(ValueError, match="available_records"):
+            records.available_records(available_records=invalid)
+    for invalid in (-1, 4, True, 1.0):
+        with pytest.raises(ValueError, match="delivery_measurements"):
+            records.available_records(delivery_measurements=invalid)

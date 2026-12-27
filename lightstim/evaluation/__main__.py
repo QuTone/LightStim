@@ -45,8 +45,11 @@ def main(argv=None):
                         metavar="tagged|all|none|IDS", help="tagged (default), all, none or comma-separated IDs")
     common.add_argument("--postselect-observables", type=_observables, default="tagged",
                         metavar="tagged|none|IDS", help="tagged (default), none or comma-separated raw observable IDs")
-    common.add_argument("--available-measurements", type=int, metavar="N",
-                        help="only the first N records are available for hard postselection")
+    visibility = common.add_mutually_exclusive_group()
+    visibility.add_argument("--available-measurements", type=int, metavar="N",
+                            help="only the first N records are available for hard postselection")
+    visibility.add_argument("--available-records", type=lambda s: [] if s == "none" else _indices(s),
+                            metavar="none|IDS", help="comma-separated record IDs available for hard postselection")
     common.add_argument("--target-observables", type=_indices, metavar="IDS",
                         help="comma-separated scoring IDs (default: all declared)")
     common.add_argument("--observable-failure-mode", choices=("any", "parity"), default="any")
@@ -106,7 +109,7 @@ def main(argv=None):
             postselect_observables=args.postselect_observables,
             target_observables=args.target_observables,
             observable_failure_mode=args.observable_failure_mode,
-            available_measurements=args.available_measurements,
+            available_measurements=args.available_measurements, available_records=args.available_records,
         )
         if args.action == "verify":
             report = evaluation.verify(evaluation_mode=args.evaluation_mode)
