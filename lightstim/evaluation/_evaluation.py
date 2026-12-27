@@ -15,14 +15,14 @@ import numpy as np
 import stim
 
 from lightstim.noise import NoiseInjector
-from lightstim.simulation.complementary_gap import GapRejection
+from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejection
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_batch
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
-from ._delivery_prefix import resolve_delivery_tick
+from ._delivery_prefix import delivery_prefix
 from ._intent import LogicalIntent
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
@@ -75,6 +75,25 @@ def _inject_noise(clean: stim.Circuit, injector: NoiseInjector) -> tuple[stim.Ci
 
 
 @dataclass(frozen=True)
+class CausalityReport:
+    """Record availability for one acceptance decision, independent of recovery."""
+
+    direct_postselection: AcceptanceAudit
+    gap_inputs: AcceptanceAudit | None
+    live_boundary: int | None
+    delivery_tick: int | str | None
+    delivery_measurements: int | None
+    available_measurements: int | None
+    available_records: tuple[int, ...] | None
+
+    @property
+    def status(self) -> Literal["ok", "violation", "unknown"]:
+        if self.direct_postselection.status != "ok":
+            return self.direct_postselection.status
+        return self.gap_inputs.status if self.gap_inputs is not None else "ok"
+
+
+@dataclass(frozen=True)
 class VerificationReport:
     """Resolved settings and reference parities for a deterministic circuit."""
 
@@ -98,6 +117,9 @@ class VerificationReport:
     evaluation_mode: _EvaluationMode = "diagnostic"
     soft_postselection: GapRejection | None = None
     gap_inputs: AcceptanceAudit | None = None
+    delivery_tick: int | str | None = None
+    delivery_measurements: int | None = None
+    available_records: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -148,13 +170,15 @@ class Evaluation:
     'all' selects every detector. Scoring targets are configured separately.
     A TICK[live-boundary] marks the records available for hard postselection.
     For unmarked circuits, available_measurements supplies the count starting
-    with record zero. The audit does not restrict decoding.
+    with record zero. Alternatively, available_records specifies the exact
+    available record IDs, e.g. when some results arrive out of order.
 
     A configured noise_injector can add noise once to a clean input. The
     snapshot and source_sha256 then describe the resulting in-memory circuit.
 
     Optional logical_intent declares a state target for separate expectation
-    analysis. It leaves OBS selection, acceptance and run() unchanged. A bare
+    analysis. If it declares a delivery_tick, live acceptance must be
+    decidable by then. Final scoring may still use the full record. A bare
     circuit cannot establish the logical address mapping or certify the state.
     """
 
@@ -167,6 +191,7 @@ class Evaluation:
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
         available_measurements: int | None = None,
+        available_records: Sequence[int] | None = None,
         logical_intent: LogicalIntent | Mapping | None = None,
         noise_injector: NoiseInjector | None = None,
     ):
@@ -192,12 +217,14 @@ class Evaluation:
         self._index = index
         if isinstance(logical_intent, Mapping):
             logical_intent = LogicalIntent(**logical_intent)
+        self._delivery_measurements = None
         if logical_intent is not None:
             if not isinstance(logical_intent, LogicalIntent):
                 raise TypeError("logical_intent must be a LogicalIntent or a mapping")
             tick = logical_intent.delivery_tick
             if tick is not None:
-                resolve_delivery_tick(self._circuit, tick)
+                prefix, _ = delivery_prefix(self._circuit, tick)
+                self._delivery_measurements = prefix.num_measurements
         self._logical_intent = logical_intent
         detectors = range(len(index.detector_records))
         self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
@@ -225,10 +252,14 @@ class Evaluation:
             "target_observables", target_observables, index.observable_records
         )
         self._failure_mode = observable_failure_mode
-        self._available = index.live_boundary if available_measurements is None else available_measurements
-        self._audit = index.audit(
-            detector_indices=self._detectors, observable_indices=self._observables,
+        self._visible = index.available_records(
             available_measurements=available_measurements,
+            available_records=available_records,
+            delivery_measurements=self._delivery_measurements,
+        )
+        self._audit = index._audit_for_records(
+            detector_indices=self._detectors, observable_indices=self._observables,
+            available_records=self._visible,
         )
 
     @classmethod
@@ -257,11 +288,12 @@ class Evaluation:
         Pass these IDs to ComplementaryGap to restrict the input of a live
         decision while retaining all columns for final recovery.
         """
-        if self._available is None:
-            raise ValueError("Detector availability requires TICK[live-boundary] or available_measurements")
+        if self._visible is None:
+            raise ValueError("Detector availability requires TICK[live-boundary], available_measurements, "
+                             "available_records or a delivery_tick")
         return tuple(
             i for i, records in enumerate(self._index.detector_records)
-            if all(m < self._available for m in records)
+            if all(m in self._visible for m in records)
         )
 
     def estimate_resources(
@@ -297,6 +329,36 @@ class Evaluation:
         """Check direct record availability without sampling or decoding."""
         return self._audit
 
+    def verify_causality(self, *, soft_postselection: GapRejection | None = None) -> CausalityReport:
+        """Trace hard selection and gap inputs to absolute measurement records.
+
+        A delivery tick caps the usable prefix. Without other restrictions we
+        assume earlier records are available. This checks data dependencies,
+        not device latency, survival of the output or feasibility of a retry.
+        The logical label of a gap is a model hypothesis, not an observed bit.
+        """
+        gap_inputs = None
+        if soft_postselection is not None:
+            # An overridden compile() could read columns outside the declared subset.
+            if type(soft_postselection) is not GapRejection or type(soft_postselection.gap) is not ComplementaryGap:
+                raise TypeError("soft_postselection requires the built-in GapRejection and ComplementaryGap")
+            gap = soft_postselection.gap
+            if gap.observable not in self._index.observable_records:
+                raise ValueError(f"Undeclared gap observable L{gap.observable}")
+            ids = gap.detector_indices
+            gap_inputs = self._index._audit_for_records(
+                detector_indices=range(len(self._index.detector_records)) if ids is None else ids,
+                observable_indices=(), available_records=self._visible,
+            )
+        return CausalityReport(
+            direct_postselection=self._audit, gap_inputs=gap_inputs,
+            live_boundary=self._index.live_boundary,
+            delivery_tick=self._logical_intent.delivery_tick if self._logical_intent else None,
+            delivery_measurements=self._delivery_measurements,
+            available_measurements=len(self._visible) if isinstance(self._visible, range) else None,
+            available_records=tuple(sorted(self._visible)) if isinstance(self._visible, frozenset) else None,
+        )
+
     def verify(
         self, *, evaluation_mode: _EvaluationMode = "diagnostic",
         soft_postselection: GapRejection | None = None,
@@ -315,33 +377,26 @@ class Evaluation:
         """
         if evaluation_mode not in ("diagnostic", "live"):
             raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
-        audit = self.audit_acceptance()
-        gap_inputs = None
-        if soft_postselection is not None:
-            if not isinstance(soft_postselection, GapRejection):
-                raise TypeError("soft_postselection must be a GapRejection")
-            gap = soft_postselection.gap
-            if gap.observable not in self._index.observable_records:
-                raise ValueError(f"Undeclared gap observable L{gap.observable}")
-            ids = gap.detector_indices
-            gap_inputs = self._index.audit(
-                detector_indices=range(len(self._index.detector_records)) if ids is None else ids,
-                observable_indices=(), available_measurements=self._available,
-            )
+        causality = self.verify_causality(soft_postselection=soft_postselection)
+        audit, gap_inputs = causality.direct_postselection, causality.gap_inputs
+        visibility = (f"available_measurements={causality.available_measurements}"
+                      if causality.available_records is None else
+                      f"available_records={short_repr(causality.available_records)}")
         if evaluation_mode == "live":
             if audit.status == "unknown":
                 raise ValueError(
-                    "Live postselection requires TICK[live-boundary] or available_measurements"
+                    "Live postselection requires TICK[live-boundary], available_measurements, "
+                    "available_records or a delivery_tick"
                 )
             if audit.violations:
                 raise ValueError(
                     f"Live postselection on {audit.violations[0]} "
-                    f"before it is available (available_measurements={self._available})."
+                    f"before it is available ({visibility})."
                 )
         if gap_inputs is not None and gap_inputs.violations:
             message = (
                 f"Gap rejection uses a late detector. {gap_inputs.violations[0]} "
-                f"before it is available (available_measurements={self._available}). "
+                f"before it is available ({visibility}). "
                 "Specify only available detector_indices for live postselection."
             )
             if evaluation_mode == "live":
@@ -375,7 +430,7 @@ class Evaluation:
         if audit.violations:
             warnings.warn(
                 f"Hard postselection on {audit.violations[0]} "
-                f"before it is available (available_measurements={self._available}). "
+                f"before it is available ({visibility}). "
                 "The retention rate does not establish live acceptance.",
                 UserWarning, stacklevel=2,
             )
@@ -389,7 +444,9 @@ class Evaluation:
             overrides_tags=overrides_det or overrides_obs, live_boundary=self._index.live_boundary,
             postselect_detectors=self._detectors, postselect_observables=self._observables,
             target_observables=self._targets, observable_failure_mode=self._failure_mode,
-            available_measurements=self._available, direct_postselection=audit,
+            available_measurements=causality.available_measurements, direct_postselection=audit,
+            available_records=causality.available_records, delivery_tick=causality.delivery_tick,
+            delivery_measurements=causality.delivery_measurements,
             soft_postselection=deepcopy(soft_postselection), gap_inputs=gap_inputs,
             evaluation_mode=evaluation_mode,
         )

@@ -24,8 +24,19 @@ def test_declaring_a_target_preserves_record_selection_and_error_counts():
     assert plain.logical_intent is None
     assert ev.logical_intent.delivery_tick == "handoff"
     assert ev.logical_intent.required_paulis() == ("Z",)
-    assert ev.verify() == plain.verify()
-    metrics = ev.run(shots=12, decoder=None).metrics
+    # Intent can move the deadline, but must never change the selected
+    # observables, detectors or the results of the diagnostic experiment.
+    baseline = plain.verify()
+    with pytest.warns(UserWarning, match="D0 uses measurement 0"):
+        report = ev.verify()
+    assert report.postselect_detectors == baseline.postselect_detectors == (0,)
+    assert report.target_observables == baseline.target_observables == (0,)
+    assert report.delivery_measurements == 0
+    assert report.direct_postselection.status == "violation"
+    with pytest.raises(ValueError, match="D0 uses measurement 0"):
+        ev.verify(evaluation_mode="live")
+    with pytest.warns(UserWarning, match="D0 uses measurement 0"):
+        metrics = ev.run(shots=12, decoder=None).metrics
     assert metrics == plain.run(shots=12, decoder=None).metrics
     assert metrics.errors == 12
 

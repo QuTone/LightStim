@@ -73,6 +73,15 @@ feedback and `None` for an unknown correction. Each `postselect` entry
 requires the parity of its indices to match the supplied bit. Use `()` to
 accept all shots. The verifier relies on the supplied encoding and rules.
 
+This checks the declared state on the accepted ideal trajectories actually
+sampled. Other branches and the action on an arbitrary input remain open.
+No accepted sample, missing frame information or a known physical rotation
+placeholder can give an `inconclusive` report. Run `Evaluation.verify()`
+separately to validate detector and observable determinism. The delivery
+check treats M/MX/MY as retiring a data qubit until reset. A Pauli product
+measurement (even a single-factor MPP) can be a nondestructive projection.
+Declare only outputs that survive in the intended physical schedule.
+
 ### Check the ideal predictions
 
 - **Signs.** Logical Z is the parity of the first three data readouts,
@@ -147,6 +156,65 @@ and can warn about late inputs. Use `live` for an acceptance claim at a known
 boundary. This audit checks record availability only. Hardware latency needs
 a separate timing model.
 
+### Audit the acceptance decision
+
+Use `verify_causality()` to trace the selected detector and raw observable
+parities to their measurement records after XOR cancellation. For a built-in
+gap rule, pass `soft_postselection=rule` to include its detector inputs.
+The gap's logical label is a model hypothesis. The final decoder may still
+use every detector after the decision.
+
+```python
+from lightstim.evaluation import LogicalIntent
+
+early = Evaluation(circuit, postselect_detectors=[19],
+                   logical_intent=LogicalIntent("+Z", delivery_tick=15))
+audit = early.verify_causality()
+assert audit.status == "violation"
+assert (audit.delivery_measurements, audit.live_boundary) == (16, 24)
+assert audit.direct_postselection.violations[0].measurement == 23
+```
+
+Here D19 uses records 15 and 23. Record 23 arrives before final readout,
+but after the earlier delivery. A delivery tick caps the usable prefix,
+even when the live marker is later. Without a marker or other constraint,
+all records before the specified delivery tick are assumed available.
+The report gives the effective prefix length in `available_measurements`.
+For results that arrive out of order, pass `available_records=[15, 23]`
+instead of a count to specify the exact visible set. All IDs must precede
+any declared deadline. An empty list means no visible records. When no
+availability information is supplied, the status is `unknown`.
+
+The audit reports what the decision reads. The caller chooses which claim
+to enforce when calling `verify()` or `run()`. For example, a rule that
+passes the audit can still be used in an offline analysis.
+
+| `verify_causality().status` | `evaluation_mode="diagnostic"` (default) | `evaluation_mode="live"` |
+| --- | --- | --- |
+| `ok` | Continue | Continue |
+| `violation` | Warn and keep the requested selection | Raise before sampling |
+| `unknown` | Continue with availability unresolved | Require an explicit boundary or visible set |
+
+Even with no selection, an explicit live claim requires known availability.
+The mode also determines how to count decoder discards, as described above.
+To replay an early delivery, retain the original marker and delivery tick.
+The effective prefix can be shorter than the marker.
+
+For example, the following two rules use the same memory. D19 is available
+at the marker. D20 also needs the final data readout. A gap can therefore
+require late records even when the hard selection uses only D19.
+
+```python
+from lightstim.evaluation import ComplementaryGap, GapRejection
+
+decision = Evaluation(circuit, postselect_detectors=[19])
+full = decision.verify_causality(soft_postselection=GapRejection(2))
+assert full.direct_postselection.status == "ok"
+assert full.gap_inputs.violations[0].index == 20
+visible = ComplementaryGap(detector_indices=decision.available_detector_indices)
+assert decision.verify_causality(soft_postselection=GapRejection(2, gap=visible)).status == "ok"
+```
+
 ### Bring an annotated Stim circuit
 
 Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
@@ -154,7 +222,9 @@ Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
 indices. Explicit selections replace the corresponding `post-select` tags,
 and an empty list clears them. For a file without a marker, supply
 `available_measurements` when you know the number of records available at
-decision time. Run `python -m lightstim.evaluation --help` for file-based
+decision time. The CLI accepts `--available-measurements N` or
+`--available-records 15,23` (use `none` for an empty set).
+Run `python -m lightstim.evaluation --help` for file-based
 verification, space comparison, sampling and resource estimates.
 
 ## 2. Check the delivered state after a physical T gate

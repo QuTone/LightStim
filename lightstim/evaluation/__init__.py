@@ -5,7 +5,7 @@ from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejectio
 from ._classification import ClassificationReport, ClassificationViolation, RoleCoverage
 from ._completeness import CompletenessReport, MissingParity, ParityRelation
 from ._delivery import DeliveryContext, FramedPauli, LogicalIntentReport
-from ._evaluation import Evaluation, EvaluationMetrics, EvaluationResult, VerificationReport
+from ._evaluation import CausalityReport, Evaluation, EvaluationMetrics, EvaluationResult, VerificationReport
 from ._intent import LogicalIntent, StateFidelity
 from ._intent_verification import verify_logical_intent
 from ._spaces import EquivalenceReport, SpaceComparison, SpaceWitness
@@ -14,6 +14,7 @@ from ._resources import ResourceCost, ResourceEstimate
 
 __all__ = [
     "Evaluation", "EvaluationMetrics", "EvaluationResult", "VerificationReport",
+    "CausalityReport",
     "LogicalIntent", "StateFidelity",
     "DeliveryContext", "FramedPauli", "LogicalIntentReport", "verify_logical_intent",
     "ComplementaryGap", "GapRejection",

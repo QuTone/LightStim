@@ -43,19 +43,21 @@ class RecordIndex:
     live_boundary: int | None
     tagged_observables: tuple[int, ...] = ()
 
-    def audit(
+    def available_records(
         self,
         *,
-        detector_indices: Sequence[int],
-        observable_indices: Sequence[int],
         available_measurements: int | None = None,
-    ) -> AcceptanceAudit:
-        """Check raw parity inputs against the first N available records.
+        available_records: Sequence[int] | None = None,
+        delivery_measurements: int | None = None,
+    ) -> range | frozenset[int] | None:
+        """Resolve the records visible to a decision, or None for an unknown boundary.
 
-        Without a marker or a count the boundary is unknown. This checks
-        only the selected detector and raw observable annotations. Decoder
-        decisions, feedback and physical timing require separate information.
+        An explicit set can describe partial readout within a layer. Its IDs
+        must exist before both the live marker and delivery, when specified.
+        For a prefix, the earlier of those two limits determines visibility.
         """
+        if available_measurements is not None and available_records is not None:
+            raise ValueError("Specify only one of available_measurements and available_records")
         n = available_measurements
         if n is not None and (not _integer(n) or not 0 <= n <= self.num_measurements):
             raise ValueError(f"available_measurements must be in [0, {self.num_measurements}] or None")
@@ -66,18 +68,55 @@ class RecordIndex:
                     f"after {self.live_boundary} measurements"
                 )
             n = self.live_boundary
+        if delivery_measurements is not None:
+            if not _integer(delivery_measurements) or not 0 <= delivery_measurements <= self.num_measurements:
+                raise ValueError(f"delivery_measurements must be in [0, {self.num_measurements}] or None")
+            n = delivery_measurements if n is None else min(n, delivery_measurements)
+        if available_records is not None:
+            limit = self.num_measurements if n is None else n
+            return frozenset(validate_indices("available_records", available_records, range(limit)))
+        return range(n) if n is not None else None
 
+    def audit(
+        self,
+        *,
+        detector_indices: Sequence[int],
+        observable_indices: Sequence[int],
+        available_measurements: int | None = None,
+        available_records: Sequence[int] | None = None,
+        delivery_measurements: int | None = None,
+    ) -> AcceptanceAudit:
+        """Check raw parity inputs against the declared record availability."""
+        return self._audit_for_records(
+            detector_indices=detector_indices, observable_indices=observable_indices,
+            available_records=self.available_records(
+                available_measurements=available_measurements, available_records=available_records,
+                delivery_measurements=delivery_measurements,
+            ),
+        )
+
+    def _audit_for_records(
+        self,
+        *,
+        detector_indices: Sequence[int],
+        observable_indices: Sequence[int],
+        available_records: Collection[int] | None,
+    ) -> AcceptanceAudit:
+        """Check selected parities against visibility resolved by available_records().
+
+        Decoder decisions, feedback and physical timing require separate information.
+        """
         detectors = validate_indices("detector_indices", detector_indices, range(len(self.detector_records)))
         observables = validate_indices("observable_indices", observable_indices, self.observable_records)
-        if n is None:
+        if available_records is None:
             return AcceptanceAudit("unknown", ())
         violations = [
             RecordViolation("detector", i, m, self.measurement_gates[m])
-            for i in detectors for m in self.detector_records[i] if m >= n
+            for i in detectors for m in self.detector_records[i] if m not in available_records
         ]
         violations.extend(
             RecordViolation("observable", i, m, self.measurement_gates[m])
-            for i in observables for m in self.observable_records[i] if m >= n
+            for i in observables for m in self.observable_records[i] if m not in available_records
         )
         return AcceptanceAudit("violation" if violations else "ok", tuple(violations))
 
