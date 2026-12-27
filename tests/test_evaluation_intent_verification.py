@@ -108,6 +108,13 @@ def test_sparse_qubit_ids_are_checked_before_allocating_a_tableau(monkeypatch):
     monkeypatch.setattr(stim, "TableauSimulator", lambda **kw: pytest.fail("allocated tableau"))
     with pytest.raises(ValueError, match="tableau"):
         verify_logical_intent(_qubit("R 0 80000"), LogicalIntent("+Z"), shots=1)
+    # The physical support is just qubit 0, but the probe spans 80001 qubits.
+    padded = DeliveryContext(
+        stim.Circuit("R 0"), data_qubits=(0,), checks=(), postselect=(),
+        logical_xz=((FramedPauli("X0", ()), FramedPauli("Z0*I80000", ())),),
+    )
+    with pytest.raises(ValueError, match="tableau"):
+        verify_logical_intent(padded, LogicalIntent("+Z"), shots=1)
 
 
 def test_reject_invalid_record_indices_and_invalid_codes():

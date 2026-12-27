@@ -23,11 +23,12 @@ class _Unavailable(Exception):
     """A required protocol rule or live output is missing."""
 
 
-def _check_prefix(circuit, data):
+def _check_prefix(circuit, data, paulis):
     if circuit.num_sweep_bits:
         raise ValueError("Resolve sweep bits before verifying a delivery")
-    # The simulator's tableau scales quadratically with the largest qubit ID.
-    if 2 * circuit.num_qubits > _MAX_COLUMNS:
+    # Stim can also extend the tableau for trailing identities in a probe.
+    width = max(circuit.num_qubits, max(map(len, paulis), default=0))
+    if 2 * width > _MAX_COLUMNS:
         raise ValueError(f"Delivery tableau exceeds the {_MAX_COLUMNS}-column limit")
     _expanded_work(circuit, 2_000_000, include_arguments=True)
     active = set()
@@ -141,7 +142,7 @@ def _probes(context, intent):
 
 def _stim_rows(context, prefix, paulis, shots, seed):
     circuit = prefix.without_noise()
-    _check_prefix(circuit, context.data_qubits)
+    _check_prefix(circuit, context.data_qubits, paulis)
     _check_records(context, circuit.num_measurements)
     rng = Random(seed)
     for _ in range(shots):
