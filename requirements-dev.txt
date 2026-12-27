@@ -94,9 +94,10 @@ stack-data==0.6.3
 stim==1.16.0
 sinter>=1.15.0
 # Optional decoders. Install individually, e.g.:
-#   pip install stimbposd  |  pip install mwpf frozendict frozenlist
+#   pip install stimbposd "ldpc>=2,<3"  |  pip install mwpf frozendict frozenlist
 #   pip install "relay-bp[stim]"  |  pip install tesseract-decoder
 # (a prebuilt tesseract-decoder wheel may not match every CPU; build from source if it fails to import.)
+ldpc>=2,<3
 stimbposd
 mwpf
 frozendict

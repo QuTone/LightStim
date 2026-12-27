@@ -22,6 +22,7 @@ from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBacke
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
+from ._delivery_prefix import resolve_delivery_tick
 from ._intent import LogicalIntent
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
@@ -33,17 +34,6 @@ if TYPE_CHECKING:
 
 
 _EvaluationMode = Literal["diagnostic", "live"]
-
-
-def _count_tagged_ticks(circuit: stim.Circuit, tag: str) -> int:
-    """Count occurrences in execution order without allocating expanded instructions."""
-    count = 0
-    for op in circuit:
-        if isinstance(op, stim.CircuitRepeatBlock):
-            count += op.repeat_count * _count_tagged_ticks(op.body_copy(), tag)
-        elif op.name == "TICK" and op.tag == tag:
-            count += 1
-    return count
 
 
 def _circuit_digest(circuit: stim.Circuit) -> str:
@@ -206,10 +196,8 @@ class Evaluation:
             if not isinstance(logical_intent, LogicalIntent):
                 raise TypeError("logical_intent must be a LogicalIntent or a mapping")
             tick = logical_intent.delivery_tick
-            if isinstance(tick, int) and tick >= self._circuit.num_ticks:
-                raise ValueError("delivery_tick is outside the expanded circuit's TICK range")
-            if isinstance(tick, str) and _count_tagged_ticks(self._circuit, tick) != 1:
-                raise ValueError(f"delivery_tick must identify exactly one TICK[{tick}]")
+            if tick is not None:
+                resolve_delivery_tick(self._circuit, tick)
         self._logical_intent = logical_intent
         detectors = range(len(index.detector_records))
         self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
