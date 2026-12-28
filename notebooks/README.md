@@ -51,6 +51,7 @@ notebooks/
 | `two_patch_LS.ipynb` | `protocols/two_patch_ls.py` | Two-patch ZZ lattice surgery coupler |
 | `multi_patch_LS.ipynb` | *(in-progress)* | Multi-patch lattice surgery; unrotated SC N-patch coupler |
 | `rotated_surface_ppm.ipynb` | `qec_code/surface_code/rotated/ppm/` + `protocols/rotated_surface_ppm.py` | Two-step explicit-route PPM sequence, built via the lowering API and the sequential experiment driver; full-circuit detector slices |
+| `logical_PPM_BB_code.ipynb` | `protocols/bb_ppm.py` | In-module Y1 measurement on the gross code; diagram of ticks 12–14, noiseless check, recorded Relay-BP LER vs p |
 
 ### Memory/
 
