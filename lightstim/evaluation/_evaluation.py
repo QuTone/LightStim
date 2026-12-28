@@ -19,7 +19,8 @@ from lightstim.analysis.faults._enumeration import FaultBackend
 from lightstim.noise import NoiseInjector
 from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejection
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
-from lightstim.simulation.decoder_backend._accounting import count_batch
+from lightstim.simulation.decoder_backend._accounting import count_decoded_batch
+from lightstim.simulation.decoder_backend.core import DecodeResult
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 
 from ._classification import ClassificationReport, check_classification
@@ -612,9 +613,9 @@ class Evaluation:
                     det, obs, list(self._detectors), list(self._observables), soft_filter=soft_filter,
                 )
                 # Apply the pipeline's target predicate with a zero prediction.
-                count, failed = count_batch(
+                count, failed = count_decoded_batch(
                     obs_filtered=kept,
-                    pred_packed=np.zeros((len(kept), (obs.shape[1] + 7) // 8), dtype=np.uint8),
+                    result=DecodeResult(np.zeros_like(kept)),
                     post_select_corrected_observable_indices=None,
                     target_observable_indices=list(self._targets),
                     observable_failure_mode=self._failure_mode,

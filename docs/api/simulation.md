@@ -355,6 +355,40 @@ config = DecoderConfig(
 )
 ```
 
+### Compiling a decoder outside the pipeline
+
+Use the same API for a LightStim plugin and a Sinter decoder. A context
+holds the original circuit and builds the DEM and sparse matrices on demand.
+Each stage can use the full model or request `context.graphlike`. When you
+pass `DecoderContext(dem=model)` the supplied model is authoritative. Supply
+a decomposed DEM for a decoder that requires one.
+
+```python
+from lightstim.simulation.decoder_backend import (
+    DecoderContext, as_sinter_decoder, compile_decoder, get_decoder,
+)
+
+context = DecoderContext(circuit)
+model = compile_decoder(get_decoder("pymatching"), context)
+det, obs = circuit.compile_detector_sampler(seed=7).sample(256, separate_observables=True)
+result = model.decode_batch(det)
+failed = (result.predictions != obs).any(axis=1)
+```
+
+Native plugins implement `compile(context)` and return a solver with
+`decode_batch(syndromes) -> DecodeResult`. Input and predictions are unpacked
+binary arrays, one row per shot, with all detector or observable columns in
+their original order. A solver sees only detector data. The pipeline applies
+selection, failure policy and logical scoring separately. A result may also
+contain corrections, iteration counts and per-stage attempt counts.
+
+The registry still accepts Sinter implementations of `compile_decoder_for_dem`.
+`compile_decoder` handles the little-endian conversion. Use
+`as_sinter_decoder(native_decoder)` to export a native plugin for
+`sinter.collect`. Pass `circuit=` to include reference circuit structure.
+Sinter's packed output contains predictions only. Run the LightStim pipeline
+when you need `on_decode_failure`, live acceptance or gap rejection.
+
 ### Available decoders
 
 | `name` | Backend | Notes |
@@ -374,6 +408,10 @@ config = DecoderConfig(
 Escalate non-converged shots from a fast decoder to a slower/more accurate
 one — e.g. plain BP → relay-BP → MLE — via the `"chain"` decoder. Stage
 *k+1* only re-decodes the shots stage *k* flagged as failed.
+Only the final stage can omit convergence information. A decoder that
+returns `converged=None` in an intermediate stage raises an error. An
+explicit all-true mask means every prediction was resolved. Convergence
+says nothing about whether a logical prediction was correct.
 
 ```python
 # Shorthand: a plain list of DecoderConfigs becomes a chain.

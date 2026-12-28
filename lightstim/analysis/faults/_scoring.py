@@ -9,6 +9,7 @@ import stim
 
 from lightstim.simulation.decoder_backend._accounting import observable_ids, validate_indices, validate_targets
 from lightstim.simulation.decoder_backend.config import DecoderConfig
+from lightstim.simulation.decoder_backend.core import DecoderContext, compile_decoder
 from lightstim.simulation.decoder_backend.registry import get_decoder
 
 
@@ -57,7 +58,7 @@ class BranchScorer:
         self.failure_policy = "ignore"
         self.predictions: dict[int, tuple[int, bool]] = {}
         self.detector_bytes = (nd + 7) // 8
-        self.observable_bytes = (no + 7) // 8
+        self.num_detectors = nd
 
         if decoder_model is not None and (decoder_model.num_detectors != nd or decoder_model.num_observables != no):
             raise ValueError("decoder_model must match the physical detector and observable counts")
@@ -72,13 +73,11 @@ class BranchScorer:
                 )
             decoder_model = stim.DetectorErrorModel()
         decoder = get_decoder(decoder_config.name, backend=decoder_config.backend, **decoder_config.params)
-        if decoder_model is None:
-            decoder_model = circuit.detector_error_model(
-                decompose_errors=getattr(decoder, "decompose_errors", False) or allow_gauge_detectors,
-                allow_gauge_detectors=allow_gauge_detectors,
-                ignore_decomposition_failures=allow_gauge_detectors,
-            )
-        self.compiled = decoder.compile_decoder_for_dem(dem=decoder_model)
+        context = DecoderContext(
+            circuit if physical_clifford else None, dem=decoder_model,
+            allow_gauge_detectors=allow_gauge_detectors,
+        )
+        self.compiled = compile_decoder(decoder, context)
         self.failure_policy = decoder_config.on_decode_failure
 
     def prediction(self, syndrome: int) -> tuple[int, bool]:
@@ -86,13 +85,11 @@ class BranchScorer:
             return 0, True
         if syndrome not in self.predictions:
             packed = np.frombuffer(syndrome.to_bytes(self.detector_bytes, "little"), dtype=np.uint8)
-            output = self.compiled.decode_shots_bit_packed(bit_packed_detection_event_data=packed.reshape(1, -1))
-            if output.shape != (1, self.observable_bytes) or output.dtype != np.uint8:
-                raise ValueError("Decoder returned an invalid packed observable prediction")
-            flags = getattr(self.compiled, "last_flags", None)
-            if flags is not None and np.shape(flags) != (1,):
-                raise ValueError("Decoder returned invalid success flags")
-            self.predictions[syndrome] = int.from_bytes(output[0].tobytes(), "little"), flags is None or bool(flags[0])
+            row = np.unpackbits(packed, count=self.num_detectors, bitorder="little")
+            result = self.compiled.decode_batch(row[None, :])
+            output = np.packbits(result.predictions[0], bitorder="little")
+            success = result.converged is None or bool(result.converged[0])
+            self.predictions[syndrome] = int.from_bytes(output.tobytes(), "little"), success
         return self.predictions[syndrome]
 
     def score(self, syndrome: int, observables: int, expectations: tuple[float, ...]) -> tuple[bool, float]:

@@ -36,7 +36,7 @@ requires explicit indices.
 
 ## 3. Decoder Abstraction
 
-- **Decoder**: Implements `sinter.Decoder` (`compile_decoder_for_dem`, `decode_shots_bit_packed`)
+- A decoder implements `compile(context)` or the existing Sinter interface.
 - **DecoderConfig**: `(name, backend, params)` — e.g. `DecoderConfig("bposd", backend="gpu")`
 - **Registry**: `name → { backend → decoder_class }` (backend-keyed)
 
@@ -140,11 +140,17 @@ acceptance decision, so `scored = accepted - unscored`.
 
 ---
 
-## 7. Relation to sinter
+## 7. Native and Sinter decoders
 
-- The backend no longer depends on `sinter.collect` for progress/runtime flow control
-- Decoders still implement the `sinter.Decoder` interface (`compile_decoder_for_dem`, `decode_shots_bit_packed`)
-- **Bit packing convention**: pipeline uses little-endian (`np.packbits(..., bitorder=\"little\")`)
+The pipeline owns sampling, progress, selection and counting. Each worker
+builds a `DecoderContext` from its circuit and calls `compile_decoder` once.
+The compiled solver consumes unpacked detector batches and returns
+`DecodeResult`. The same result type carries predictions and any available
+convergence mask, corrections, iteration counts and stage attempts.
+
+The Sinter adapter supports existing `compile_decoder_for_dem` plugins and
+exports native solvers via `as_sinter_decoder`. Bit packing uses little-endian
+order. See [the worked example](../../docs/api/simulation.md#compiling-a-decoder-outside-the-pipeline).
 
 ---
 
@@ -155,6 +161,8 @@ simulation/
 ├── decoder_backend/
 │   ├── __init__.py        # public exports: SimulationPipeline, DecoderConfig, SimulationStats, ExperimentTask, dem_to_check_matrices, ...
 │   ├── config.py          # DecoderConfig, PipelineConfig, SimulationStats
+│   ├── core.py            # model context, native protocols and batch results
+│   ├── sinter_adapter.py  # packed compatibility in both directions
 │   ├── registry.py        # backend-keyed decoder registry
 │   ├── decoders/
 │   │   ├── __init__.py    # soft-imports all decoders; safe if package missing
@@ -250,13 +258,11 @@ df = pipeline.run_batch(tasks)
 Hierarchical decoding — a fast decoder handles most shots, and only the ones
 it fails on escalate to a slower/more powerful decoder — is exposed as the
 `"chain"` decoder (`lightstim/simulation/decoder_backend/decoders/chain.py`).
-Stage *k+1* re-decodes only the shots stage *k* flagged as failed (via the
-same `last_flags` side channel `ExternalDecoder` subclasses already use);
-shots no stage resolves surface through the chain's own `last_flags`, so
-`DecoderConfig(on_decode_failure=...)` still governs the outcome for the
-pipeline as a whole. Decoders that never emit failure flags (`pymatching`,
-`relay-bp`, ...) resolve every shot handed to them, so they only make sense
-as the last stage.
+Stage *k+1* receives only rows where `DecodeResult.converged` is false.
+`stage_attempts` reports how many rows reached each stage. Use decoders
+without a convergence report only as a final stage. The Sinter export
+keeps `last_flags` and `last_stage_attempts` for existing callers. The
+chain-level failure policy applies after the last stage.
 
 Two equivalent ways to configure it:
 

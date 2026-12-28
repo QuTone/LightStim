@@ -36,32 +36,20 @@ A runnable version of everything below (with live benchmarks) is
 
 ---
 
-## The contract (duck-typed)
+## Native contract and Sinter compatibility
 
-The pipeline never checks `isinstance(..., sinter.Decoder)`. A decoder is any
-object with:
+Use `compile_decoder(decoder, DecoderContext(circuit))` for a registered decoder.
+Native plugins implement `compile(context)`. A compiled solver takes unpacked
+binary rows through `decode_batch(syndromes)` and returns `DecodeResult` with
+predictions of shape `(shots, num_observables)`. Return one boolean per row in
+`converged` for a decoder that can escalate. An unreported mask is valid only
+at the end of a chain. Use `context.matrices` to share sparse matrices across
+stages. `context.graphlike.dem` requests a decomposed model.
 
-```python
-class MyDecoder:                       # sinter.Decoder base optional
-    def compile_decoder_for_dem(self, *, dem: stim.DetectorErrorModel):
-        return _MyCompiled(...)        # one-time prep per DEM
-
-class _MyCompiled:                     # sinter.CompiledDecoder base optional
-    def decode_shots_bit_packed(self, *, bit_packed_detection_event_data):
-        # in:  (n_shots, ceil(n_detectors/8))   uint8, LSB-first
-        # out: (n_shots, ceil(n_observables/8)) uint8, LSB-first
-        ...
-```
-
-Subclassing the sinter bases is the repo convention and the documented API, but
-it is not a runtime requirement — raw `sinter.collect` accepts duck-typed
-classes too (verified on sinter 1.15/1.16). Matching this signature is why
-sinter-native decoders plug in unchanged.
-
-**Pattern C skips this contract entirely** — the `ExternalDecoder` facade
-implements it for you; you only write methods on plain unpacked arrays.
-
----
+The Sinter adapter also accepts `compile_decoder_for_dem(*, dem)` and
+`decode_shots_bit_packed(*, bit_packed_detection_event_data)`. Packed input
+and output use little-endian bytes. Use `as_sinter_decoder(plugin)` to export
+a native plugin. `ExternalDecoder` supports both APIs.
 
 ## Pattern A — sinter-native: register directly
 
@@ -224,9 +212,9 @@ and document any new `params` in `lightstim/simulation/README.md`.
    output is `order="C"`; keep it that way or the decode silently transposes.
 4. **GPU decoders need `num_workers=1`** — `cudaq_qec` pre-allocates GPU
    memory per compile; more workers OOM or corrupt results.
-5. **Failure flags need `SimulationPipeline`** — they ride an in-process side
-   channel (`compiled.last_flags`), not the bit-packed return, so raw
-   `sinter.collect` never sees them.
+5. **Failure flags need `SimulationPipeline`** — the native result carries them.
+   Sinter exports preserve `last_flags` for direct calls but raw
+   `sinter.collect` scores the packed predictions alone.
 
 ---
 

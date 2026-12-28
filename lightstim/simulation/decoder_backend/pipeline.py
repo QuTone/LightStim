@@ -8,13 +8,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Union
 
-import numpy as np
 import pandas as pd
 import stim
 
 from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
-from ._accounting import count_batch, observable_ids, validate_indices, validate_targets
+from .core import DecoderContext, compile_decoder
+from ._accounting import count_decoded_batch, observable_ids, validate_indices, validate_targets
 from .config import DecoderConfig, PipelineConfig, SimulationStats
 from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
@@ -354,12 +354,8 @@ class SimulationPipeline:
             **deepcopy(self.config.decoder.params),
         )
 
-        dem = circuit.flattened().detector_error_model(
-            decompose_errors=getattr(decoder_instance, "decompose_errors", False) or self.config.allow_gauge_detectors,
-            allow_gauge_detectors=self.config.allow_gauge_detectors,
-            ignore_decomposition_failures=self.config.allow_gauge_detectors,
-        )
-        compiled = decoder_instance.compile_decoder_for_dem(dem=dem)
+        context = DecoderContext(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
+        compiled = compile_decoder(decoder_instance, context)
         policy = self.config.soft_postselection
         soft_filter = (
             policy.compile(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
@@ -399,21 +395,14 @@ class SimulationPipeline:
                     )
                     continue
 
-                # sinter.Decoder expects little-endian bit packing.
-                det_packed = np.packbits(det_filtered, axis=1, bitorder="little")
-                pred_packed = compiled.decode_shots_bit_packed(
-                    bit_packed_detection_event_data=det_packed,
-                )
-
-                batch_kept, batch_errors = count_batch(
+                batch_kept, batch_errors = count_decoded_batch(
                     obs_filtered=obs_filtered,
-                    pred_packed=pred_packed,
+                    result=compiled.decode_batch(det_filtered),
                     post_select_corrected_observable_indices=(
                         self.config.post_select_corrected_observable_indices
                     ),
                     target_observable_indices=targets,
                     observable_failure_mode=self.config.observable_failure_mode,
-                    flags=getattr(compiled, "last_flags", None),
                     on_decode_failure=self.config.decoder.on_decode_failure,
                 )
                 post_selected_shots += batch_kept

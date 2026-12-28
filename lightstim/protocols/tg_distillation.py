@@ -297,7 +297,6 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     ``on_decode_failure`` has the same error/discard/ignore semantics in both
     paths, including for timeout flags emitted by ``mle-ilp``.
     """
-    import math
 
     decoder_params = decoder_params or {}
     decoder_config = DecoderConfig(
@@ -309,7 +308,6 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     noisy = inject_noise(circuit, magic_qubits, p, p_injected, mode, noise_model=noise_model,
                          background_noise=background_noise, background_data_indices=background_data_indices)
     n_obs = circuit.num_observables
-    n_det = circuit.num_detectors
 
     T = np.asarray(T)
     if T.shape != (n_obs, n_obs):
@@ -333,9 +331,9 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         return pipeline.run(noisy)
 
     from lightstim.simulation.decoder_backend._accounting import (
-        count_batch, validate_indices, validate_target_indices, validate_targets,
+        count_decoded_batch, validate_indices, validate_target_indices, validate_targets,
     )
-    from lightstim.simulation.decoder_backend.registry import get_decoder
+    from lightstim.simulation.decoder_backend import DecodeResult, DecoderContext, compile_decoder, get_decoder
 
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
@@ -355,11 +353,7 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         backend=decoder_config.backend,
         **decoder_config.params,
     )
-    dem = noisy.detector_error_model(
-        decompose_errors=getattr(decoder, "decompose_errors", False),
-        approximate_disjoint_errors=True,
-    )
-    compiled = decoder.compile_decoder_for_dem(dem=dem)
+    compiled = compile_decoder(decoder, DecoderContext(noisy, approximate_disjoint_errors=True))
     sampler = noisy.compile_detector_sampler(seed=seed)
 
     total_shots = 0
@@ -392,20 +386,13 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         dets_kept = dets[mask]
         obs_t_kept = obs_t[mask]
 
-        n_det_bytes = math.ceil(n_det / 8)
-        dets_packed = np.packbits(dets_kept, axis=1, bitorder="little")[:, :n_det_bytes]
-        pred_packed = compiled.decode_shots_bit_packed(
-            bit_packed_detection_event_data=dets_packed
-        )
-        pred_unpacked = np.unpackbits(pred_packed, axis=1, bitorder="little")[:, :n_obs]
-        pred_t = transform_observables(pred_unpacked, T)
-        pred_t_packed = np.packbits(pred_t, axis=1, bitorder="little")
-        batch_kept, batch_errors = count_batch(
+        decoded = compiled.decode_batch(dets_kept)
+        pred_t = transform_observables(decoded.predictions, T)
+        batch_kept, batch_errors = count_decoded_batch(
             obs_filtered=obs_t_kept,
-            pred_packed=pred_t_packed,
+            result=DecodeResult(pred_t, decoded.converged),
             post_select_corrected_observable_indices=None,
             target_observable_indices=target_indices,
-            flags=getattr(compiled, "last_flags", None),
             on_decode_failure=decoder_config.on_decode_failure,
         )
         kept_shots += batch_kept

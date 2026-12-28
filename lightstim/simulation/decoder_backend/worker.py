@@ -1,14 +1,13 @@
 """Parallel circuit sampling, post-selection, and CPU/GPU decoding."""
 
 import os
-from multiprocessing import Manager
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
-import numpy as np
 import stim
 
 from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
+from .core import DecoderContext, compile_decoder
 
 
 def _decode_worker_cpu(
@@ -50,7 +49,7 @@ def _decode_worker_cpu(
     sampled and decoded, so progress reporting reflects finished — not merely
     reserved — work. At termination the two are equal.
     """
-    from ._accounting import count_batch
+    from ._accounting import count_decoded_batch
     from .registry import get_decoder
     from .post_select import apply_post_selection
 
@@ -58,12 +57,8 @@ def _decode_worker_cpu(
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
 
     decoder = get_decoder(decoder_name, backend=decoder_backend, **decoder_params)
-    dem = circuit.detector_error_model(
-        decompose_errors=getattr(decoder, "decompose_errors", False) or allow_gauge_detectors,
-        allow_gauge_detectors=allow_gauge_detectors,
-        ignore_decomposition_failures=allow_gauge_detectors,
-    )
-    compiled = decoder.compile_decoder_for_dem(dem=dem)
+    context = DecoderContext(circuit, allow_gauge_detectors=allow_gauge_detectors)
+    compiled = compile_decoder(decoder, context)
     soft_filter = (
         soft_postselection.compile(circuit, allow_gauge_detectors=allow_gauge_detectors)
         if soft_postselection is not None else None
@@ -99,19 +94,12 @@ def _decode_worker_cpu(
                         completed_counter.value += shots_to_take
                 continue
 
-            # sinter.Decoder expects little-endian bit packing.
-            det_packed = np.packbits(det_filtered, axis=1, bitorder="little")
-            pred_packed = compiled.decode_shots_bit_packed(
-                bit_packed_detection_event_data=det_packed,
-            )
-
-            batch_kept, batch_errors = count_batch(
+            batch_kept, batch_errors = count_decoded_batch(
                 obs_filtered=obs_filtered,
-                pred_packed=pred_packed,
+                result=compiled.decode_batch(det_filtered),
                 post_select_corrected_observable_indices=post_select_corrected_observable_indices,
                 target_observable_indices=target_observable_indices,
                 observable_failure_mode=observable_failure_mode,
-                flags=getattr(compiled, "last_flags", None),
                 on_decode_failure=on_decode_failure,
             )
             with lock:

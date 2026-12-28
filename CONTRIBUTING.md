@@ -101,14 +101,11 @@ If you change the **JSON output shape** (e.g. add a new field to
 
 ## 5. Adding a new decoder
 
-Decoders plug into `lightstim/simulation/decoder_backend/` via the
-registry pattern. Every decoder is a `sinter.Decoder` subclass
-registered under `(name, backend)` via `register_decoder()`.
+Decoders register by name and backend under `lightstim/simulation/decoder_backend/`.
 
-1. Add `lightstim/simulation/decoder_backend/decoders/<your_decoder>.py`
-   with a `sinter.Decoder` subclass implementing
-   `compile_decoder_for_dem(*, dem) -> sinter.CompiledDecoder`. The
-   compiled decoder's `decode_shots_bit_packed` does the work.
+1. Implement `compile(context)` and return a batch solver that produces
+   `DecodeResult`. For a matrix-based plugin, subclass `ExternalDecoder`.
+   Existing Sinter plugins can still provide `compile_decoder_for_dem`.
 2. Call `register_decoder("<name>", YourDecoder, aliases=[...],
    backend="cpu"|"gpu"|"fpga")` at module bottom so it's discoverable
    via `DecoderConfig(name="<name>", backend="...")`.

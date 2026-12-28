@@ -40,7 +40,7 @@ def get_decoder(
         **params: Decoder-specific parameters.
 
     Returns:
-        Decoder instance implementing sinter.Decoder interface.
+        A native LightStim decoder or a Sinter-compatible plugin.
     """
     from . import decoders  # noqa: F401 — registration happens on import
 
