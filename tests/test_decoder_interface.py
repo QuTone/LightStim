@@ -265,6 +265,24 @@ def test_partial_decomposition_recovers_exact_priors_and_preserves_options(gauge
     assert custom.dem != joint.dem and custom.dem.num_errors == override.num_errors
 
 
+def test_chain_retries_original_rows_when_a_stage_uses_input_as_scratch(monkeypatch):
+    class InPlace(Echo):
+        def decode_batch(self, syndromes):
+            converged = syndromes[:, 0] == 0
+            syndromes.fill(0)
+            return DecodeResult(syndromes, converged)
+
+    monkeypatch.setitem(registry._decoder_registry, "in-place", {"cpu": InPlace})
+    monkeypatch.setitem(registry._decoder_registry, "echo-legacy", {"cpu": Legacy})
+    context = DecoderContext(dem=stim.DetectorErrorModel("error(0.1) D0 L0"))
+    chain = get_decoder("chain", stages=["in-place", "echo-legacy"])
+    rows = np.array([[1], [0], [1]], dtype=np.uint8)
+    result = compile_decoder(chain, context).decode_batch(rows)
+    assert result.stage_attempts == (3, 2)
+    assert result.predictions.ravel().tolist() == [1, 0, 1]
+    assert rows.ravel().tolist() == [1, 0, 1]
+
+
 def test_chain_validates_input_once_and_checks_each_stage(monkeypatch):
     from lightstim.simulation.decoder_backend import core
 

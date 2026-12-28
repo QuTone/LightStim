@@ -102,8 +102,9 @@ class _CompiledChain:
             if not pending.size:
                 break
             attempts[k] = len(pending)
-            # Selecting pending rows preserves the validated binary input contract.
-            rows = syndromes if k == 0 else syndromes[pending]
+            # A stage may overwrite its input. Keep the original rows for retries.
+            # Advanced indexing already makes a copy after the first stage.
+            rows = syndromes.copy() if k == 0 else syndromes[pending]
             result = _checked_result(stage.decode_batch(rows), len(rows), self.num_observables)
             predictions[pending] = result.predictions
             if result.converged is None:
