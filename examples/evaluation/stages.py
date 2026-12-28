@@ -15,6 +15,7 @@ import pymatching
 import stim
 
 from lightstim import Evaluation
+from lightstim.evaluation import DecisionStage
 from lightstim.noise import NoiseConfig
 from lightstim.protocols import tg_distillation
 from lightstim.protocols.memory import MemoryExperiment
@@ -39,67 +40,73 @@ def checked_circuit(experiment):
 
 def staged_memory():
     shots, seed, p = 100_000, 817, .01
+    names = ("round-1", "round-2", "live-boundary")
     circuit = checked_circuit(MemoryExperiment(
         qec_patch=RotatedSurfaceCode(distance=3), rounds=3, basis="Z", live_boundary=True,
         extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+        round_end_tags=names, postselect_groups=names,
         noise_model="circuit_level", noise_params=NoiseConfig(p_meas=p),
     ))
-    # These groups and times apply to this extraction schedule only.
-    stages = [(8, range(4)), (16, range(4, 12)), (24, range(12, 20))]
-    task = Evaluation(circuit, evaluation_mode="live", postselect_detectors=range(20))
+    task = Evaluation(circuit, evaluation_mode="live", stages=[DecisionStage(name) for name in names])
+    result = task.run(shots=shots, seed=seed, batch_size=shots)
+    summary = result.report()["metrics"]
+
+    schedule = dict(until="live-boundary", active_qubits=17, result=result)
+    late = task.estimate_resources(**schedule)
+    early = task.estimate_resources(**schedule, stop_on_rejection="immediate")
+    assert math.isclose(early.acceptance_rate, late.acceptance_rate)
+    expected_ticks = 8 * sum(row.entered for row in result.stages) / result.metrics.accepted
+    assert math.isclose(early.per_output.ticks, expected_ticks)
+    assert math.isclose(early.per_output.qubit_ticks, 17 * expected_ticks)
+    assert math.isclose(late.per_output.ticks, 24 / result.metrics.acceptance_rate)
+
+    rows = replay_memory(task, result, p)
+    return dict(shots=shots, seed=seed, stages=rows, errors=summary["errors"],
+                conditional_ler=summary["logical_error_rate"], ler_interval_95=summary["ler_interval_95"],
+                early_per_delivery=asdict(early.per_output), late_per_delivery=asdict(late.per_output))
+
+
+def replay_memory(task, result, p):
+    """Cross-check the tags and reported rates against this specific extraction schedule."""
+    circuit = task.circuit
+    shots = result.metrics.shots
     index = task.inspect()
     assert index.observable_records == {0: (24, 25, 26)}
     assert task.available_detector_indices == tuple(range(20))
+    second = index.resolve_boundary("round-2")
     assert index.audit(detector_indices=[19], observable_indices=[],
-                       available_records=range(16)).status == "violation"
+                       available_records=range(second.available_measurements)).status == "violation"
 
-    records_at_tick = {}
-    records = ticks = 0
-    for op in circuit.flattened():
-        records += op.num_measurements
-        if op.name == "TICK":
-            ticks += 1
-            records_at_tick[ticks] = records
-
-    det, obs = circuit.compile_detector_sampler(seed=seed).sample(shots, separate_observables=True)
+    det, obs = circuit.compile_detector_sampler(seed=result.seed).sample(shots, separate_observables=True)
     keep = np.ones(shots, dtype=bool)
     rows = []
-    for k, (end, group) in enumerate(stages, start=1):
-        visible = range(records_at_tick[end])
-        assert index.audit(detector_indices=group, observable_indices=[],
-                           available_records=visible).status == "ok"
+    groups = (range(4), range(4, 12), range(12, 20))
+    for k, (row, group) in enumerate(zip(result.stages, groups, strict=True), start=1):
+        boundary = index.resolve_boundary(row.decision_tick)
+        assert boundary.end_tick == boundary.available_measurements == 8 * k
+        assert index.detector_groups[row.decision_tick] == tuple(group)
         entered = int(keep.sum())
         passed = ~det[:, group].any(axis=1)
         keep &= passed
         survived = int(keep.sum())
-        assert 0 < survived <= entered
+        assert row.entered == entered and row.hard_passed == row.passed == survived
+        assert row.conditional_rate == survived / entered and row.cumulative_rate == survived / shots
         # Four fixed checks must never flip. For each of four other checks
         # the readout faults have to be identical across all k rounds.
         expected = (1 - p)**(4*k) * ((1 - p)**k + p**k)**4
         assert abs(survived / shots - expected) < 6 * math.sqrt(expected * (1 - expected) / shots)
-        rows.append(dict(end_tick=end, entered=entered, passed=survived,
-                         conditional=survived / entered, cumulative=survived / shots,
+        rows.append(dict(tag=row.decision_tick, end_tick=boundary.end_tick, entered=row.entered, passed=row.passed,
+                         conditional=row.conditional_rate, cumulative=row.cumulative_rate,
                          marginal=float(passed.mean())))
 
     # Final recovery can use the four additional detectors after delivery.
     model = circuit.detector_error_model(decompose_errors=True)
     prediction = pymatching.Matching.from_detector_error_model(model).decode_batch(det)
     failed = prediction[:, 0] != obs[:, 0]
-    result = task.run(shots=shots, seed=seed, batch_size=shots)
     metrics = result.metrics
     assert metrics.accepted == metrics.scored == rows[-1]["passed"]
     assert metrics.errors == int(failed[keep].sum())
-
-    schedule = dict(until="live_boundary", active_qubits=17)
-    early = task.estimate_resources(
-        **schedule, stage_acceptance=[(r["end_tick"], r["conditional"]) for r in rows],
-    )
-    late = task.estimate_resources(**schedule, acceptance_rate=metrics.acceptance_rate)
-    assert math.isclose(early.acceptance_rate, late.acceptance_rate)
-    assert math.isclose(early.per_output.ticks, 8 * sum(r["entered"] for r in rows) / metrics.accepted)
-    return dict(shots=shots, seed=seed, stages=rows, errors=metrics.errors,
-                conditional_ler=metrics.logical_error_rate,
-                early_per_delivery=asdict(early.per_output), late_per_delivery=asdict(late.per_output))
+    return rows
 
 
 def injection_faults():

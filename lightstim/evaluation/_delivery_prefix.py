@@ -1,40 +1,51 @@
-"""Locate an existing delivery TICK without expanding repeated operations."""
+"""Resolve a TICK reference and cut a delivery prefix without expanding repeats."""
+
+from collections.abc import Iterable
 
 import stim
 
 from ._intent import _index
 
 
-def resolve_delivery_tick(circuit: stim.Circuit, tick: str | int) -> int:
-    """Return the zero-based TICK index in execution order."""
+def resolve_tick_reference(
+    tick: str | int, num_ticks: int, named: Iterable[tuple[str, int, bool]], *, field: str,
+) -> int:
+    """Resolve against (tag, index, repeated) entries from a circuit or record index."""
     if _index(tick):
-        if tick >= circuit.num_ticks:
-            raise ValueError("delivery_tick is outside the expanded circuit's TICK range")
+        if tick >= num_ticks:
+            raise ValueError(f"{field} is outside the expanded circuit's TICK range")
         return int(tick)
     if not isinstance(tick, str) or not tick.strip():
-        raise ValueError("delivery_tick must be a nonnegative index or a nonempty tag")
+        raise ValueError(f"{field} must be a nonnegative index or a nonempty tag")
 
     found = None
-    error = f"delivery_tick must identify exactly one TICK[{tick}]"
-
-    def scan(block, offset, repeated):
-        nonlocal found
-        for op in block:
-            if isinstance(op, stim.CircuitRepeatBlock):
-                body = op.body_copy()
-                scan(body, offset, repeated or op.repeat_count > 1)
-                offset += op.repeat_count * body.num_ticks
-            elif op.name == "TICK":
-                if op.tag == tick:
-                    if repeated or found is not None:
-                        raise ValueError(error)
-                    found = offset
-                offset += 1
-
-    scan(circuit, 0, False)
+    error = f"{field} must identify exactly one TICK[{tick}]"
+    for tag, index, repeated in named:
+        if tag == tick:
+            if repeated or found is not None:
+                raise ValueError(error)
+            found = index
     if found is None:
         raise ValueError(error)
     return found
+
+
+def _named_ticks(block, offset=0, repeated=False):
+    """Visit each instruction once, marking tags that cannot be unique."""
+    for op in block:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            body = op.body_copy()
+            yield from _named_ticks(body, offset, repeated or op.repeat_count > 1)
+            offset += op.repeat_count * body.num_ticks
+        elif op.name == "TICK":
+            if op.tag:
+                yield op.tag, offset, repeated
+            offset += 1
+
+
+def resolve_delivery_tick(circuit: stim.Circuit, tick: str | int) -> int:
+    """Return the zero-based TICK index in execution order."""
+    return resolve_tick_reference(tick, circuit.num_ticks, _named_ticks(circuit), field="delivery_tick")
 
 
 def delivery_prefix(circuit: stim.Circuit, tick: str | int) -> tuple[stim.Circuit, str]:

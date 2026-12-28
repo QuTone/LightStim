@@ -9,6 +9,7 @@ from typing import Dict, Optional, Sequence, Tuple
 import numpy as np
 import stim
 
+from .._postselection_tags import is_postselect_detector_tag
 from .tableau import PauliTableau
 from .tracker_algebra import (
     Rows, ClosureRows, ReadoutClosures, RecordDependencies,
@@ -82,7 +83,7 @@ class _ReadoutParities:
                 mask = _parity_mask(cursor + target.value for target in op.targets_copy()
                                     if target.is_measurement_record_target)
                 if op.name == "DETECTOR":
-                    self.add(mask, observable=False, postselected=op.tag == POST_SELECT_TAG)
+                    self.add(mask, observable=False, postselected=is_postselect_detector_tag(op.tag))
                 else:
                     index = int(op.gate_args_copy()[0])
                     observables[index] = observables.get(index, 0) ^ mask

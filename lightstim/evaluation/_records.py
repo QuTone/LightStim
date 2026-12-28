@@ -1,14 +1,18 @@
 """Direct measurement-record dependencies of hard postselection checks."""
 
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from bisect import bisect_left
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from numbers import Integral
+from types import MappingProxyType
 from typing import Literal
 
 import stim
 
+from lightstim._postselection_tags import POST_SELECT_TAG, detector_group
 from lightstim.ir import LIVE_BOUNDARY_TAG
-from lightstim.simulation.decoder_backend.post_select import DEFAULT_POST_SELECT_TAG
+
+from ._delivery_prefix import resolve_tick_reference
 
 
 @dataclass(frozen=True)
@@ -31,9 +35,31 @@ class AcceptanceAudit:
     violations: tuple[RecordViolation, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class BoundaryInfo:
+    """One TICK in execution order, before any records of the next layer.
+
+    available_measurements counts records produced through this separator.
+    Controller latency or a restricted readout may further limit visibility.
+    """
+
+    tag: str
+    tick: int
+    available_measurements: int
+
+    @property
+    def end_tick(self) -> int:
+        """Cumulative completed layers, as used by stage_acceptance."""
+        return self.tick + 1
+
+
 @dataclass(frozen=True)
 class RecordIndex:
-    """Zero-based record IDs with repeated parity terms cancelled."""
+    """Record dependencies and named TICKs in expanded execution order.
+
+    Repeated parity terms cancel. Each occurrence of a named TICK is
+    listed in boundaries, even if the name alone would be ambiguous.
+    """
 
     num_measurements: int
     detector_records: tuple[tuple[int, ...], ...]
@@ -42,6 +68,23 @@ class RecordIndex:
     measurement_gates: tuple[str, ...]
     live_boundary: int | None
     tagged_observables: tuple[int, ...] = ()
+    boundaries: tuple[BoundaryInfo, ...] = ()
+    _tick_measurements: tuple[int, ...] = field(default=(), repr=False)
+    _groups: tuple[tuple[str, tuple[int, ...]], ...] = field(default=(), repr=False)
+
+    @property
+    def detector_groups(self) -> Mapping[str, tuple[int, ...]]:
+        """Map each DETECTOR[post-select:<name>] group name to its detector IDs."""
+        return MappingProxyType(dict(self._groups))
+
+    def resolve_boundary(self, tick: str | int) -> BoundaryInfo:
+        """Resolve a unique tag or a zero-based TICK index, including untagged TICKs."""
+        named = ((b.tag, b.tick, False) for b in self.boundaries)
+        i = resolve_tick_reference(tick, len(self._tick_measurements), named, field="Boundary")
+        pos = bisect_left(self.boundaries, i, key=lambda b: b.tick)
+        if pos < len(self.boundaries) and self.boundaries[pos].tick == i:
+            return self.boundaries[pos]
+        return BoundaryInfo("", i, self._tick_measurements[i])
 
     def available_records(
         self,
@@ -179,6 +222,9 @@ def analyze_records(
     tagged = []
     tagged_observables = set()
     live_boundary = None
+    tick_measurements = []
+    boundaries = []
+    groups = {}
 
     def visit(block):
         nonlocal live_boundary
@@ -190,13 +236,18 @@ def analyze_records(
                 continue
 
             cursor = len(measurement_gates)
-            if op.name == "TICK" and op.tag == LIVE_BOUNDARY_TAG:
-                if live_boundary is not None:
-                    raise ValueError(
-                        f"Multiple TICK[{LIVE_BOUNDARY_TAG}] markers after expanding REPEAT. "
-                        "Specify a single live boundary."
-                    )
-                live_boundary = cursor
+            if op.name == "TICK":
+                if op.tag == LIVE_BOUNDARY_TAG:
+                    if live_boundary is not None:
+                        raise ValueError(
+                            f"Multiple TICK[{LIVE_BOUNDARY_TAG}] markers after expanding REPEAT. "
+                            "Specify a single live boundary."
+                        )
+                    live_boundary = cursor
+                if op.tag:
+                    boundaries.append(BoundaryInfo(op.tag, len(tick_measurements), cursor))
+                tick_measurements.append(cursor)
+                continue
             parity = set()
             for target in op.targets_copy():
                 if target.is_measurement_record_target:
@@ -208,12 +259,15 @@ def analyze_records(
                     raise ValueError(f"{op.name} requires measurement record targets for this audit")
 
             if op.name == "DETECTOR":
-                if op.tag == DEFAULT_POST_SELECT_TAG:
+                group = detector_group(op.tag)
+                if group is not None:
+                    groups.setdefault(group, []).append(len(detectors))
+                if op.tag == POST_SELECT_TAG or group is not None:
                     tagged.append(len(detectors))
                 detectors.append(tuple(sorted(parity)))
             elif op.name == "OBSERVABLE_INCLUDE":
                 index = int(op.gate_args_copy()[0])
-                if op.tag == DEFAULT_POST_SELECT_TAG:
+                if op.tag == POST_SELECT_TAG:
                     tagged_observables.add(index)
                 observables.setdefault(index, set()).symmetric_difference_update(parity)
             if op.num_measurements:
@@ -224,4 +278,6 @@ def analyze_records(
         len(measurement_gates), tuple(detectors),
         {k: tuple(sorted(v)) for k, v in observables.items()}, tuple(tagged),
         tuple(measurement_gates), live_boundary, tuple(sorted(tagged_observables)),
+        tuple(boundaries), tuple(tick_measurements),
+        tuple((name, tuple(ids)) for name, ids in groups.items()),
     )

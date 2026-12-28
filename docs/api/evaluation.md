@@ -147,7 +147,7 @@ PyMatching decode.
 The second policy discarded about one attempt in three. Its lower conditional
 error rate came with a higher expected cost per accepted block. The cost
 assumes 17 allocated qubits for 24 ticks per attempt and independent retries.
-`estimate_resources(until="live_boundary", ...)` divides 408 qubit-ticks by
+`estimate_resources(until="live-boundary", ...)` divides 408 qubit-ticks by
 the estimated acceptance probability. This excludes the diagnostic readout
 and any extra time for classical processing.
 
@@ -451,7 +451,10 @@ Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
 indices. For each of `postselect_detectors` and `postselect_observables`,
 omitting the argument, passing `None` or passing `"tagged"` reads the
 corresponding `DETECTOR[post-select]` or `OBSERVABLE_INCLUDE[post-select]`
-tags. Without matching tags the selection is empty. An explicit list
+tags. The default detector selection includes all named groups such as
+`DETECTOR[post-select:prep]`. Use `postselect_detectors="prep"` or
+`--postselect-detectors prep` to select just that group in one decision.
+Without matching tags the default selection is empty. An explicit list
 replaces that kind of selection and `[]` clears it. In the CLI, the
 string `none` means `[]`. For a file without a marker, supply
 `available_measurements` when you know the number of records available at
@@ -544,26 +547,94 @@ fault-distance bound.
 ## 3. Account for stages and occupied qubits
 
 Save [stages.py](../../examples/evaluation/stages.py) alongside the other
-examples and run `python -I stages.py` with the core installation. It uses
-the existing APIs and prints JSON. Its three examples deliberately ask
-different questions about success.
+examples and run `python -I stages.py` with the core installation. It
+prints JSON for a memory, two changes of patch size and a distillation
+circuit.
+
+### Name decisions and detector groups
+
+Give each round a deadline and a detector group. Here the two names
+match, so `DecisionStage("round-1")` checks the detectors tagged
+`DETECTOR[post-select:round-1]` at `TICK[round-1]`. This memory uses
+independent 1% readout flips.
+
+```python
+from lightstim import Evaluation
+from lightstim.evaluation import DecisionStage
+from lightstim.noise import NoiseConfig
+from lightstim.protocols.memory import MemoryExperiment
+from lightstim.qec_code.surface_code.rotated import (
+    RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
+)
+
+names = ("round-1", "round-2", "live-boundary")
+staged = MemoryExperiment(
+    qec_patch=RotatedSurfaceCode(distance=3),
+    extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+    basis="Z", rounds=3, live_boundary=True,
+    round_end_tags=names, postselect_groups=names,
+    noise_model="circuit_level", noise_params=NoiseConfig(p_meas=0.01),
+).build()
+task = Evaluation(staged, evaluation_mode="live",
+                  stages=[DecisionStage(name) for name in names])
+index = task.inspect()
+print(index.boundaries, index.detector_groups)
+result = task.run(shots=100_000, seed=817, batch_size=100_000)
+for row in result.stages:
+    print(row.decision_tick, row.entered, row.passed, row.conditional_rate)
+print(result.report()["metrics"])
+```
+
+`index.boundaries` lists named TICKs in execution order. Each `BoundaryInfo`
+has a `tag`, zero-based `tick` and the number of measurements produced by
+then (`available_measurements`). For example, `index.resolve_boundary("round-2")`
+finds TICK index 15, which closes layer 16 (`end_tick`). The tag must
+be unique after expanding REPEAT. A numeric index also works for
+untagged or repeated separators. Use `index.detector_groups` to find
+the detector IDs in each named group.
+
+With a native builder, `mark_boundary("prep")` labels an existing trailing
+TICK. `mark_live_boundary()` still names it `"live-boundary"`. Standard
+`apply_syndrome_extraction` calls also accept `end_tag` and
+`postselect_group`. Keep the existing separators when annotating a
+Stim file. Adding an empty TICK can add an idle noise layer.
+
+The builder reserves `end`, `delivery` and `live_boundary` for resource
+selectors and `=` for the decision syntax. Avoid `all`, `tagged`, `none`
+and integer lists as detector group names. For an imported circuit with
+such names, pass the tick index from `index.resolve_boundary(tag).tick`
+and the detector IDs from `index.detector_groups[name]` explicitly.
+
+Use `DecisionStage("prepared", postselect_detectors="checks")` if the
+two names differ. For an ungrouped selection supply explicit IDs to the
+stage. Include every tagged detector, use each detector at most once
+and list stages in increasing time order. Leave the task-level
+`postselect_detectors` unset. Raw observable filters and optional gap
+rejection apply at the last decision. Each row records `hard_passed`
+before gap rejection and `passed` after it.
+In live mode each decision must occur by the live marker and the declared
+logical delivery tick, when present, even if all its records arrived earlier.
+
+For an annotated file, repeat `--decision-stage` with `verify` or `run`
+in circuit order. For this example use `--decision-stage round-1
+--decision-stage round-2 --decision-stage live-boundary`. Use
+`--decision-stage prepared=checks` for different names.
 
 ### When can a rejected attempt stop?
 
-Use a three-round Z memory with independent 1% readout flips. Require
-quiet checks on D0–D3 after round one, D4–D11 after round two and D12–D19
-after round three. Audit each group against the records available at
-that decision. D19 would be late at tick 16. D20–D23 use the final
-readout and are available for recovery after the delivery decision.
+For this schedule the groups resolve to D0–D3, D4–D11 and D12–D19.
+Live verification checks each group against the records available at
+its decision. D19 would be late at `round-2`. D20–D23 use the final
+readout and are available for recovery after delivery.
 
 One run with Stim 1.16.0, PyMatching 2.4.0 and seed 817 produced these
 counts. Exact sample counts can vary across machines and versions.
 
-| End tick | Entered | Passed | Passed / entered | Passed / attempts |
-| ---: | ---: | ---: | ---: | ---: |
-| 8 | 100,000 | 96,161 | 96.16% | 96.16% |
-| 16 | 96,161 | 85,249 | 88.65% | 85.25% |
-| 24 | 85,249 | 78,613 | 92.22% | 78.61% |
+| Decision | Completed layers | Entered | Passed | Passed / entered | Passed / attempts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| round-1 | 8 | 100,000 | 96,161 | 96.16% | 96.16% |
+| round-2 | 16 | 96,161 | 85,249 | 88.65% | 85.25% |
+| live-boundary | 24 | 85,249 | 78,613 | 92.22% | 78.61% |
 
 The last group alone passed on 85.22% of all attempts. Its conditional
 pass rate was 92.22% among attempts still in the protocol. Earlier
@@ -572,18 +643,30 @@ checks share measurement records with later ones. Multiplying the
 independent checks. A stage with no entrants has an undefined pass rate.
 
 There were 134 logical errors among 78,613 deliveries with a final
-prediction. This gives a conditional logical error rate of 0.1705%.
+prediction. This gives a conditional logical error rate of 0.1705%
+with a nominal 95% Wilson interval of 0.1440% to 0.2018% for independent
+attempts and fixed sample size. `result.report()` combines metrics,
+`result.details` (stage counts and verification) and `result.provenance`
+(input digest, sampler, decoder and run settings) from the existing run.
 If some delivered outputs have no prediction, report the number missing
 and divide by the number with a logical outcome.
 
-The sampler completes every shot. For a controller able to reject
-immediately at these ticks, model a fresh independent attempt after
-each rejection. Supply `estimate_resources(stage_acceptance=...)` with
-**cumulative** end ticks and **conditional** pass rates. Count every
-stage that starts, even when that stage fails. With eight ticks per
-stage, the mean cost per delivery is
+The sampler completes every shot. Compare two resource models using
+the same staged live result. The default `stop_on_rejection="end"`
+charges the whole path to the cutoff on every attempt. `"immediate"`
+assumes a controller can stop at any failed decision and start afresh.
+
+```python
+schedule = dict(until="live-boundary", active_qubits=17, result=result)
+late = task.estimate_resources(**schedule)
+early = task.estimate_resources(**schedule, stop_on_rejection="immediate")
+print(early.per_output, late.per_output)
+```
+
+Count every stage that starts, even when it fails. With eight ticks per
+stage the mean cost per delivery with immediate rejection is
 `8 × (100000 + 96161 + 85249) / 78613 = 28.64` ticks. Waiting until
-tick 24 to test all checks costs `24 × 100000 / 78613 = 30.53` ticks.
+the last decision costs `24 × 100000 / 78613 = 30.53` ticks.
 Both estimates exclude diagnostic readout, controller delay and reset
 overhead between attempts. If work continues while a decision is
 pending, charge it until the resources can actually be released.
@@ -595,6 +678,16 @@ its probability of being reached and divide the sum by total acceptance.
 This applies to a single serial path with full restart. A buffered
 factory or a retry that preserves intermediate states needs its own
 accounting of consumed inputs, waiting and retries.
+
+`until` defaults to the end of the circuit. It also accepts a unique
+TICK tag, a zero-based TICK index or `"delivery"` to use a declared
+logical delivery tick. The alias `"live_boundary"` requires a
+`TICK[live-boundary]` marker. For manual estimates without a result,
+supply `acceptance_rate` or `stage_acceptance` pairs of **cumulative
+completed layers** and **conditional pass probabilities** through the
+cutoff. With `python -m lightstim.evaluation resources` use `--until TAG`
+or `--until-tick INDEX`, `--active-qubits` and optionally
+`--acceptance-rate` or repeated `--stage-acceptance END=RATE`.
 
 ### How many qubits were occupied?
 
@@ -612,11 +705,12 @@ transition layer, with the output patch held through readout.
 
 Supply `active_qubits` as the number of allocated qubits in each layer,
 including idle data and reserved ancillas. A gate count misses idle
-allocations. The largest qubit ID cannot determine a lifetime. With
-unequal durations, supply `seconds_per_tick` and sum qubits times
-duration layer by layer. A constant peak is appropriate when those
-resources really are reserved throughout. The example declares the
-allocation policy explicitly.
+allocations. The largest qubit ID cannot determine a lifetime. Use the
+peak throughout only if those qubits stay reserved for the full run.
+The estimates use ticks and qubit-ticks. Physical durations require a
+separate hardware model or compiler that accounts for movement, parallel
+operations and feedback. Recheck the decision boundaries, allocations
+and noise model if compilation changes the schedule.
 
 ### Which failures survive distillation?
 
