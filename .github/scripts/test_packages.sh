@@ -50,6 +50,7 @@ for minor in 11 12 13; do
     LIGHTSTIM_PAULI_BACKEND=reference LIGHTSTIM_TRACKER_BACKEND=reference memory
     LIGHTSTIM_PAULI_BACKEND=native LIGHTSTIM_TRACKER_BACKEND=persistent memory
     if [[ "$minor" == 12 ]]; then
+        "$python" -I "$root/examples/evaluation/stages.py"
         "$python" -m pip install "${wheel[0]}[clifft]"
         "$python" -m pip check
         true_t

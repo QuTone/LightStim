@@ -1,4 +1,4 @@
-# Evaluate a memory and an encoded T state
+# Evaluate a memory, an encoded T state and a staged protocol
 
 Which measurements can you use to accept a block **before** final readout?
 How much does rejecting uncertain shots cost? Start with the
@@ -7,9 +7,12 @@ the optional [color code injection](../../examples/evaluation/true_t.py) to
 see how all detectors can stay quiet while the delivered state is orthogonal
 to its target.
 
+For conditional pass rates, serial retries and changes to the allocated
+patch, see [Account for stages and occupied qubits](#3-account-for-stages-and-occupied-qubits).
+
 ## Run from a clean environment
 
-Save the two linked Python files as `memory.py` and `true_t.py` in an empty
+Save the first two examples as `memory.py` and `true_t.py` in an empty
 directory. Use the files from the same release as the installed library.
 You can also copy them from `examples/evaluation/` in the source distribution.
 The scripts run independently, outside any checkout.
@@ -537,3 +540,100 @@ specified fault locations. A different schedule needs its own record mapping,
 frame and logical representatives. The example performs no proxy decoding
 and establishes neither a general non-Clifford verification procedure nor a
 fault-distance bound.
+
+## 3. Account for stages and occupied qubits
+
+Save [stages.py](../../examples/evaluation/stages.py) alongside the other
+examples and run `python -I stages.py` with the core installation. It uses
+the existing APIs and prints JSON. Its three examples deliberately ask
+different questions about success.
+
+### When can a rejected attempt stop?
+
+Use a three-round Z memory with independent 1% readout flips. Require
+quiet checks on D0–D3 after round one, D4–D11 after round two and D12–D19
+after round three. Audit each group against the records available at
+that decision. D19 would be late at tick 16. D20–D23 use the final
+readout and are available for recovery after the delivery decision.
+
+One run with Stim 1.16.0, PyMatching 2.4.0 and seed 817 produced these
+counts. Exact sample counts can vary across machines and versions.
+
+| End tick | Entered | Passed | Passed / entered | Passed / attempts |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 100,000 | 96,161 | 96.16% | 96.16% |
+| 16 | 96,161 | 85,249 | 88.65% | 85.25% |
+| 24 | 85,249 | 78,613 | 92.22% | 78.61% |
+
+The last group alone passed on 85.22% of all attempts. Its conditional
+pass rate was 92.22% among attempts still in the protocol. Earlier
+checks share measurement records with later ones. Multiplying the
+**conditional** rates gives the final acceptance without assuming
+independent checks. A stage with no entrants has an undefined pass rate.
+
+There were 134 logical errors among 78,613 deliveries with a final
+prediction. This gives a conditional logical error rate of 0.1705%.
+If some delivered outputs have no prediction, report the number missing
+and divide by the number with a logical outcome.
+
+The sampler completes every shot. For a controller able to reject
+immediately at these ticks, model a fresh independent attempt after
+each rejection. Supply `estimate_resources(stage_acceptance=...)` with
+**cumulative** end ticks and **conditional** pass rates. Count every
+stage that starts, even when that stage fails. With eight ticks per
+stage, the mean cost per delivery is
+`8 × (100000 + 96161 + 85249) / 78613 = 28.64` ticks. Waiting until
+tick 24 to test all checks costs `24 × 100000 / 78613 = 30.53` ticks.
+Both estimates exclude diagnostic readout, controller delay and reset
+overhead between attempts. If work continues while a decision is
+pending, charge it until the resources can actually be released.
+
+For a stage i costing Cᵢ with conditional pass probability pᵢ, its
+contribution per delivery is Cᵢ divided by the product of pᵢ and all
+**later** pass probabilities. Equivalently, weight each stage cost by
+its probability of being reached and divide the sum by total acceptance.
+This applies to a single serial path with full restart. A buffered
+factory or a retry that preserves intermediate states needs its own
+accounting of consumed inputs, waiting and retries.
+
+### How many qubits were occupied?
+
+The rotated surface code examples grow from distance 3 to 5 and shrink
+from 5 to 3. Each runs two extraction rounds at the source distance and
+two at the target distance. Growth includes the projection in the first
+target round. In these schedules 32 TICK separators and a final readout layer
+cost 33 ticks. Assume the larger patch stays allocated through the
+transition layer, with the output patch held through readout.
+
+| Schedule | Occupied qubit-ticks | Peak reserved for the full run |
+| --- | ---: | ---: |
+| Grow | 17 × 16 + 49 × 17 = 1,105 | 49 × 33 = 1,617 |
+| Shrink | 49 × 17 + 17 × 16 = 1,105 | 49 × 33 = 1,617 |
+
+Supply `active_qubits` as the number of allocated qubits in each layer,
+including idle data and reserved ancillas. A gate count misses idle
+allocations. The largest qubit ID cannot determine a lifetime. With
+unequal durations, supply `seconds_per_tick` and sum qubits times
+duration layer by layer. A constant peak is appropriate when those
+resources really are reserved throughout. The example declares the
+allocation policy explicitly.
+
+### Which failures survive distillation?
+
+The transversal 7-to-1 Y-state example uses seven independent injection
+sites, each with Z fault probability p, no other noise and no recovery.
+It checks the observable basis, selects raw L1–L3 and tests L0. All
+detectors can stay quiet while one fault flips L0. The outer checks
+reject all single and double faults, so the first **accepted** error
+requires three. Enumerating all 128 configurations gives, with q = 1 − p,
+
+- acceptance probability q⁷ + 7p³q⁴ + 7p⁴q³ + p⁷,
+- probability of acceptance and error 7p³q⁴ + p⁷,
+- conditional error probability equal to the second divided by the first.
+
+At p = 0.01 the conditional error probability is about 7.21 × 10⁻⁶.
+These results apply to the injection-only model and this diagnostic
+selection. The lattice-surgery variant checks corrected observables.
+Changing a test from raw to corrected can change which shots survive.
+Before claiming live yield, audit when the records **and** any predictions
+needed for that test are available.
