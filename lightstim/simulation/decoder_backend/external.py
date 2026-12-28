@@ -37,12 +37,12 @@ Example::
 from __future__ import annotations
 
 from copy import copy, deepcopy
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import stim
 
-from .core import CompiledDecoder, DecodeResult, DecoderContext, _bits
+from .core import CompiledDecoder, DecoderContext, DecodeResult, _bits
 from .sinter_adapter import SinterCompatibleDecoder
 
 # Permitted values for ``ExternalDecoder.output_type``.
@@ -64,7 +64,7 @@ class ExternalDecoder(SinterCompatibleDecoder):
 
     # Subclasses MUST set this; left None so a forgotten declaration fails loudly
     # rather than silently decoding on the wrong axis.
-    output_type: Optional[str] = None
+    output_type: str | None = None
 
     def __init__(self, **params: Any) -> None:
         # Stored as primitives so the instance is picklable across workers.
@@ -92,7 +92,7 @@ class ExternalDecoder(SinterCompatibleDecoder):
 
     def decode_batch(
         self, syndromes: np.ndarray
-    ) -> tuple[np.ndarray, Optional[np.ndarray]]:
+    ) -> tuple[np.ndarray, np.ndarray | None]:
         """Decode a batch of syndromes.
 
         Args:
@@ -110,7 +110,7 @@ class ExternalDecoder(SinterCompatibleDecoder):
 
     def decode_single(
         self, syndrome: np.ndarray
-    ) -> tuple[np.ndarray, Optional[bool]]:
+    ) -> tuple[np.ndarray, bool | None]:
         """Decode one syndrome.
 
         Args:
@@ -172,6 +172,9 @@ class _ExternalCompiledDecoder:
 
     def decode_batch(self, syndromes: np.ndarray) -> DecodeResult:
         n = len(syndromes)
+        # Legacy hooks received fresh unpacked data. Some solvers use it as
+        # scratch space, so isolate it from the caller and later chain stages.
+        syndromes = syndromes.copy()
         if n == 0:
             values, flags = np.empty((0, self.width), np.uint8), None
         elif self.prefers_batch:
@@ -180,7 +183,8 @@ class _ExternalCompiledDecoder:
             rows, flags = [], np.ones(n, dtype=bool)
             for i, syndrome in enumerate(syndromes):
                 row, success = self.decoder.decode_single(syndrome)
-                rows.append(row)
+                # A native solver may reuse a single correction buffer.
+                rows.append(np.array(row, copy=True))
                 if success is not None:
                     flags[i] = success
             values = np.stack(rows)

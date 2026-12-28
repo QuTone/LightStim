@@ -56,15 +56,14 @@ server = [
     "uvicorn>=0.29.0",
 ]
 decoders = [
-    "stimbposd",                # BP+OSD
+    "ldpc>=3,<4",               # BP, BP+OSD, BP+LSD and Vibe
     "mwpf",                     # MWPF
     "frozendict",
     "frozenlist",
-    "relay-bp[stim]",           # Relay-BP
+    "relay-bp>=0.3",            # Matrix API, independent of beliefmatching
     # Tesseract (beam-search MLE). A prebuilt wheel may not match every CPU;
     # build it from source if it fails to import.
     "tesseract-decoder",
-    "ldpc>=2,<3",               # Plain BP and decoder adapters use the v2 API
     # The exact-MLE decoder (mle-ilp) uses the core scipy dependency.
 ]
 gpu = [

@@ -284,6 +284,8 @@
             "mwpf",
             "bposd",
             "ldpc-bp",
+            "bplsd",
+            "vibe",
             "relay-bp",
             "tesseract",
             "mle-ilp",

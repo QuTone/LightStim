@@ -150,11 +150,18 @@ shows a small circuit and CPU-MWPM decoding example.
 | `bposd` | `--backend gpu` (CUDA) | BB/HGP codes at scale |
 | `relay-bp` | CPU | Full-DEM Relay-BP decoding |
 | `ldpc-bp` | CPU | Plain BP baseline |
+| `bplsd` | CPU | BP with localized statistics decoding |
+| `vibe` | CPU | LDPC 3 ensemble decoding with automatic sector selection |
 | `tesseract` | CPU | Optional beam-search decoding |
 | `mle-ilp` | CPU | Exact reference decoding on small instances |
 
 SHYPS selects `bposd` on CPU by default. Install optional CPU decoders with
 `pip install -e '.[decoders]'` and GPU BP+OSD with `pip install -e '.[gpu]'`.
+
+CPU BP and BP+OSD default to double precision and fixed min-sum normalization of `0.875` with LDPC 3.
+The CPU preset records this in `decoder_params` to distinguish historical
+dynamic-scaling runs. Use a fresh output path when changing library versions.
+See the [parameter mappings](../../docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3).
 
 `mle-ilp` has an unlimited per-shot budget by default. For practical large-DEM
 runs, set `--mle-time-limit SECONDS` and choose an explicit

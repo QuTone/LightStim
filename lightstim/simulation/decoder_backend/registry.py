@@ -1,10 +1,10 @@
 """Decoder registry: name -> backend -> Decoder class."""
 from __future__ import annotations
 
-from typing import Any, Dict, Type
+from typing import Any
 
 # Registry: decoder_name -> { backend -> decoder_class }
-_decoder_registry: Dict[str, Dict[str, type]] = {}
+_decoder_registry: dict[str, dict[str, type]] = {}
 
 # Names registered as aliases (excluded from list_decoders output)
 _ALIASES: set = set()
@@ -12,7 +12,7 @@ _ALIASES: set = set()
 
 def register_decoder(
     name: str,
-    decoder_class: Type,
+    decoder_class: type,
     aliases: list[str] | None = None,
     backend: str = "cpu",
 ) -> None:
@@ -46,24 +46,16 @@ def get_decoder(
 
     name = name.lower()
 
-    if name in _decoder_registry:
-        by_backend = _decoder_registry[name]
-        cls = by_backend.get(backend)
-        if cls is None and backend != "cpu":
-            hint = (
-                " Install cudaq_qec for GPU support: pip install cudaq_qec"
-                if backend == "gpu"
-                else ""
-            )
-            raise ImportError(
-                f"Decoder '{name}' has no '{backend}' backend registered.{hint}"
-            )
-        cls = cls or by_backend.get("cpu")
-        if cls is not None:
-            return cls(**params) if params else cls()
-
-    available = list_decoders()
-    raise ValueError(f"Unknown decoder '{name}'. Available: {available}")
+    if name not in _decoder_registry:
+        raise ValueError(f"Unknown decoder '{name}'. Available: {list_decoders()}")
+    cls = _decoder_registry[name].get(backend)
+    if cls is None:
+        hint = {
+            "gpu": " Install cudaq_qec for GPU support.",
+            "cpu": " Install the optional dependencies with pip install 'lightstim[decoders]'.",
+        }.get(backend, "")
+        raise ImportError(f"Decoder '{name}' has no '{backend}' backend registered.{hint}")
+    return cls(**params)
 
 
 def list_decoders() -> list[str]:

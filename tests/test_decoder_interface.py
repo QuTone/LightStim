@@ -6,8 +6,15 @@ import sinter
 import stim
 
 from lightstim.simulation.decoder_backend import (
-    DecodeResult, DecoderConfig, DecoderContext, SimulationPipeline,
-    SinterDecoderAdapter, as_sinter_decoder, compile_decoder, get_decoder, registry,
+    DecoderConfig,
+    DecoderContext,
+    DecodeResult,
+    SimulationPipeline,
+    SinterDecoderAdapter,
+    as_sinter_decoder,
+    compile_decoder,
+    get_decoder,
+    registry,
 )
 from lightstim.simulation.decoder_backend.external import ExternalDecoder
 
@@ -172,3 +179,56 @@ def test_malformed_batch_never_broadcasts_into_scoring():
     decoder.decode_batch = lambda rows: DecodeResult(rows, np.ones((2, 1), bool))
     with pytest.raises(ValueError, match="convergence"):
         model.decode_batch([[0], [1]])
+
+
+def test_external_single_can_reuse_buffers_without_changing_later_rows():
+    class Scratch(ExternalDecoder):
+        output_type = "observables"
+
+        def setup(self, **_):
+            self.buffer = np.empty(1, np.uint8)
+
+        def decode_single(self, syndrome):
+            self.buffer[:] = syndrome
+            syndrome[:] = 0
+            return self.buffer, True
+
+    rows = np.array([[1], [0], [1]], dtype=np.uint8)
+    context = DecoderContext(dem=stim.DetectorErrorModel("error(0.1) D0 L0"))
+    result = compile_decoder(Scratch(), context).decode_batch(rows)
+    assert rows.tolist() == result.predictions.tolist() == [[1], [0], [1]]
+
+
+def test_correlated_model_preserves_repeat_offsets_and_cancelling_targets():
+    dem = stim.DetectorErrorModel("""
+        repeat 2 {
+            error(0.15) D0 L1 ^ D0 D1 L1
+            detector(1, 3) D1
+            shift_detectors 2
+        }
+    """)
+    ctx = DecoderContext(dem=dem)
+    joint = ctx.correlated
+    assert joint is ctx.correlated and ctx.dem is dem
+    assert "^" in str(dem) and "^" not in str(joint.dem)
+    assert joint.dem[0].repeat_count == 2
+    assert joint.dem.get_detector_coordinates() == dem.get_detector_coordinates()
+    assert (joint.num_detectors, joint.num_observables) == (4, 2)
+    for actual, expected in zip(joint.matrices[:2], ctx.matrices[:2], strict=True):
+        assert (actual != expected).nnz == 0
+    np.testing.assert_array_equal(joint.matrices[2], ctx.matrices[2])
+
+
+def test_joint_context_recovers_exact_priors_only_for_the_reference_dem():
+    circuit = _memory()
+    reference = DecoderContext(circuit)
+    split = circuit.detector_error_model(decompose_errors=True)
+    ctx = DecoderContext(circuit, dem=split)
+    assert ctx.correlated.dem == reference.dem
+    np.testing.assert_array_equal(ctx.correlated.matrices[2], reference.matrices[2])
+
+    custom = split + stim.DetectorErrorModel("error(0.2) D0 ^ L0")
+    ctx = DecoderContext(circuit, dem=custom)
+    assert ctx.correlated.dem.num_errors == custom.num_errors
+    assert ctx.correlated.dem != reference.dem
+    assert ctx.graphlike.dem is custom

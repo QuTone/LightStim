@@ -7,19 +7,20 @@ on_decode_failure policy. Per-stage counts are returned with each batch.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Sequence, Union
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
 from ..config import DecoderConfig
-from ..core import CompiledDecoder, DecodeResult, DecoderContext, compile_decoder
+from ..core import CompiledDecoder, DecoderContext, DecodeResult, compile_decoder
 from ..registry import get_decoder, register_decoder
 from ..sinter_adapter import SinterCompatibleDecoder
 
-StageSpec = Union[str, Dict[str, Any], DecoderConfig]
+StageSpec = str | dict[str, Any] | DecoderConfig
 
 
-def _normalize_stage(spec: StageSpec) -> Dict[str, Any]:
+def _normalize_stage(spec: StageSpec) -> dict[str, Any]:
     """Coerce a stage spec into a ``{"name", "backend", "params"}`` dict."""
     if isinstance(spec, DecoderConfig):
         return {
@@ -54,7 +55,7 @@ def _normalize_stage(spec: StageSpec) -> Dict[str, Any]:
 class ChainDecoder(SinterCompatibleDecoder):
     """Escalating multi-level decoder over other registered decoders."""
 
-    def __init__(self, stages: Optional[Sequence[StageSpec]] = None):
+    def __init__(self, stages: Sequence[StageSpec] | None = None):
         if not stages:
             raise ValueError(
                 "chain decoder needs at least one stage, e.g. "

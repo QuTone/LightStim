@@ -147,7 +147,7 @@ def _ck_key(row: dict, result_keys: frozenset) -> tuple:
     row = dict(row)
     name = row.get("decoder")
     if name and (row.get("decoder_params") is None or isinstance(row.get("decoder_params"), float)):
-        cfg = benchmark_decoder(name, mle_time_limit=row.get("decoder_time_limit", 0.0),
+        cfg = benchmark_decoder(name, legacy=True, mle_time_limit=row.get("decoder_time_limit", 0.0),
                                 on_decode_failure=row.get("on_decode_failure", "error"))
         row.update(decoder=cfg.name, **decoder_metadata(cfg))
     return checkpoint_key(row, fields, defaults)

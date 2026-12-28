@@ -13,8 +13,7 @@ user params flow straight through ``DecoderConfig(params={...})``. Common ones:
 See upstream for the full list, and ``tesseract-long-beam`` /
 ``tesseract-short-beam`` for the paper's reference parameter sets.
 
-Unlike :mod:`relay_bp`, the import is **deferred to construction time** rather
-than done at module load. ``tesseract_decoder`` is a native extension and a
+The import is **deferred to construction time**. ``tesseract_decoder`` is a native extension and a
 prebuilt wheel may not match every CPU; deferring the import means that if it
 fails to load on a given host, only an explicit ``DecoderConfig("tesseract")``
 is affected rather than the whole LightStim registry. (If it fails to import,

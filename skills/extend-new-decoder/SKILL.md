@@ -31,7 +31,8 @@ A runnable version of everything below (with live benchmarks) is
 | Situation | Pattern |
 |---|---|
 | Upstream library ships a `sinter.Decoder` | **A** — register the class directly |
-| Anything else | **C** — subclass `ExternalDecoder` (recommended) |
+| The solver uses a circuit or returns batch diagnostics | Implement `compile(context)` and return `DecodeResult` |
+| The solver consumes a check matrix | **C** — subclass `ExternalDecoder` |
 | You need to own the unpack → decode → pack loop yourself | **B** — build from the DEM matrices |
 
 ---
@@ -64,9 +65,9 @@ except ImportError:
     pass
 ```
 
-That's the entire built-in `mwpf.py`; `relay_bp.py` is the same shape. User
-params flow straight through `DecoderConfig(params={…})` to the upstream class
-— don't add a translation layer for a single library.
+See `mwpf.py` for direct registration. Use the native contract for solvers
+that can report convergence or need the original circuit. LDPC 3 and
+Relay-BP are examples.
 
 **Lazy variant** (`tesseract.py`): when the upstream package is a native
 extension whose import can fail on a given host, don't import it at module
@@ -77,11 +78,9 @@ guarded by `importlib.util.find_spec` so a broken wheel breaks only
 case — as with Tesseract — where the upstream class merely duck-types the
 sinter interface instead of subclassing it.
 
-**Need renamed params or defaults?** Give a thin wrapper class an
-`__init__(**params)` that merges defaults and renames keys before constructing
-the inner decoder, and delegate `compile_decoder_for_dem` to it. `bposd.py`
-does this to share one parameter vocabulary between its CPU (`stimbposd`) and
-GPU (`cudaq_qec`) backends.
+Keep parameter translation in the backend. The CPU adapter in `ldpc.py`
+supports existing BP+OSD names alongside the LDPC 3 keyword vocabulary.
+GPU settings stay in `cudaqx.py`.
 
 ---
 
@@ -131,8 +130,8 @@ What `setup` receives: the facade calls
 `obs_matrix` are CSR and duplicate-footprint mechanisms are already merged —
 **`H.shape[1]` can be smaller than `dem.num_errors`** (gotcha 2).
 
-Working examples: `decoders/ldpc_bp.py` (correction + real convergence
-flags), and the `tests/test_simulation_backend_quality.py` externals.
+See `tests/test_simulation_backend_quality.py` for examples and the LDPC 3
+`bp-demo` in `tutorials/how-to-add-new-decoders.ipynb` for batch corrections.
 
 ---
 
@@ -224,12 +223,12 @@ and document any new `params` in `lightstim/simulation/README.md`.
 |---|---|
 | `decoder_backend/registry.py` | `register_decoder()`, `get_decoder()`, `list_decoders()` |
 | `decoder_backend/decoders/__init__.py` | soft-import dispatcher — add your import here |
-| `decoder_backend/decoders/{mwpf,relay_bp}.py` | Pattern A references — direct registration |
+| `decoder_backend/decoders/mwpf.py` | Pattern A direct registration |
 | `decoder_backend/decoders/tesseract.py` | Pattern A lazy variant — deferred native import |
-| `decoder_backend/decoders/bposd.py` | Pattern A + param translation |
+| `decoder_backend/decoders/ldpc.py` | LDPC 3 batch solvers and parameter translation |
 | `decoder_backend/decoders/cudaqx.py` | Pattern B reference (DEM matrices + GPU) |
 | `decoder_backend/external.py` | Pattern C — the `ExternalDecoder` facade |
-| `decoder_backend/decoders/ldpc_bp.py` | Pattern C reference (flags, serial BP) |
+| `decoder_backend/decoders/relay_bp.py` | Native sparse matrix solver with batch diagnostics |
 | `decoder_backend/decoders/chain.py` | multi-level chain over registered decoders |
 | `decoder_backend/dem_matrices.py` | `dem_to_matrices(dem, *, sparse, merge_duplicates)` |
 | `decoder_backend/pcm.py` | older `dem_to_check_matrices` — merges priors by **summing**; prefer `dem_to_matrices` |

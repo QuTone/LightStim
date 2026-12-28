@@ -74,7 +74,11 @@ figures or comparisons.
 | Name | Backend | When to use |
 |---|---|---|
 | `"pymatching"` | cpu | Default. MWPM. Always available. Fast for surface codes. |
-| `"bposd"` | cpu | BP+OSD via `stimbposd`. Better for LDPC (BB, PQRM). |
+| `"bposd"` | cpu | BP+OSD via LDPC 3 for codes such as BB and PQRM. |
+| `"ldpc-bp"` | cpu | Plain BP with convergence flags. |
+| `"bplsd"` | cpu | BP with localized statistics decoding. |
+| `"vibe"` | cpu | LDPC 3 ensemble with a circuit-aware partition. |
+| `"relay-bp"` | cpu | Relay-BP over the joint error model. |
 | `"mwpf"` | cpu | Minimum-weight parity factor. Required for PQRM/CrossLS (hyperedges). |
 | `"nv-qldpc-decoder"` | gpu | GPU BP+OSD via `cudaq_qec`. Use `batch_size ≥ 50_000`, `num_workers=1`. |
 
@@ -84,6 +88,9 @@ figures or comparisons.
   lattice-surgery circuits.
 - Use `mwpf` or `bposd` when the circuit has hyperedges or important correlated
   fault mechanisms that should not be decomposed away.
+- Install `ldpc>=3,<4` for CPU BP, BP+OSD, BP+LSD and Vibe. Plain BP and CPU
+  BP+OSD use fixed `min_sum_normalization=0.875` by default. Record the
+  change from LDPC 2 dynamic scaling when comparing historical results.
 - Use `bposd` for LDPC codes such as BB/PQRM when BP+OSD is the intended decoder.
 - Use `mwpf` for CrossLS/PQRM-style hypergraph decoding, especially when
   high-weight X stabilizers or cross-code surgery create hyperedges.

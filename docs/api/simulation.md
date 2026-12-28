@@ -394,14 +394,68 @@ when you need `on_decode_failure`, live acceptance or gap rejection.
 | `name` | Backend | Notes |
 |---|---|---|
 | `"pymatching"` | cpu | MWPM. Always available. Use `decompose_errors=True` internally. |
-| `"bposd"` | cpu | BP+OSD via `stimbposd`. Good for LDPC. |
+| `"bposd"` | cpu | BP+OSD via `ldpc.BpOsdDecoder`. Alias `bp_osd`. |
+| `"bplsd"` | cpu | BP with localized statistics decoding via `ldpc.BpLsdDecoder`. Alias `bp_lsd`. |
+| `"vibe"` | cpu | Ensemble decoding via `ldpc.Vibe`, with automatic sector selection. |
 | `"mwpf"` | cpu | Minimum-Weight Parity Factor. Handles hyperedges natively. Required for PQRM/CrossLS. |
 | `"nv-qldpc-decoder"` | gpu | GPU BP+OSD via `cudaq_qec`. Use large `batch_size` (≥50 000). |
-| `"ldpc-bp"` | cpu | Plain BP (no OSD) via `ldpc.BpDecoder`. High LER floor alone; pair with `"bposd"` or chain into `"relay-bp"` for competitive accuracy on QLDPC codes. |
-| `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Handles DEM hyperedges natively (no `decompose_errors`). |
+| `"ldpc-bp"` | cpu | Plain BP via `ldpc.BpDecoder`. Aliases `bp` and `ldpc_bp`. |
+| `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Reports per-shot convergence. |
 | `"tesseract"` | cpu | Beam-search MLE via `tesseract_decoder`. Lazy import — a mismatched prebuilt wheel only affects this decoder. |
 | `"ionq-beam-search"` | cpu | Optional IonQ BP-guided beam search; [installation, configuration, and reference](../decoder/ionq_beam_search.md). |
 | `"chain"` | cpu | Multi-level escalation over other registered decoders (see below). |
+
+### Migrating CPU decoders to LDPC 3
+
+Use a fresh Python 3.11+ environment and `python -m pip install -e '.[decoders]'`
+from the checkout. The extra now requests `ldpc>=3,<4` and `relay-bp>=0.3`.
+The CPU adapters call native batch APIs directly. The old `stimbposd` and
+`relay-bp[stim]` integrations can pull in LDPC 2 code. Keep the old environment
+if you need to reproduce earlier experiments. CUDA-Q still handles GPU BP+OSD.
+
+| Existing CPU option | LDPC 3 option and behavior |
+|---|---|
+| `max_iter` or `max_bp_iters` | `max_iterations`. A zero in either legacy option uses the matrix width. Native `max_iterations=0` skips BP. |
+| `bp_method="min_sum"` or `"minimum_sum"` | `check_update="MinSum"` |
+| `bp_method="product_sum"` or `"sum_product"` | `check_update="ProductSum"`, defaulting to `precision="f64"` |
+| `schedule="serial"` or `"parallel"` | `SerialVerticalBitwise` or `SingleScanFlooding` |
+| `ms_scaling_factor` | `min_sum_normalization`. A positive value sets a fixed factor. A legacy zero warns and selects `0.875`. |
+| `omp_thread_count` | `num_threads`, default `1` per LightStim worker |
+
+The former zero selected dynamic scaling in LDPC 2. **Fixed scaling changes
+decoding behavior.** Retune against the same shots and record the dependency
+version and parameters before comparing error rates. Use one spelling per
+option. Plain BP and CPU BP+OSD retain double precision (`precision="f64"`).
+Set `precision="f32"` to opt into single precision. Plain BP defaults
+to 100 iterations and a serial schedule. CPU BP+OSD
+defaults to 1000 iterations, flooding, `llr_history="final"` and `OSD_CS`
+of order 10. BP+LSD and Vibe use upstream algorithm defaults.
+
+```python
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+
+pipeline = SimulationPipeline(
+    decoder_config=[
+        DecoderConfig("ldpc-bp", params={"max_iterations": 10}),
+        DecoderConfig("bplsd", on_decode_failure="error"),
+    ],
+    num_workers=1,
+)
+```
+
+The LDPC 3 and Relay-BP adapters keep each `^`-separated Stim fault correlated
+by default. `context.correlated` caches this representation alongside the
+original task DEM. Set `decomposed_hyperedges=True` for Relay-BP if you need
+independent graph edges. When Vibe receives a circuit it can use the gates to
+identify X and Z checks. With Sinter, use
+`as_sinter_decoder(get_decoder("vibe"), circuit=circuit)` for that structure.
+An explicit task DEM always supplies the noise. A DEM alone may lead to a
+different automatic partition.
+
+To try sliding-window decoding on a circuit with time coordinates, pass
+`params={"window": 3, "commit": 1}`. For a segmented Sinter task the adapter
+reads detector rounds from the third DEM coordinate. You can supply
+`detector_rounds` explicitly when the circuit uses a different convention.
 
 ### Multi-level decoder chain (hierarchical decoding)
 
@@ -417,8 +471,8 @@ says nothing about whether a logical prediction was correct.
 # Shorthand: a plain list of DecoderConfigs becomes a chain.
 # The *last* config's on_decode_failure is the chain-level policy.
 pipeline = SimulationPipeline(decoder_config=[
-    DecoderConfig("ldpc-bp", params={"max_iter": 200}),
-    DecoderConfig("relay-bp", params={"num_sets": 300}, on_decode_failure="error"),
+    DecoderConfig("ldpc-bp"),
+    DecoderConfig("relay-bp", on_decode_failure="error"),
 ])
 
 # Equivalent explicit form.

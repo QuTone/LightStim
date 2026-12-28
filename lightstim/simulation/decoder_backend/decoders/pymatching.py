@@ -7,7 +7,7 @@ import pymatching
 import sinter
 import stim
 
-from ..core import DecodeResult, DecoderContext
+from ..core import DecoderContext, DecodeResult
 from ..registry import register_decoder
 
 

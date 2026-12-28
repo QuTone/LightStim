@@ -45,7 +45,9 @@ requires explicit indices.
 | Name | Backend | Package | Notes |
 |------|---------|---------|-------|
 | `"pymatching"` | `"cpu"` | `pymatching` | MWPM; alias `"mwpm"` |
-| `"bposd"` | `"cpu"` | `stimbposd` | BP+OSD; alias `"bp_osd"` |
+| `"bposd"` | `"cpu"` | `ldpc` 3 | BP+OSD, alias `"bp_osd"` |
+| `"bplsd"` | `"cpu"` | `ldpc` 3 | BP+LSD, alias `"bp_lsd"` |
+| `"vibe"` | `"cpu"` | `ldpc` 3 | Ensemble BP with automatic sector selection |
 | `"bposd"` / `"nv-qldpc-decoder"` | `"gpu"` | `cudaq_qec` | GPU BP+OSD via NVIDIA cudaq_qec |
 | `"mwpf"` | `"cpu"` | `mwpf` | — |
 | `"relay-bp"` | `"cpu"` | `relay_bp` | Relay-BP; aliases `"relay_bp"`, `"relaybp"` |
@@ -61,16 +63,21 @@ Requesting a backend with no registration raises `ImportError` immediately (e.g.
 
 ## 4. Unified BP+OSD Parameters
 
-Both CPU and GPU bposd backends accept the same parameter names:
+The CPU and GPU BP+OSD backends share the following parameter names.
 
-| Unified param | CPU (`stimbposd`) | GPU (`cudaq_qec`) | Default |
+| Unified param | CPU (`ldpc` 3) | GPU (`cudaq_qec`) | Default |
 |---|---|---|---|
-| `max_iterations` | `max_bp_iters` | `max_iterations` | `1000` |
-| `bp_method` | `'minimum_sum'`/`'product_sum'` | `1`/`0` (int) | `'min_sum'` |
-| `ms_scaling_factor` | `ms_scaling_factor` | `scale_factor` | `0` |
+| `max_iterations` | `max_iterations` | `max_iterations` | `1000` |
+| `bp_method` | `check_update` | `1`/`0` (int) | `'min_sum'` |
+| `ms_scaling_factor` | `min_sum_normalization` | `scale_factor` | CPU `0.875`, GPU `0` |
 | `osd_order` | `osd_order` | `osd_order` | `10` |
-| `osd_method` | `'osd_cs'` etc | `3` (int) | `'osd_cs'` |
-| `use_osd` | *(ignored; always on)* | `use_osd` | `True` |
+| `osd_method` | `OSD_CS` etc. | `3` (int) | `'osd_cs'` |
+| `use_osd` | Always enabled | `use_osd` | `True` |
+
+LDPC 3 uses fixed min-sum normalization. A legacy CPU `ms_scaling_factor=0`
+emits a warning and selects `0.875`. See the
+[LDPC 3 migration guide](../../docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
+for the other parameter mappings, model selection and Sinter behavior.
 
 ### Exact MLE parameters
 
@@ -167,13 +174,13 @@ simulation/
 │   ├── decoders/
 │   │   ├── __init__.py    # soft-imports all decoders; safe if package missing
 │   │   ├── pymatching.py  # PyMatchingDecoder (CPU)
-│   │   ├── bposd.py       # BpOsdCpuDecoder + unified param translation (CPU)
+│   │   ├── ldpc.py        # BP, BP+OSD, BP+LSD, Vibe and parameter translation
+│   │   ├── _matrix.py     # binary prior normalization and offsets
 │   │   ├── cudaqx.py      # CudaQxDecoder + CudaQxCompiledDecoder (GPU)
 │   │   ├── mwpf.py        # MWPF decoder (CPU)
-│   │   ├── relay_bp.py    # Relay-BP decoder (CPU, sinter-native)
+│   │   ├── relay_bp.py    # Relay-BP decoder (native CPU batches)
 │   │   ├── tesseract.py   # Tesseract beam-search MLE (CPU, lazy import)
 │   │   ├── ionq_beam_search.py # IonQ BP-guided beam search (CPU, external build)
-│   │   ├── ldpc_bp.py     # Plain BP decoder (CPU, ExternalDecoder facade)
 │   │   ├── mle_ilp.py     # Exact most-likely-error decoder (CPU, SciPy MILP)
 │   │   └── chain.py       # Multi-level decoder chain (CPU, composes other decoders)
 │   ├── pipeline.py        # SimulationPipeline, ExperimentTask
@@ -188,14 +195,13 @@ simulation/
 ## 9. Dependencies
 
 - `stim` — circuit representation and sampling
-- `sinter` — Decoder interface
+- `sinter` — packed decoder interoperability
 - `pymatching` — MWPM decoder: `pip install pymatching`
-- `stimbposd` — CPU BP+OSD: `pip install stimbposd "ldpc>=2,<3"`
+- `ldpc` — CPU BP, BP+OSD, BP+LSD and Vibe via `pip install "ldpc>=3,<4"`
 - `mwpf` — MWPF decoder: `pip install mwpf frozendict frozenlist`
-- `relay_bp` — Relay-BP decoder: `pip install "relay-bp[stim]"`
+- `relay_bp` — Relay-BP via `pip install "relay-bp>=0.3"`
 - `tesseract_decoder` — Tesseract beam-search MLE: `pip install tesseract-decoder` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
 - IonQ BeamSearchDecoder — optional BP-guided beam search; build its C++ extension separately and follow [the setup guide](../../docs/decoder/ionq_beam_search.md)
-- `ldpc` — Plain BP decoder: `pip install "ldpc>=2,<3"`
 - `scipy>=1.9` — exact MLE (`scipy.optimize.milp`)
 - `cudaq_qec` — GPU BP+OSD: `pip install cudaq_qec` (NVIDIA GPU required)
 

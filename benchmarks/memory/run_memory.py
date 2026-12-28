@@ -30,11 +30,13 @@ Decoders
 --------
     pymatching   CPU MWPM        (default for surface codes)
     mwpf         CPU MWPF        (general purpose)
-    cpu_bposd    CPU BP+OSD      (good for QLDPC codes, requires stimbposd)
+    cpu_bposd    CPU BP+OSD      (good for QLDPC codes, requires ldpc 3)
     gpu_bposd    GPU BP+OSD      (recommended for BB/HGP codes, requires CUDA)
     ionq-beam-search  CPU BP-guided beam search (optional manual build)
     relay-bp     CPU Relay-BP    (requires relay_bp)
-    ldpc-bp      CPU BP          (requires ldpc)
+    ldpc-bp      CPU BP          (requires ldpc 3)
+    bplsd        CPU BP+LSD      (requires ldpc 3)
+    vibe         CPU ensemble BP (requires ldpc 3)
     tesseract    CPU beam search (requires tesseract_decoder)
     mle-ilp      CPU exact most-likely-error search
 
@@ -93,6 +95,7 @@ import io
 import json
 import sys
 import time
+import warnings
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -307,6 +310,38 @@ def _make_code(code_name: str, distance: int, se_circuit: str | None = None,
     raise ValueError(f"Unknown code: {code_name!r}. Available: {ALL_CODES}")
 
 
+def _apply_decoder_overrides(config: DecoderConfig, overrides: dict) -> None:
+    """Let LDPC 3 keywords replace legacy presets and record effective scaling."""
+    cpu_bp = config.backend == "cpu" and config.name in {"ldpc-bp", "bposd"}
+    if cpu_bp:
+        for key, preset in (
+            ("check_update", "bp_method"), ("min_sum_normalization", "ms_scaling_factor"),
+            ("ms_scaling_factor", "min_sum_normalization"),
+            ("max_iter", "max_iterations"), ("max_bp_iters", "max_iterations"),
+        ):
+            if key in overrides:
+                config.params.pop(preset, None)
+        if str(overrides.get("osd_method", "")).lower() in ("osd_0", "osd0"):
+            config.params["osd_order"] = 0
+    config.params.update(overrides)
+    if cpu_bp and config.params.get("ms_scaling_factor") == 0:
+        warnings.warn("LDPC 3 replaces dynamic ms_scaling_factor=0 with fixed 0.875", stacklevel=2)
+        config.params["ms_scaling_factor"] = 0.875
+
+
+def _bp_columns(config: DecoderConfig | None) -> dict:
+    """Project the selected decoder options into the old numeric CSV columns."""
+    params = config.params if config is not None else {}
+    return {
+        "osd_order": params.get("osd_order"),
+        "max_iterations": next(
+            (params[k] for k in ("max_iterations", "max_iter", "max_bp_iters") if k in params),
+            None,
+        ),
+        "ms_scaling_factor": params.get("min_sum_normalization", params.get("ms_scaling_factor")),
+    }
+
+
 def _decoder_config(
     name: str,
     osd_order: int = 10,
@@ -315,7 +350,7 @@ def _decoder_config(
     on_decode_failure: str = "error",
     *,
     backend: str | None = None,
-    ms_scaling_factor: float = 0,
+    ms_scaling_factor: float | None = None,
 ) -> DecoderConfig:
     return benchmark_decoder(
         name, backend, osd_order=osd_order, max_iterations=max_iterations,
@@ -492,7 +527,7 @@ def _ensure_result_schema(path: Path) -> None:
                 # OSD order, even when callers changed them. Only resume a
                 # preset when both adjustable parameters were recorded.
                 params = benchmark_decoder(
-                    "bposd", name.split("_")[0],
+                    "bposd", name.split("_")[0], legacy=True,
                     osd_order=int(float(row["osd_order"])),
                     max_iterations=int(float(row["max_iterations"])),
                     ms_scaling_factor=float(row["ms_scaling_factor"]) if row.get("ms_scaling_factor") else 0,
@@ -772,7 +807,7 @@ def main():
         "--decoder",
         choices=[
             "pymatching", "mwpf", "bposd", "nv-qldpc-decoder", "cpu_bposd", "gpu_bposd", "mle-ilp",
-            "ionq-beam-search", "relay-bp", "ldpc-bp", "tesseract",
+            "ionq-beam-search", "relay-bp", "ldpc-bp", "bplsd", "vibe", "tesseract",
         ],
         default=None,
         help="Decoder for decode mode (default: bposd for SHYPS or PQRM, otherwise pymatching)",
@@ -783,9 +818,8 @@ def main():
                     help="OSD order for cpu_bposd/gpu_bposd decoders (default: 10)")
     ap.add_argument("--max-iterations", type=int, default=1000,
                     help="BP iteration limit for cpu_bposd/gpu_bposd decoders (default: 1000)")
-    ap.add_argument("--ms-scaling-factor", type=float, default=0,
-                    help="Min-sum scaling factor for BP+OSD (default: 0, "
-                         "meaning dynamic iteration-dependent scaling)")
+    ap.add_argument("--ms-scaling-factor", type=float, default=None,
+                    help="BP+OSD min-sum scaling (CPU default 0.875, CUDA-Q default 0)")
     ap.add_argument("--output", default=None,
                     help="Output CSV path (auto-computed as results/<codes>_<decoder>.csv if omitted)")
     ap.add_argument("--quick", action="store_true",
@@ -829,8 +863,10 @@ def main():
         if any(rate is not None and (not np.isfinite(rate) or not 0 <= rate <= 1)
                for rate in rates):
             ap.error(f"{name} must be finite and between 0 and 1")
-    if args.ms_scaling_factor < 0:
-        ap.error("--ms-scaling-factor must be non-negative")
+    if args.ms_scaling_factor is not None and (
+        not np.isfinite(args.ms_scaling_factor) or args.ms_scaling_factor < 0
+    ):
+        ap.error("--ms-scaling-factor must be finite and non-negative")
 
     if args.quick:
         args.codes = args.codes if args.codes else ["rotated_sc"]
@@ -870,7 +906,7 @@ def main():
         mle_time_limit=args.mle_time_limit, on_decode_failure=args.on_decode_failure,
     ) if args.mode == "decode" else None
     if decoder_cfg is not None:
-        decoder_cfg.params.update(decoder_params)
+        _apply_decoder_overrides(decoder_cfg, decoder_params)
         if args.decoder == "mle-ilp":
             try:
                 args.mle_time_limit = float(decoder_cfg.params["time_limit"])
@@ -937,12 +973,7 @@ def main():
                                 if args.decoder == "mle-ilp" else 0.0
                             ),
                             "on_decode_failure": args.on_decode_failure,
-                            "osd_order": (decoder_cfg.params.get("osd_order", args.osd_order)
-                                          if decoder_cfg is not None else args.osd_order),
-                            "max_iterations": (decoder_cfg.params.get("max_iterations", args.max_iterations)
-                                               if decoder_cfg is not None else args.max_iterations),
-                            "ms_scaling_factor": (decoder_cfg.params.get("ms_scaling_factor", args.ms_scaling_factor)
-                                                  if decoder_cfg is not None else args.ms_scaling_factor),
+                            **_bp_columns(decoder_cfg),
                             "seed": args.seed,
                             "observable_failure_mode": "any",
                             "p_2q": p,

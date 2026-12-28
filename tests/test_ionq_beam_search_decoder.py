@@ -127,25 +127,27 @@ def _require_native():
         pytest.skip('Build the optional IonQ extension; see docs/decoder/ionq_beam_search.md')
 
 
-def test_native_matches_upstream_matrices_and_predictions():
+def test_native_matches_explicit_matrices_and_predictions():
     _require_native()
-    stimbposd = pytest.importorskip('stimbposd.dem_to_matrices')
     dem = stim.DetectorErrorModel('''
         error(0.1) D0 D1 D2 L0
         error(0.02) D0
         error(0.02) D1
         error(0.02) D2
     ''')
-    matrices = stimbposd.detector_error_model_to_check_matrices(dem)
+    # Independent reference for the four faults in the model above.
+    checks = sp.csr_matrix([[1, 1, 0, 0], [1, 0, 1, 0], [1, 0, 0, 1]], dtype=np.uint8)
+    logicals = np.array([[1, 0, 0, 0]], dtype=np.uint8)
+    priors = [0.1, 0.02, 0.02, 0.02]
     for num_results in (1, 2):
         decoder = get_decoder('ionq-beam-search', num_results=num_results)
         compiled = decoder.compile_decoder_for_dem(dem=dem)
-        reference = _require_native()(pcm=matrices.check_matrix,
-                                      error_channel=list(matrices.priors),
+        reference = _require_native()(pcm=checks,
+                                      error_channel=priors,
                                       **decoder.params)
         syndromes = np.array([[0,0,0], [1,1,1], [0,1,0], [1,0,1]], dtype=np.uint8)
         expected = np.array([
-            np.asarray(matrices.observables_matrix @ reference.decode(s.copy())).ravel() & 1
+            np.asarray(logicals @ reference.decode(s.copy())).ravel() & 1
             for s in syndromes])
         actual = compiled.decode_shots_bit_packed(
             bit_packed_detection_event_data=np.packbits(syndromes, axis=1, bitorder='little'))

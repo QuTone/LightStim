@@ -6,7 +6,13 @@ import numpy as np
 import sinter
 import stim
 
-from .core import CompiledDecoder, DecodeResult, Decoder, DecoderContext, compile_decoder
+from .core import (
+    CompiledDecoder,
+    Decoder,
+    DecoderContext,
+    DecodeResult,
+    compile_decoder,
+)
 
 
 def _unpack(data: np.ndarray, shots: int, width: int) -> np.ndarray:

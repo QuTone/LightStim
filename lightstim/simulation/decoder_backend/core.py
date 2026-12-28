@@ -9,7 +9,7 @@ from typing import Protocol
 import numpy as np
 import stim
 
-from .dem_matrices import dem_to_matrices
+from .dem_matrices import dem_to_matrices, join_decomposed_errors
 
 
 class DecoderContext:
@@ -42,6 +42,15 @@ class DecoderContext:
         self.num_detectors = model.num_detectors
         self.num_observables = model.num_observables
 
+    @property
+    def circuit_defines_dem(self) -> bool:
+        """Whether a backend may build its default model from the circuit."""
+        return (
+            self._provided_dem is None
+            and not self.allow_gauge_detectors
+            and not self.approximate_disjoint_errors
+        )
+
     def _derive(self, *, decompose: bool) -> stim.DetectorErrorModel:
         return self.circuit.detector_error_model(
             decompose_errors=decompose or self.allow_gauge_detectors,
@@ -56,15 +65,34 @@ class DecoderContext:
             return self._provided_dem
         return self._derive(decompose=False)
 
-    @cached_property
+    @property
     def graphlike(self) -> DecoderContext:
         """Request Stim decomposition only for the stages that need it."""
         if self._provided_dem is not None or self.allow_gauge_detectors:
             return self
+        return self._decomposed_context
+
+    @cached_property
+    def _decomposed_context(self) -> DecoderContext:
         return DecoderContext(
             self.circuit, dem=self._derive(decompose=True),
             approximate_disjoint_errors=self.approximate_disjoint_errors,
         )
+
+    @property
+    def correlated(self) -> DecoderContext:
+        """Give hypergraph solvers one joint event for each split Stim fault."""
+        if self.circuit_defines_dem:
+            return self
+        # Avoid caching self and retaining potentially large matrices until GC.
+        return self._joint_context or self
+
+    @cached_property
+    def _joint_context(self) -> DecoderContext | None:
+        joint = join_decomposed_errors(self.dem, circuit=self.circuit)
+        if joint is self.dem:
+            return None
+        return DecoderContext(self.circuit, dem=joint)
 
     @cached_property
     def matrices(self):

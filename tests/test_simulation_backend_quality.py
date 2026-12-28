@@ -58,6 +58,7 @@ def test_cpu_decoder_does_not_import_cudaq_qec():
         "import sys; "
         "from lightstim.simulation.decoder_backend.registry import get_decoder; "
         "d = get_decoder('pymatching', backend='cpu'); "
+        "assert not {'ldpc', 'relay_bp', 'beliefmatching', 'stimbposd'} & sys.modules.keys(); "
         "print('cudaq_qec_imported=' + ('yes' if 'cudaq_qec' in sys.modules else 'no'))"
     )
     result = subprocess.run(
@@ -116,7 +117,7 @@ def test_legacy_nvidia_gpu_backend_is_disabled():
 
 
 def test_relay_bp_registered_and_runs():
-    """Relay-BP (sinter-native, Pattern A) registers and decodes when installed."""
+    """Relay-BP (native batch interface) registers and decodes when installed."""
     importorskip_safe("relay_bp")
 
     assert "relay-bp" in list_decoders()
@@ -133,7 +134,7 @@ def test_relay_bp_registered_and_runs():
 
 
 def test_ldpc_bp_registered_and_runs():
-    """Plain BP (ldpc.BpDecoder, Pattern C facade) registers and decodes when installed."""
+    """Plain BP (ldpc.BpDecoder) registers and decodes when installed."""
     importorskip_safe("ldpc")
 
     assert "ldpc-bp" in list_decoders()
@@ -151,7 +152,7 @@ def test_ldpc_bp_registered_and_runs():
 
 def test_bposd_handles_more_detector_rows_than_error_mechanisms():
     """Redundant/zero detector rows must not produce a negative OSD order."""
-    importorskip_safe("stimbposd")
+    importorskip_safe("ldpc")
 
     dem = stim.DetectorErrorModel(
         """
@@ -197,7 +198,7 @@ def test_bposd_handles_more_detector_rows_than_error_mechanisms():
 
 def test_bposd_handles_observable_only_error_mechanisms():
     """Injection-only DEMs may contain detectors untouched by every error."""
-    importorskip_safe("stimbposd")
+    importorskip_safe("ldpc")
 
     dem = stim.DetectorErrorModel(
         """
