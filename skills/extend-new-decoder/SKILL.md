@@ -12,19 +12,17 @@ user-invocable: true
 
 # Add a New Decoder
 
-LightStim's decoder backend is a registry of decoder classes. Register a class
-under a name + backend (`cpu` / `gpu` / `fpga`), and
-`DecoderConfig(name="…", backend="…", params={…})` finds it at runtime —
-everywhere: pipeline, server, notebooks, benchmarks.
-
-Adding a decoder is always three things:
+Register a factory under a name and backend (`cpu`, `gpu` or `fpga`).
+A notebook can call `register_decoder` at runtime and resolve that name
+immediately. For a new built-in decoder, include the following changes.
 
 1. **One new file** in `lightstim/simulation/decoder_backend/decoders/`.
 2. **One soft-import line** in `decoders/__init__.py`.
 3. **One smoke test** in `tests/test_simulation_backend_quality.py`.
 
-A runnable version of everything below (with live benchmarks) is
-`tutorials/how-to-add-new-decoders.ipynb`.
+See [Add a decoder](../../tutorials/how-to-add-new-decoders.ipynb) for
+runnable plugin examples and [Combine decoders](../../tutorials/how-to-combine-decoders.ipynb)
+for live selection, recovery and retries.
 
 ## Which pattern?
 
@@ -33,7 +31,7 @@ A runnable version of everything below (with live benchmarks) is
 | Upstream library ships a `sinter.Decoder` | **A** — register the class directly |
 | The solver uses a circuit or returns batch diagnostics | Implement `compile(context)` and return `DecodeResult` |
 | The solver consumes a check matrix | **C** — subclass `ExternalDecoder` |
-| You need to own the unpack → decode → pack loop yourself | **B** — build from the DEM matrices |
+| Your solver needs a custom model or memory lifecycle | **B** — compile once from a shared context |
 
 ---
 
@@ -52,7 +50,16 @@ The Sinter adapter also accepts `compile_decoder_for_dem(*, dem)` and
 and output use little-endian bytes. Use `as_sinter_decoder(plugin)` to export
 a native plugin. `ExternalDecoder` supports both APIs.
 
-## Pattern A — sinter-native: register directly
+### Optional sector solver
+
+Register `sector_solver=YourFactory` alongside recovery to support
+`ComplementaryGap`. The factory receives a projected DEM context and its
+`DecoderConfig`. It returns a solver implementing `solve_sectors(rows)`.
+Return a `SectorResult` with one cost interval per shot and logical
+hypothesis. Test both columns and the projection against an independent
+example. See [the contract](../../docs/api/simulation.md#registering-a-sector-solver).
+
+## Pattern A — register a Sinter implementation
 
 ```python
 # decoders/my_decoder.py
@@ -60,11 +67,12 @@ from ..registry import register_decoder
 
 try:
     from mwpf import SinterMWPFDecoder
-    register_decoder("mwpf", SinterMWPFDecoder)
+    register_decoder("mwpf-demo", SinterMWPFDecoder)
 except ImportError:
     pass
 ```
 
+Use a new demo name to preserve the built-in MWPF sector solver.
 See `mwpf.py` for direct registration. Use the native contract for solvers
 that can report convergence or need the original circuit. LDPC 3 and
 Relay-BP are examples.
@@ -87,8 +95,9 @@ GPU settings stay in `cudaqx.py`.
 ## Pattern C — `ExternalDecoder` facade (recommended for non-sinter)
 
 Subclass, declare `output_type`, build in `setup`, implement **one** of
-`decode_single` / `decode_batch`. The facade owns bit-packing, the
-observable-matrix multiply, worker plumbing, and failure-flag routing.
+`decode_single` / `decode_batch`. The facade converts corrections into observable
+predictions and normalizes failure flags. The Sinter adapter handles packed
+input and output.
 
 ```python
 import numpy as np
@@ -137,8 +146,10 @@ See `tests/test_simulation_backend_quality.py` for examples and the LDPC 3
 
 ## Pattern B — custom decoder from the DEM (full control)
 
-Only when you must own the `CompiledDecoder` lifecycle (e.g. GPU memory
-management). Reference implementation: `decoders/cudaqx.py`.
+Use the native contract for custom model construction or GPU memory
+management. See `decoders/cudaqx.py` for an example. Use `context.matrices`
+for the shared sparse representation, or `context.correlated.matrices` to
+keep joint faults together.
 
 Get matrices from the shared helper — never re-derive the conversion:
 
@@ -160,10 +171,9 @@ Two behaviours it encodes that hand-rolled versions get wrong:
   duplicates in z_only-style circuits and they measurably degrade BP. Pass
   `merge_duplicates=False` if you need DEM-column alignment.
 
-Then write the compiled decoder: unpack syndromes
-(`np.unpackbits(..., bitorder="little")[:, :n_dets]`), decode, compute
-`(predictions @ obs_matrix.T) & 1` if your decoder returns corrections, and
-`np.packbits(..., bitorder="little")` the result.
+Return a solver whose `decode_batch` accepts unpacked rows. If your solver
+produces corrections, project them onto the observable matrix and return
+`DecodeResult`. The Sinter adapter handles packing at the boundary.
 
 ---
 
@@ -194,7 +204,7 @@ def test_my_decoder_registered_and_runs():
     assert stats.shots > 0
 ```
 
-Run `venv/bin/python -m pytest tests/ -m "not slow" -q` before opening a PR,
+Run `python -m pytest tests/ -m "not slow" -q` before opening a PR,
 and document any new `params` in `lightstim/simulation/README.md`.
 
 ---
@@ -233,4 +243,4 @@ and document any new `params` in `lightstim/simulation/README.md`.
 | `decoder_backend/dem_matrices.py` | `dem_to_matrices(dem, *, sparse, merge_duplicates)` |
 | `decoder_backend/pcm.py` | older `dem_to_check_matrices` — merges priors by **summing**; prefer `dem_to_matrices` |
 | `decoder_backend/config.py` | `DecoderConfig` (incl. `on_decode_failure`) |
-| `tutorials/how-to-add-new-decoders.ipynb` | runnable walkthrough of all three patterns |
+| `tutorials/how-to-add-new-decoders.ipynb` | Runnable native, sector, matrix and Sinter examples |

@@ -8,6 +8,14 @@ protocol in `lightstim/protocols/` and shows:
 
 Sweep experiments belong in `benchmarks/`, not here.
 
+## Decoder tutorials
+
+These walkthroughs live in [tutorials](../tutorials/README.md) and use a
+distance-3 memory experiment.
+
+- [Combine decoders, confidence and postselection](../tutorials/how-to-combine-decoders.ipynb) compares two gap solvers and traces retries through a chain.
+- [Add a decoder to LightStim](../tutorials/how-to-add-new-decoders.ipynb) implements a native plugin, a sector solver and adapters for existing libraries.
+
 ## Directory structure
 
 ```

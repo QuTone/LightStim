@@ -37,8 +37,10 @@ requires explicit indices.
 ## 3. Decoder Abstraction
 
 - A decoder implements `compile(context)` or the existing Sinter interface.
-- **DecoderConfig**: `(name, backend, params)` — e.g. `DecoderConfig("bposd", backend="gpu")`
-- **Registry**: `name → { backend → decoder_class }` (backend-keyed)
+- `DecoderConfig` holds a name, backend, parameters and failure policy.
+- Each registry entry maps a name and backend to a recovery factory and
+  an optional sector solver. `list_decoders()` lists primary names across
+  backends. Use `list_sector_solvers("cpu")` for CPU gap solvers.
 
 **Decoder support**:
 
@@ -49,15 +51,17 @@ requires explicit indices.
 | `"bplsd"` | `"cpu"` | `ldpc` 3 | BP+LSD, alias `"bp_lsd"` |
 | `"vibe"` | `"cpu"` | `ldpc` 3 | Ensemble BP with automatic sector selection |
 | `"bposd"` / `"nv-qldpc-decoder"` | `"gpu"` | `cudaq_qec` | GPU BP+OSD via NVIDIA cudaq_qec |
-| `"mwpf"` | `"cpu"` | `mwpf` | — |
+| `"mwpf"` | `"cpu"` | `mwpf`, `sinter` | Keep `bp=False` with LDPC 3 and MWPF 0.2.19. |
 | `"relay-bp"` | `"cpu"` | `relay_bp` | Relay-BP; aliases `"relay_bp"`, `"relaybp"` |
-| `"tesseract"` | `"cpu"` | `tesseract_decoder` | Beam-search MLE; lazy import |
+| `"tesseract"` | `"cpu"` | `tesseract_decoder`, `sinter` | Beam-search MLE with lazy import |
 | `"ionq-beam-search"` | `"cpu"` | separately built IonQ extension | BP-guided beam search; [build, workload CLI, failure policies, batching](../../docs/decoder/ionq_beam_search.md) |
-| `"ldpc-bp"` | `"cpu"` | `ldpc` | Plain BP (no OSD), via `ldpc.BpDecoder`; aliases `"ldpc_bp"`, `"bp"` |
+| `"ldpc-bp"` | `"cpu"` | `ldpc` 3 | Plain BP (no OSD), via `ldpc.BpDecoder`; aliases `"ldpc_bp"`, `"bp"` |
 | `"mle-ilp"` | `"cpu"` | `scipy>=1.9` | Exact most-likely-error via ACG-ALP/RPC with MILP fallback; aliases `"mle"`, `"ilp"` |
 | `"chain"` | `"cpu"` | *(none — composes other registered decoders)* | Multi-level escalation, e.g. BP → relay-BP → MLE; aliases `"decoder-chain"`, `"multi-level"` — see §11 |
 
-Requesting a backend with no registration raises `ImportError` immediately (e.g. `backend="gpu"` without `cudaq_qec`).
+A known name with no matching backend raises `ImportError`. Some adapters
+load native dependencies only when used. A registered GPU decoder still
+needs a working CUDA environment.
 
 ---
 
@@ -144,13 +148,18 @@ acceptance decision, so `scored = accepted - unscored`.
 
 - **CPU/GPU, with or without post-selection**: unified custom loop; each worker performs sample → post-select → decode
 - **Single-process**: one process executes the full loop
-- **Multi-process**: worker processes only update shared counters; main process aggregates and emits progress
+- Multiple workers use `spawn`. Guard script entry points and put plugin
+  factories in importable modules. Use one worker in notebooks.
 - A worker process failure raises `RuntimeError` instead of returning partial or zero-shot results as a successful simulation
 - Progress reports the current counts, error rate, Wilson endpoints when defined, elapsed time and ETA.
 
 ---
 
 ## 7. Native and Sinter decoders
+
+Run the [composition tutorial](../../tutorials/how-to-combine-decoders.ipynb)
+to trace a batch from acceptance through recovery. The [plugin tutorial](../../tutorials/how-to-add-new-decoders.ipynb)
+shows how to add each capability to the registry.
 
 The pipeline owns sampling, progress, selection and counting. Each worker
 builds a `DecoderContext` from its circuit and calls `compile_decoder` once.
@@ -210,7 +219,7 @@ simulation/
 - `ldpc` — CPU BP, BP+OSD, BP+LSD and Vibe via `pip install "ldpc>=3,<4"`
 - `mwpf` — MWPF decoder: `pip install "mwpf[stim]" "lightstim[sinter]"`
 - `relay_bp` — Relay-BP via `pip install "relay-bp>=0.3"`
-- `tesseract_decoder` — Tesseract beam-search MLE: `pip install tesseract-decoder` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
+- `tesseract_decoder` — Tesseract beam-search MLE with `pip install tesseract-decoder "lightstim[sinter]"` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
 - IonQ BeamSearchDecoder — optional BP-guided beam search; build its C++ extension separately and follow [the setup guide](../../docs/decoder/ionq_beam_search.md)
 - `scipy>=1.9` — exact MLE (`scipy.optimize.milp`)
 - `cudaq_qec` — GPU BP+OSD: `pip install cudaq_qec` (NVIDIA GPU required)
@@ -282,26 +291,21 @@ without a convergence report only as a final stage. The Sinter export
 keeps `last_flags` and `last_stage_attempts` for existing callers. The
 chain-level failure policy applies after the last stage.
 
-Two equivalent ways to configure it:
+Use the same chain configuration with `Evaluation.run(decoder=chain)`
+or a pipeline. A plain list of configurations passed to the pipeline is
+shorthand for `DecoderConfig.chain(stages)`.
 
 ```python
-# Explicit chain config — stages as names, dicts, or DecoderConfigs.
-pipeline = SimulationPipeline(
-    decoder_config=DecoderConfig("chain", params={"stages": [
-        {"name": "ldpc-bp", "params": {"max_iter": 200}},
-        {"name": "relay-bp", "params": {"num_sets": 300, "stop_nconv": 1}},
-    ]}, on_decode_failure="discard"),
-    ...
-)
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
 
-# Shorthand: hand SimulationPipeline a plain list of DecoderConfigs.
-# The last config's on_decode_failure becomes the chain-level policy.
-pipeline = SimulationPipeline(decoder_config=[
-    DecoderConfig("ldpc-bp", params={"max_iter": 200}),
+stages = [
+    DecoderConfig("ldpc-bp", params={"max_iterations": 200}),
     DecoderConfig("relay-bp", params={"num_sets": 300}, on_decode_failure="discard"),
-])
+]
+chain = DecoderConfig.chain(stages)
+pipeline = SimulationPipeline(decoder_config=chain, num_workers=1)
 ```
 
-A stage's own `on_decode_failure` is ignored — inside the chain, "failure"
-means "escalate to the next stage." Unknown stage names are validated eagerly
-(in the parent process, before workers spawn), same as a plain `DecoderConfig`.
+An unresolved shot advances to the next stage. Only the last stage supplies
+the failure policy for the chain. The pipeline validates names in the parent
+process before starting any workers.

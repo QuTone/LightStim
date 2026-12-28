@@ -12,7 +12,8 @@ user-invocable: true
 
 # Simulate and Decode
 
-Takes a noisy `stim.Circuit` and runs it through `SimulationPipeline`.
+Run a noisy `stim.Circuit` through `SimulationPipeline`. For a complete
+example, see [Combine decoders, confidence and postselection](../../tutorials/how-to-combine-decoders.ipynb).
 
 ## Step 0: Get a noisy circuit
 
@@ -20,8 +21,8 @@ Takes a noisy `stim.Circuit` and runs it through `SimulationPipeline`.
 # From CircuitBuilder (custom protocol):
 noisy = builder.build_noisy_circuit(NoiseConfig(p_2q=1e-3, p_meas=1e-3), "circuit_level")
 
-# From any experiment class:
-noisy = experiment.build()  # already returns noisy circuit
+# If a packaged experiment builds a noiseless circuit, apply your noise model once.
+noisy = noise_injector.inject_noise(experiment.build())
 ```
 
 ## `SimulationPipeline` API
@@ -34,17 +35,22 @@ pipeline = SimulationPipeline(
     max_errors=200,      # primary stopping criterion: stop after N logical errors
     max_shots=1_000_000, # hard cap on total shots
     batch_size=10_000,   # shots per batch
-    num_workers=4,       # parallel CPU processes
+    num_workers=1,       # one process for interactive use
     print_progress=False,
 )
-stats = pipeline.run(noisy_circuit)
+stats = pipeline.run(noisy)
 
 print(stats.logical_error_rate)    # errors / post_selected_shots
 print(stats.ler_error_bar())       # 95% Wilson CI half-width (z=1.96)
 print(stats.ler_error_bar(z=1.0))  # 1-sigma half-width
 print(stats.shots)                 # total shots attempted
-print(stats.post_selected_shots)   # shots surviving post-selection (= shots if no PS)
+print(stats.pre_decode_shots)      # passed raw filters and optional gap rejection
+print(stats.post_selected_shots)   # final scored denominator
 ```
+
+Use `num_workers=1` in notebooks. For multiple CPU workers, put plugin
+classes in importable modules and guard script calls to `run` and `run_batch`
+with `if __name__ == "__main__":` for `spawn`.
 
 ## Sampling rule of thumb
 
@@ -79,7 +85,8 @@ figures or comparisons.
 | `"bplsd"` | cpu | BP with localized statistics decoding. |
 | `"vibe"` | cpu | LDPC 3 ensemble with a circuit-aware partition. |
 | `"relay-bp"` | cpu | Relay-BP over the joint error model. |
-| `"mwpf"` | cpu | Minimum-weight parity factor. Required for PQRM/CrossLS (hyperedges). |
+| `"mle-ilp"` | cpu | SciPy reference for small correlated models. |
+| `"mwpf"` | cpu | Hypergraph decoding for circuits such as PQRM and CrossLS. |
 | `"nv-qldpc-decoder"` | gpu | GPU BP+OSD via `cudaq_qec`. Use `batch_size ≥ 50_000`, `num_workers=1`. |
 
 **Decoder selection rule:**
@@ -94,6 +101,19 @@ figures or comparisons.
 - Use `bposd` for LDPC codes such as BB/PQRM when BP+OSD is the intended decoder.
 - Use `mwpf` for CrossLS/PQRM-style hypergraph decoding, especially when
   high-weight X stabilizers or cross-code surgery create hyperedges.
+
+## Combine a gap rule and recovery
+
+Use `ComplementaryGap` with a solver from `list_sector_solvers()`.
+With a live `Evaluation`, pass `detector_indices=task.available_detector_indices`
+and check `task.verify_causality(soft_postselection=rule)`. A
+`GapRejection` rule chooses which rows reach recovery. A
+`DecoderConfig.chain` sends unresolved rows to subsequent decoders.
+The final decoder supplies the failure policy.
+
+Sinter is optional for native recovery and gap selection. MWPF and
+Tesseract use their Sinter adapters. Keep MWPF 0.2.19's `bp=False` default
+with LDPC 3. See [the API example](../../docs/api/simulation.md#combining-selection-and-recovery).
 
 ## Post-selection
 
@@ -123,7 +143,7 @@ pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("bposd"),
     post_select_corrected_observable_indices=ps_obs,  # discard failed distillations
     target_observable_indices=target_obs,             # measure LER on output qubit only
-    max_errors=50,
+    max_errors=50, num_workers=1,
 )
 stats = pipeline.run(circuit)
 print(f"Post-selection rate: {stats.post_selection_rate:.3f}")
@@ -152,7 +172,7 @@ from lightstim.noise.config import NoiseConfig
 
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("pymatching"),
-    max_errors=100, max_shots=100_000_000, print_progress=False,
+    max_errors=100, max_shots=100_000_000, num_workers=1, print_progress=False,
 )
 
 results = []

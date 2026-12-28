@@ -120,13 +120,12 @@ Decoders register by name and backend under `lightstim/simulation/decoder_backen
    verify `list_decoders()` includes your name and the pipeline produces
    nonzero LER on the trivial single-qubit observable circuit.
 
-The full walkthrough — including three concrete patterns (thin wrapper,
-parameter translation, custom DEM-matrix decode) drawn from the existing
-PyMatching / BPOSD / MWPF / cudaqx implementations — lives in
-[`skills/extend-new-decoder/SKILL.md`](skills/extend-new-decoder/SKILL.md).
-Read `skills/simulate-decode/SKILL.md` for how decoders are *used* by
-`SimulationPipeline`, and `lightstim/simulation/README.md` for the
-backend architecture.
+Run [Add a decoder to LightStim](tutorials/how-to-add-new-decoders.ipynb) to check a native
+batch solver, fallback routing and both logical sector costs. The
+[plugin guide](skills/extend-new-decoder/SKILL.md) covers packaging.
+See [Combine decoders, confidence and postselection](tutorials/how-to-combine-decoders.ipynb)
+for the application side and the [backend architecture](lightstim/simulation/README.md)
+for implementation details.
 
 ## 6. Adding a new noise model
 

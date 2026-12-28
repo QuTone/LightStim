@@ -136,6 +136,10 @@ PyMatching decode.
 
 ### Choosing a gap solver
 
+The [composition notebook](../../tutorials/how-to-combine-decoders.ipynb)
+uses the same D19 veto. It changes the gap solver while holding recovery
+fixed, then keeps the gap rule and switches to a BP → BP+LSD chain.
+
 The confidence model and final recovery can use different decoders. For a
 small reference experiment, compute exact minimum-error sector costs with
 SciPy and run matching only on the selected shots.

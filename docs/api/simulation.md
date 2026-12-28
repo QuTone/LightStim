@@ -6,6 +6,9 @@
 sample → post-select → decode → stats pipeline. The optional `ClifftSampler`
 below also accepts Clifford+T circuit text for standalone sampling.
 
+For an executable introduction, [combine a gap rule with a decoder chain](../../tutorials/how-to-combine-decoders.ipynb)
+or [implement a native plugin](../../tutorials/how-to-add-new-decoders.ipynb).
+
 ---
 
 ## `SimulationPipeline`
@@ -31,6 +34,7 @@ pipeline = SimulationPipeline(
     # None follows raw detector and observable tags. [] disables that filter.
     post_select_detector_indices=None,              # List[int] — raw detector indices
     post_select_observable_indices=None,            # List[int] — raw observable indices
+    soft_postselection=None,                        # Optional GapRejection before recovery
     post_select_corrected_observable_indices=None,  # List[int] — after decoding correction
     
     # ── Logical observable targeting ─────────────────────────────────────────
@@ -242,7 +246,8 @@ pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("pymatching"),
     num_workers=2,
 )
-stats = pipeline.run(clifford_circuit)
+if __name__ == "__main__":
+    stats = pipeline.run(clifford_circuit)
 ```
 
 Samples follow the same model across worker counts. Work scheduling can change
@@ -257,6 +262,7 @@ use the standalone sampler below.
 |---|---|---|
 | `post_select_detector_indices` | Shots with any detection event at raw index *i* | State injection ancilla |
 | `post_select_observable_indices` | Shots with a raw (pre-decode) observable flip | Rarely used |
+| `soft_postselection` | Shots with invalid or insufficient confidence under a `GapRejection` rule | [Combine a gap with recovery](#combining-selection-and-recovery) |
 | `post_select_corrected_observable_indices` | Shots where decoder-corrected observable is 1 | Magic state distillation — post-select on output qubits |
 
 The two raw filters are independent. For each, `None` follows that kind of
@@ -360,9 +366,56 @@ from lightstim.simulation.decoder_backend import DecoderConfig
 config = DecoderConfig(
     name="pymatching",    # Decoder name — see table below
     backend="cpu",        # "cpu" | "gpu" | "fpga"
-    params={},            # Decoder-specific kwargs (e.g. {"max_bp_iters": 100})
+    params={},            # For ldpc-bp, try {"max_iterations": 100}
 )
 ```
+
+### Combining selection and recovery
+
+Choose a solver for the **acceptance decision** independently of the decoder
+for **logical recovery**. Start with an `Evaluation` named `selected` as in
+[the live memory example](evaluation.md#restrict-the-inputs-to-acceptance).
+The first two objects determine which shots reach the decoder. Changing the
+recovery configuration leaves that decision intact.
+
+```python
+from lightstim.evaluation import ComplementaryGap, GapRejection
+from lightstim.simulation.decoder_backend import DecoderConfig
+
+metric = ComplementaryGap(
+    decoder="mle-ilp", observable=0,
+    detector_indices=selected.available_detector_indices,
+)
+rule = GapRejection(2, gap=metric, require_exact=True)
+recovery = DecoderConfig("pymatching")
+assert selected.verify_causality(soft_postselection=rule).status == "ok"
+
+report = selected.run(
+    shots=128, seed=817, batch_size=128,
+    soft_postselection=rule, decoder=recovery,
+)
+print(report.metrics)
+```
+
+With LDPC 3 installed, replace just `recovery` and repeat the run.
+
+```python
+recovery = DecoderConfig.chain([
+    DecoderConfig("ldpc-bp", params={"max_iterations": 1}),
+    DecoderConfig("bplsd", on_decode_failure="error"),
+])
+```
+
+| Goal | Where to configure it |
+|---|---|
+| Keep only shots with a sufficient gap | `soft_postselection=rule` in `Evaluation.run` or `SimulationPipeline` |
+| Inspect confidence for every decoded row | `confidence=metric` in `compile_decoder` |
+| Retry a failed prediction | `DecoderConfig.chain` with explicit convergence flags before the last stage |
+| Score or discard unresolved rows | `on_decode_failure` on the last decoder configuration |
+
+The [composition notebook](../../tutorials/how-to-combine-decoders.ipynb)
+checks these choices against the same sampled rows. It also shows how
+to inspect `stage_attempts` and export recovery alone to Sinter.
 
 ### Compiling a decoder outside the pipeline
 
@@ -483,6 +536,8 @@ By default each fault remains a joint event. The solver implements
 `solve_sectors(rows) -> SectorResult`. Use `SectorResult.from_costs`
 for exact costs and `+inf` for unavailable sectors. Register the factory
 at module scope for multiple workers. Aliases share its capabilities.
+The [plugin notebook](../../tutorials/how-to-add-new-decoders.ipynb)
+builds a two-fault solver and checks its costs against an analytic answer.
 
 A different confidence metric can implement the `Confidence` protocol in
 `lightstim.simulation.confidence`. Its `compile(context)` method returns
@@ -498,7 +553,8 @@ use the audited `GapRejection` interface.
 | `"bposd"` | cpu | BP+OSD via `ldpc.BpOsdDecoder`. Alias `bp_osd`. |
 | `"bplsd"` | cpu | BP with localized statistics decoding via `ldpc.BpLsdDecoder`. Alias `bp_lsd`. |
 | `"vibe"` | cpu | Ensemble decoding via `ldpc.Vibe`, with automatic sector selection. |
-| `"mwpf"` | cpu | Minimum-Weight Parity Factor. Handles hyperedges natively. Required for PQRM/CrossLS. |
+| `"mwpf"` | cpu | Minimum-Weight Parity Factor. Handles hyperedges natively, including PQRM and CrossLS. |
+| `"mle-ilp"` | cpu | Exact most-likely-error reference using SciPy. Aliases `mle` and `ilp`. |
 | `"nv-qldpc-decoder"` | gpu | GPU BP+OSD via `cudaq_qec`. Use large `batch_size` (≥50 000). |
 | `"ldpc-bp"` | cpu | Plain BP via `ldpc.BpDecoder`. Aliases `bp` and `ldpc_bp`. |
 | `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Reports per-shot convergence. |
@@ -537,6 +593,10 @@ min-sum normalization (`0.875`) carry over to windows and sector passing.
 | Full matrix | `SingleScanFlooding` | `OSD_CS`, order 10 |
 | Sliding window | `SingleScanFlooding` | `OSD_0` |
 | Sector passing, with or without a window | `SerialHorizontalCheckwise` | Managed by LDPC |
+
+LDPC 3 sector passing partitions the decoding problem internally. The
+two logical hypotheses used for a complementary gap are a separate feature.
+Call `list_sector_solvers()` for solvers that can compute those costs.
 
 A `partition` selects `method="sector_passing"` for BP, BP+OSD and BP+LSD.
 For sector passing, omit whole-matrix options such as `check_update`,
@@ -772,9 +832,10 @@ with explicit `TICK` boundaries to avoid a large expansion.
 
 ## MWPF Decoder Configuration
 
-MWPF (Minimum-Weight Parity Factor, arXiv:2508.04969) handles hyperedges natively —
-required for fold-transversal gates, transversal CNOT, TG distillation, CrossLS, and
-color codes. Surface code / LS circuits without hyperedges should use `pymatching`.
+MWPF (Minimum-Weight Parity Factor, arXiv:2508.04969) handles hyperedges
+natively. It is one option for circuits with fold-transversal gates,
+transversal CNOT, TG distillation, CrossLS or color codes. For graphlike
+surface-code memory, start with `pymatching`.
 
 > **LDPC 3 compatibility** — Keep `bp=False` (the default) with MWPF 0.2.19.
 > Its optional BP preprocessor (`bp=True`) imports `ldpc.ckt_noise` from
@@ -797,7 +858,7 @@ Controls the maximum number of dual variables per cluster. The most important tu
 |------|-----|-------------------|-------|
 | Rotated/Unrotated Surface Code | 50 | No | PyMatching faster for no-hyperedge circuits |
 | Toric Code | 50 | No | Same as surface |
-| Color Code (6-6-6) | **200** | No | Hyperedges essential — MWPF outperforms PyMatching significantly |
+| Color Code (6-6-6) | **200** | No | Preserve correlated hyperedges |
 | BB Code (qLDPC) | **200** | No | Use standard MWPF with LDPC 3 |
 
 ### Configuration examples
@@ -818,9 +879,9 @@ config = DecoderConfig(name="mwpf", params={
 })
 ```
 
-**Critical**: always use `decompose_errors=False` with MWPF (LightStim's pipeline does
-this by default). `decompose_errors=True` destroys hyperedge information and degrades
-MWPF to MWPM-equivalent performance.
+Use the undecomposed detector error model for MWPF recovery so the solver
+sees joint faults. LightStim requests this by default. When supplying a DEM
+directly, preserve the hyperedges in that model.
 
 **Version requirement**: `mwpf >= 0.2.8`. Import via
 `from mwpf import SinterMWPFDecoder`. Install `lightstim[decoders]` for the

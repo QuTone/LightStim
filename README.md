@@ -84,6 +84,7 @@ LightStim/
 │   ├── extend-new-decoder/     # Add a new decoder backend
 │   └── gotchas/                # Known pitfalls and debugging patterns
 ├── notebooks/                  # Jupyter notebooks by topic
+├── tutorials/                  # Compose decoders or write a plugin
 ├── examples/                   # Evaluation scripts, configs and integrations
 ├── benchmarks/                 # Simulation scripts and paper artifacts
 ├── requirements.txt
@@ -229,6 +230,11 @@ assert ops[1].gate_counts()["CX"] == 400
 ```
 
 ### Decoder options
+
+[Combine decoders, confidence and postselection](tutorials/how-to-combine-decoders.ipynb)
+walks through one noisy memory experiment. Decide which shots to accept with
+an MLE gap, then use PyMatching or an LDPC 3 chain for recovery. To implement
+your own solver, follow [Add a decoder to LightStim](tutorials/how-to-add-new-decoders.ipynb).
 
 | Decoder | Config | Notes |
 |---|---|---|
@@ -453,7 +459,7 @@ for the full endpoint list and `LightStim-front-end`'s README for the UI side.
 
 ## Try it with your AI coding agent
 
-No tutorial needed. If you use Claude Code, Codex, Cursor, or any AI coding assistant,
+If you use Claude Code, Codex, Cursor, or any AI coding assistant,
 paste the prompt below and let it build your first experiment:
 
 > Read `skills/SKILL.md` in this repo first. Then build an unrotated surface code
