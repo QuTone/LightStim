@@ -226,8 +226,16 @@ def test_tesseract_registered_and_runs():
     skips cleanly instead of crashing the whole session; build tesseract_decoder
     from source on this machine to actually run this test.
     """
-    importorskip_safe("tesseract_decoder")
+    import multiprocessing as mp
 
+    # Some wheels enable FTZ/DAZ on import. Keep even the actual decode out
+    # of pytest's main thread so subnormal probabilities survive later tests.
+    importorskip_safe("tesseract_decoder", probe_only=True)
+    with mp.get_context("spawn").Pool(1) as pool:
+        pool.apply_async(_run_tesseract_pipeline).get(timeout=60)
+
+
+def _run_tesseract_pipeline():
     assert "tesseract" in list_decoders()
     pipeline = SimulationPipeline(
         decoder_config=DecoderConfig("tesseract", params={"det_beam": 40}),

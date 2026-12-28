@@ -1,8 +1,8 @@
-"""Common binary-channel preparation for the CPU matrix decoders."""
+"""Common binary-channel preparation for matrix decoders."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -57,6 +57,4 @@ class _WithOffsets:
             result = self.solver.decode_batch(syndromes)
         if self.logical_offset is None:
             return result
-        return DecodeResult(
-            result.predictions ^ self.logical_offset, result.converged, iterations=result.iterations,
-        )
+        return replace(result, predictions=result.predictions ^ self.logical_offset)

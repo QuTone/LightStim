@@ -232,3 +232,90 @@ def test_joint_context_recovers_exact_priors_only_for_the_reference_dem():
     assert ctx.correlated.dem.num_errors == custom.num_errors
     assert ctx.correlated.dem != reference.dem
     assert ctx.graphlike.dem is custom
+
+
+@pytest.mark.parametrize("gauge", [False, True])
+def test_partial_decomposition_recovers_exact_priors_and_preserves_options(gauge):
+    circuit = _memory() + stim.Circuit("""
+        R 100
+        X_ERROR(0.1) 100
+        M 100
+        DETECTOR rec[-1]
+        DETECTOR rec[-1]
+        DETECTOR rec[-1]
+    """)
+    if gauge:
+        circuit += stim.Circuit("RX 101\nM 101\nDETECTOR rec[-1]")
+    options = {"allow_gauge_detectors": gauge, "approximate_disjoint_errors": True}
+    with pytest.raises(ValueError, match="decompose"):
+        circuit.detector_error_model(decompose_errors=True, **options)
+    partial = circuit.detector_error_model(
+        decompose_errors=True, ignore_decomposition_failures=True, **options,
+    )
+    assert "^" in str(partial)
+    ctx = DecoderContext(circuit, dem=partial, **options)
+    joint = ctx.correlated
+    assert joint.allow_gauge_detectors is gauge
+    assert joint.approximate_disjoint_errors
+    assert joint.dem == circuit.detector_error_model(**options)
+    # Never replace a user's noise model just because its dimensions match.
+    override = partial + stim.DetectorErrorModel("error(0.4) D1 ^ L0")
+    custom = DecoderContext(circuit, dem=override, **options).correlated
+    assert custom.dem != joint.dem and custom.dem.num_errors == override.num_errors
+
+
+def test_chain_validates_input_once_and_checks_each_stage(monkeypatch):
+    from lightstim.simulation.decoder_backend import core
+
+    class Bad(Echo):
+        def decode_batch(self, syndromes):
+            return DecodeResult(np.full_like(syndromes, 2))
+
+    monkeypatch.setitem(registry._decoder_registry, "good", {"cpu": Echo})
+    monkeypatch.setitem(registry._decoder_registry, "bad", {"cpu": Bad})
+    context = DecoderContext(dem=stim.DetectorErrorModel("error(0.1) D0 L0"))
+    inner = {"name": "chain", "params": {"stages": ["good", "good"]}}
+    model = compile_decoder(get_decoder("chain", stages=[inner, "good"]), context)
+    bits = core._bits
+    checked = []
+
+    def count(data, shape, label):
+        if label == "syndromes":
+            checked.append(shape)
+        return bits(data, shape, label)
+
+    monkeypatch.setattr(core, "_bits", count)
+    result = model.decode_batch(np.array([[False], [True], [False]]))
+    assert result.stage_attempts == (3, 1)
+    assert checked == [(3, 1)]
+    with pytest.raises(ValueError, match="syndromes"):
+        model.decode_batch([[2]])
+    for stages in (["bad", "good"], ["good", "bad"]):
+        with pytest.raises(ValueError, match="observable predictions"):
+            compile_decoder(get_decoder("chain", stages=stages), context).decode_batch([[1]])
+
+
+def test_checked_offsets_preserve_result_fields_and_validate_corrections():
+    from lightstim.simulation.decoder_backend.decoders._matrix import (
+        compile_matrix_decoder,
+    )
+
+    class Solver(Echo):
+        def decode_batch(self, syndromes):
+            return DecodeResult(
+                syndromes, np.ones(len(syndromes), bool), corrections=syndromes,
+                iterations=np.arange(len(syndromes)), stage_attempts=(len(syndromes),),
+            )
+
+    ctx = DecoderContext(dem=stim.DetectorErrorModel("error(0.75) D0 L0"))
+    decoder = Echo()
+    decoder.compile = lambda ctx: compile_matrix_decoder(ctx.matrices, lambda *args: Solver())
+    result = compile_decoder(decoder, ctx).decode_batch([[1], [0]])
+    assert result.predictions.tolist() == [[1], [0]]
+    assert result.stage_attempts == (2,)
+    assert result.corrections.tolist() == [[0], [1]]
+    assert result.iterations.tolist() == [0, 1]
+    invalid = Echo()
+    invalid.decode_batch = lambda rows: DecodeResult(rows, corrections=[1, 0])
+    with pytest.raises(ValueError, match="correction"):
+        compile_decoder(invalid, ctx).decode_batch([[1], [0]])

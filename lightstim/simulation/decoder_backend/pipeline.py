@@ -18,7 +18,7 @@ from ._accounting import count_decoded_batch, observable_ids, validate_indices, 
 from .config import DecoderConfig, PipelineConfig, SimulationStats
 from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
-from .registry import get_decoder
+from .registry import _worker_factories, get_decoder
 from .worker import _decode_worker_cpu
 
 
@@ -158,15 +158,6 @@ class SimulationPipeline:
             values = getattr(self.config, name)
             if values is not None:
                 validate_indices(values, declared, name)
-        # Validate the decoder config in the parent process before spawning
-        # workers. Params are included so a chain resolves (and validates) its
-        # stage names here rather than dying silently inside a worker.
-        # Decoder constructors can consume nested settings while parsing them.
-        get_decoder(
-            self.config.decoder.name,
-            backend=self.config.decoder.backend,
-            **deepcopy(self.config.decoder.params),
-        )
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
         return self._run_custom(circuit, meta, post_indices, targets)
@@ -250,19 +241,24 @@ class SimulationPipeline:
                 targets,
             )
 
-        # Multi-process
-        # Use shared-memory synchronized primitives directly.
-        # This avoids Manager proxy IPC overhead under high worker counts.
-        shots_counter = mp.Value("q", 0)      # reserved work (caps overshoot)
-        completed_counter = mp.Value("q", 0)  # decoded work (drives progress/stats)
-        pre_decode_counter = mp.Value("q", 0)
-        post_counter = mp.Value("q", 0)
-        errors_counter = mp.Value("q", 0)
-        lock = mp.Lock()
+        # Resolve names and validate parameters before starting any workers.
+        # Only factories cross the process boundary, never native solver state.
+        factories = _worker_factories(
+            decoder_name, self.config.decoder.backend, deepcopy(self.config.decoder.params),
+        )
+        # A process forked after parallel decoding inherits native thread pools
+        # without their threads. Use one local context for all shared primitives.
+        ctx = mp.get_context("spawn")
+        shots_counter = ctx.Value("q", 0)      # reserved work (caps overshoot)
+        completed_counter = ctx.Value("q", 0)  # decoded work (drives progress/stats)
+        pre_decode_counter = ctx.Value("q", 0)
+        post_counter = ctx.Value("q", 0)
+        errors_counter = ctx.Value("q", 0)
+        lock = ctx.Lock()
 
         procs = []
         for wid in range(self.config.num_workers):
-            p = mp.Process(
+            p = ctx.Process(
                 target=_decode_worker_cpu,
                 args=(
                     circuit,
@@ -286,6 +282,7 @@ class SimulationPipeline:
                     completed_counter,
                 ),
                 kwargs={
+                    "decoder_factories": factories,
                     "pre_decode_counter": pre_decode_counter,
                     "soft_postselection": self.config.soft_postselection,
                     "allow_gauge_detectors": self.config.allow_gauge_detectors,

@@ -32,6 +32,7 @@ def _decode_worker_cpu(
     completed_counter=None,
     allow_gauge_detectors: bool = False,
     *,
+    decoder_factories: dict[tuple[str, str], type] | None = None,
     pre_decode_counter=None,
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
     seed: int = 0,
@@ -50,12 +51,14 @@ def _decode_worker_cpu(
     reserved — work. At termination the two are equal.
     """
     from ._accounting import count_decoded_batch
-    from .registry import get_decoder
+    from .registry import _register_worker_factories, get_decoder
     from .post_select import apply_post_selection
 
     if gpu_id is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
 
+    if decoder_factories:
+        _register_worker_factories(decoder_factories)
     decoder = get_decoder(decoder_name, backend=decoder_backend, **decoder_params)
     context = DecoderContext(circuit, allow_gauge_detectors=allow_gauge_detectors)
     compiled = compile_decoder(decoder, context)

@@ -395,6 +395,23 @@ def test_decoder_config_cpu(name):
     assert cfg.name is not None
 
 
+@pytest.mark.parametrize("route", [
+    {"window": 3, "commit": 1}, {"method": "sector_passing"}, {"partition": [0, 1]},
+])
+def test_cpu_bposd_route_overrides_only_remove_incompatible_presets(route):
+    cfg = _decoder_config("bposd")
+    _apply_decoder_overrides(cfg, route)
+    assert cfg.params["max_iterations"] == 1000 and cfg.params["precision"] == "f64"
+    if "window" in route:
+        assert cfg.params["osd_order"] == 0 and cfg.params["osd_method"] == "osd_0"
+    else:
+        assert not {"bp_method", "osd_order", "osd_method"} & cfg.params.keys()
+    # Invalid explicit settings must reach validation rather than vanish.
+    explicit = _decoder_config("bposd")
+    _apply_decoder_overrides(explicit, {**route, "osd_order": 4})
+    assert explicit.params["osd_order"] == 4
+
+
 def test_cpu_bp_overrides_replace_only_presets():
     cpu = _decoder_config("bposd")
     assert cpu.params["ms_scaling_factor"] == 0.875

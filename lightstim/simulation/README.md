@@ -63,7 +63,9 @@ Requesting a backend with no registration raises `ImportError` immediately (e.g.
 
 ## 4. Unified BP+OSD Parameters
 
-The CPU and GPU BP+OSD backends share the following parameter names.
+The CPU and GPU BP+OSD backends share the following parameter names for
+full-matrix decoding. CPU windows default to OSD-0. With sector passing,
+LDPC selects the OSD repair internally.
 
 | Unified param | CPU (`ldpc` 3) | GPU (`cudaq_qec`) | Default |
 |---|---|---|---|
@@ -111,7 +113,8 @@ prediction.
 **PipelineConfig** (dataclass):
 - `max_shots`, `max_errors` — stopping conditions
 - `batch_size` — shots per sampling batch (default 10 000)
-- `num_workers` — parallel processes
+- `num_workers` — parallel processes. With multiple workers, LightStim uses `spawn`.
+  Use a main guard in scripts and define custom decoder classes at module scope.
 - `decoder`: DecoderConfig
 - `post_select_detector_indices`: Optional[List[int]] — if None, infer from circuit tags
 - `post_select_observable_indices`: Optional[List[int]] — if None, infer from circuit tags
@@ -221,7 +224,9 @@ pipeline = SimulationPipeline(
     progress_output="print",
     progress_interval_sec=10.0,
 )
-stats = pipeline.run(circuit, json_metadata={"d": 3, "p": 0.001})
+# Multi-worker calls use spawn. Guard script entry points.
+if __name__ == "__main__":
+    stats = pipeline.run(circuit, json_metadata={"d": 3, "p": 0.001})
 
 # Exact MLE: unlimited by default.
 mle_pipeline = SimulationPipeline(

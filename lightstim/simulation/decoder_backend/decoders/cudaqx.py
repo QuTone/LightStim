@@ -1,80 +1,33 @@
-"""GPU BP+OSD decoder via cudaq_qec nv-qldpc-decoder.
-
-Wraps cudaq_qec's H-matrix API in the sinter CompiledDecoder interface.
-Registration is skipped silently if cudaq_qec is not installed.
-"""
+"""GPU BP+OSD via CUDA-Q's dense matrix API, with lazy worker-local imports."""
 
 from __future__ import annotations
 
-import math
-from typing import Any, Dict
+from typing import Any
 
 import numpy as np
-import sinter
-import stim
 
-from ..dem_matrices import dem_to_matrices as _dem_to_matrices
+from ..core import CompiledDecoder, DecoderContext, DecodeResult
 from ..registry import register_decoder
-
-# ---------------------------------------------------------------------------
-# sinter CompiledDecoder wrapper
-# ---------------------------------------------------------------------------
+from ..sinter_adapter import SinterCompatibleDecoder
+from ._matrix import compile_matrix_decoder
 
 
-class CudaQxCompiledDecoder(sinter.CompiledDecoder):
-    """Compiled decoder that wraps a cudaq_qec decoder instance."""
+class CudaQxCompiledDecoder:
+    """Project CUDA-Q corrections directly from unpacked LightStim batches."""
 
-    def __init__(
-        self,
-        decoder,
-        obs_matrix: np.ndarray,
-        n_detectors: int,
-        n_observables: int,
-    ) -> None:
+    def __init__(self, decoder, obs_matrix: np.ndarray):
         self._decoder = decoder
-        self._obs_matrix = obs_matrix  # (n_obs, n_err) uint8
-        self._n_detectors = n_detectors
-        self._n_observables = n_observables
+        self._obs_matrix = obs_matrix
 
-    def decode_shots_bit_packed(
-        self,
-        *,
-        bit_packed_detection_event_data: np.ndarray,
-    ) -> np.ndarray:
-        """Decode bit-packed detector data; return bit-packed observable predictions.
-
-        Args:
-            bit_packed_detection_event_data: uint8 array of shape
-                (shots, ceil(n_detectors/8)), little-endian bit order.
-
-        Returns:
-            uint8 array of shape (shots, ceil(n_observables/8)), little-endian.
-        """
-        shots = bit_packed_detection_event_data.shape[0]
-
-        # Unpack to (shots, n_dets) float64 for cudaq_qec.
-        # Pipeline packs with little-endian to match sinter.Decoder convention.
-        syndromes_bits = np.unpackbits(
-            bit_packed_detection_event_data, axis=1, bitorder="little"
-        )[:, : self._n_detectors]
-        syndromes = syndromes_bits.astype(np.float64)
-
-        # cudaq_qec decode_batch returns list[DecoderResult]
-        results = self._decoder.decode_batch(syndromes)
-
-        # Stack corrections: (shots, n_err) uint8
-        corrections = np.array(
-            [np.asarray(r.result, dtype=np.uint8) for r in results]
-        )
-
-        # Logical flips: (shots, n_obs) uint8
-        obs_preds = (corrections @ self._obs_matrix.T) % 2
-
-        # Pack to little-endian to match sinter.Decoder convention.
-        n_obs_bytes = math.ceil(self._n_observables / 8)
-        packed = np.packbits(obs_preds, axis=1, bitorder="little")
-        # packbits may produce more bytes than needed; trim to exact size
-        return packed[:, :n_obs_bytes]
+    def decode_batch(self, syndromes: np.ndarray) -> DecodeResult:
+        if not len(syndromes):
+            return DecodeResult(np.empty((0, self._obs_matrix.shape[0]), dtype=np.uint8))
+        rows = np.ascontiguousarray(syndromes, dtype=np.float64)
+        results = self._decoder.decode_batch(rows)
+        corrections = np.asarray([r.result for r in results], dtype=np.uint8)
+        if corrections.shape != (len(rows), self._obs_matrix.shape[1]):
+            raise ValueError("Expected one CUDA-Q correction per syndrome and error mechanism")
+        return DecodeResult((corrections @ self._obs_matrix.T) & 1)
 
 
 # ---------------------------------------------------------------------------
@@ -104,7 +57,7 @@ def _unified_to_gpu(params: dict) -> dict:
       bp_method         → bp_method  ('min_sum'→1, 'product_sum'→0)
       ms_scaling_factor → scale_factor
       osd_order         → osd_order  (unchanged)
-      osd_method        → osd_method  (case-normalised to lowercase)
+      osd_method        → osd_method  (integer method code)
       use_osd           → use_osd  (unchanged)
     """
     out = {}
@@ -120,12 +73,7 @@ def _unified_to_gpu(params: dict) -> dict:
     return out
 
 
-# ---------------------------------------------------------------------------
-# sinter Decoder (picklable, stores only primitives)
-# ---------------------------------------------------------------------------
-
-
-class CudaQxDecoder(sinter.Decoder):
+class CudaQxDecoder(SinterCompatibleDecoder):
     """GPU-accelerated BP+OSD via cudaq_qec.
 
     Accepts unified parameter names shared with the CPU backend (see bposd.py):
@@ -143,15 +91,15 @@ class CudaQxDecoder(sinter.Decoder):
         **params: Any,
     ) -> None:
         self._decoder_name = decoder_name
-        self._params: Dict[str, Any] = params
+        self._params = params
 
-    # Required by sinter.Decoder
-    def compile_decoder_for_dem(
-        self, *, dem: stim.DetectorErrorModel
-    ) -> CudaQxCompiledDecoder:
-        import cudaq_qec as qec  # noqa: F401
+    def compile(self, context: DecoderContext) -> CompiledDecoder:
+        return compile_matrix_decoder(context.correlated.matrices, self._build)
 
-        H, obs_matrix, probs = _dem_to_matrices(dem)
+    def _build(self, checks, logicals, probs) -> CudaQxCompiledDecoder:
+        # Import only after the worker selects its CUDA device.
+        import cudaq_qec as qec
+
         # Defaults match the reference configuration; user params override them.
         params = {
             "error_rate_vec": probs,
@@ -164,29 +112,14 @@ class CudaQxDecoder(sinter.Decoder):
             "scale_factor":   0,          # ms_scaling_factor=0 for min_sum
             **_unified_to_gpu(self._params),
         }
-        decoder = qec.get_decoder(self._decoder_name, H, **params)
-        return CudaQxCompiledDecoder(
-            decoder, obs_matrix, dem.num_detectors, dem.num_observables
-        )
+        decoder = qec.get_decoder(self._decoder_name, checks.toarray(order="C"), **params)
+        return CudaQxCompiledDecoder(decoder, logicals.toarray(order="C"))
 
-    # sinter calls this when pickling workers; we only store primitives
     def __repr__(self) -> str:
         return f"CudaQxDecoder(decoder_name={self._decoder_name!r}, **{self._params!r})"
 
 
-# ---------------------------------------------------------------------------
-# Registration (no eager cudaq_qec import)
-# ---------------------------------------------------------------------------
-# We register the decoder unconditionally. The actual `import cudaq_qec`
-# is deferred to `CudaQxDecoder.compile_decoder_for_dem` (the lazy import
-# at the top of that method), so every multiprocessing worker that uses
-# a CPU decoder avoids paying the cudaq_qec startup cost — which in turn
-# forks nvidia-smi twice and grabs an NVML global lock. With many
-# concurrent workers this used to hang the GPU driver.
-#
-# GPU decoder users still get a clear ImportError at first use if
-# cudaq_qec is not installed.
-
+# Keep CUDA-Q lazy. Importing it runs nvidia-smi and takes a global NVML lock.
 register_decoder("nv-qldpc-decoder", CudaQxDecoder, backend="gpu")
 # GPU override for the "bposd" name so DecoderConfig(name="bposd", backend="gpu") works
 register_decoder("bposd", CudaQxDecoder, backend="gpu")

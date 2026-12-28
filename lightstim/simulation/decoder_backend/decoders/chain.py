@@ -13,7 +13,13 @@ from typing import Any
 import numpy as np
 
 from ..config import DecoderConfig
-from ..core import CompiledDecoder, DecoderContext, DecodeResult, compile_decoder
+from ..core import (
+    CompiledDecoder,
+    DecoderContext,
+    DecodeResult,
+    _checked_result,
+    _compile_inner,
+)
 from ..registry import get_decoder, register_decoder
 from ..sinter_adapter import SinterCompatibleDecoder
 
@@ -77,7 +83,7 @@ class ChainDecoder(SinterCompatibleDecoder):
 
     def compile(self, context: DecoderContext) -> CompiledDecoder:
         return _CompiledChain(
-            [compile_decoder(d, context) for d in self._stage_decoders],
+            [_compile_inner(d, context) for d in self._stage_decoders],
             context.num_observables,
         )
 
@@ -96,7 +102,9 @@ class _CompiledChain:
             if not pending.size:
                 break
             attempts[k] = len(pending)
-            result = stage.decode_batch(syndromes if k == 0 else syndromes[pending])
+            # Selecting pending rows preserves the validated binary input contract.
+            rows = syndromes if k == 0 else syndromes[pending]
+            result = _checked_result(stage.decode_batch(rows), len(rows), self.num_observables)
             predictions[pending] = result.predictions
             if result.converged is None:
                 if k != len(self.stages) - 1:

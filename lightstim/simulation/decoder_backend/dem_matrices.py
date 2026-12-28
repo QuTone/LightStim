@@ -21,6 +21,7 @@ Matrix = np.ndarray | sp.csr_matrix
 
 def join_decomposed_errors(
     dem: stim.DetectorErrorModel, *, circuit: stim.Circuit | None = None,
+    allow_gauge_detectors: bool = False,
 ) -> stim.DetectorErrorModel:
     """Rejoin the components of each Stim fault without expanding repeat blocks.
 
@@ -40,12 +41,15 @@ def join_decomposed_errors(
         try:
             graph = circuit.detector_error_model(
                 decompose_errors=True, approximate_disjoint_errors=True,
+                ignore_decomposition_failures=True, allow_gauge_detectors=allow_gauge_detectors,
             )
         except ValueError:
             # A custom DEM can be valid even if the circuit cannot decompose.
             graph = None
         if graph is not None and graph == dem:
-            return circuit.detector_error_model(approximate_disjoint_errors=True)
+            return circuit.detector_error_model(
+                approximate_disjoint_errors=True, allow_gauge_detectors=allow_gauge_detectors,
+            )
 
     def joined(instruction):
         targets = [t for t in instruction.targets_copy() if not t.is_separator()]

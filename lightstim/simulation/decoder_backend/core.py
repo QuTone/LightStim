@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Protocol
 
@@ -65,6 +65,13 @@ class DecoderContext:
             return self._provided_dem
         return self._derive(decompose=False)
 
+    def with_dem(self, dem: stim.DetectorErrorModel) -> DecoderContext:
+        """Use a new task model with the same circuit and DEM derivation options."""
+        return DecoderContext(
+            self.circuit, dem=dem, allow_gauge_detectors=self.allow_gauge_detectors,
+            approximate_disjoint_errors=self.approximate_disjoint_errors,
+        )
+
     @property
     def graphlike(self) -> DecoderContext:
         """Request Stim decomposition only for the stages that need it."""
@@ -74,10 +81,7 @@ class DecoderContext:
 
     @cached_property
     def _decomposed_context(self) -> DecoderContext:
-        return DecoderContext(
-            self.circuit, dem=self._derive(decompose=True),
-            approximate_disjoint_errors=self.approximate_disjoint_errors,
-        )
+        return self.with_dem(self._derive(decompose=True))
 
     @property
     def correlated(self) -> DecoderContext:
@@ -89,10 +93,12 @@ class DecoderContext:
 
     @cached_property
     def _joint_context(self) -> DecoderContext | None:
-        joint = join_decomposed_errors(self.dem, circuit=self.circuit)
+        joint = join_decomposed_errors(
+            self.dem, circuit=self.circuit, allow_gauge_detectors=self.allow_gauge_detectors,
+        )
         if joint is self.dem:
             return None
-        return DecoderContext(self.circuit, dem=joint)
+        return self.with_dem(joint)
 
     @cached_property
     def matrices(self):
@@ -150,29 +156,38 @@ class _CheckedDecoder:
             raise ValueError("Syndromes must have shape (shots, num_detectors)")
         n = len(data)
         rows = _bits(data, (n, self.num_detectors), "syndromes")
-        result = self.inner.decode_batch(rows)
-        if not isinstance(result, DecodeResult):
-            raise TypeError("decode_batch must return a DecodeResult")
-        predictions = _bits(result.predictions, (n, self.num_observables), "observable predictions")
-        flags = result.converged
-        if flags is not None and (np.shape(flags) != (n,) or np.asarray(flags).dtype.kind != "b"):
-            raise ValueError("Expected one boolean convergence flag per shot")
-        if result.iterations is not None and np.shape(result.iterations) != (n,):
-            raise ValueError("Expected one iteration count per shot")
-        if result.corrections is not None and (
-            result.corrections.ndim != 2 or len(result.corrections) != n
-        ):
-            raise ValueError("Expected one correction row per shot")
-        return DecodeResult(
-            predictions, None if flags is None else np.asarray(flags),
-            result.corrections, result.iterations, result.stage_attempts,
-        )
+        return _checked_result(self.inner.decode_batch(rows), n, self.num_observables)
 
 
-def compile_decoder(decoder, context: DecoderContext) -> CompiledDecoder:
-    """Compile a native or existing Sinter decoder with the same checked batch API."""
+def _checked_result(result: DecodeResult, n: int, width: int) -> DecodeResult:
+    """Check each stage before its output can be broadcast or indexed by a chain."""
+    if not isinstance(result, DecodeResult):
+        raise TypeError("decode_batch must return a DecodeResult")
+    predictions = _bits(result.predictions, (n, width), "observable predictions")
+    flags = None if result.converged is None else np.asarray(result.converged)
+    if flags is not None and (flags.shape != (n,) or flags.dtype.kind != "b"):
+        raise ValueError("Expected one boolean convergence flag per shot")
+    if result.iterations is not None and np.shape(result.iterations) != (n,):
+        raise ValueError("Expected one iteration count per shot")
+    corrections = result.corrections
+    if corrections is not None and (
+        not isinstance(corrections, np.ndarray) or corrections.ndim != 2 or len(corrections) != n
+    ):
+        raise ValueError("Expected a 2D array with one correction row per shot")
+    if predictions is result.predictions and flags is result.converged:
+        return result
+    return replace(result, predictions=predictions, converged=flags)
+
+
+def _compile_inner(decoder, context: DecoderContext) -> CompiledDecoder:
+    """Compile for callers that already validate inputs and check the stage result."""
     if not callable(getattr(decoder, "compile", None)):
         from .sinter_adapter import SinterDecoderAdapter
 
         decoder = SinterDecoderAdapter(decoder)
-    return _CheckedDecoder(decoder.compile(context), context.num_detectors, context.num_observables)
+    return decoder.compile(context)
+
+
+def compile_decoder(decoder, context: DecoderContext) -> CompiledDecoder:
+    """Compile a native or existing Sinter decoder with the same checked batch API."""
+    return _CheckedDecoder(_compile_inner(decoder, context), context.num_detectors, context.num_observables)

@@ -6,11 +6,12 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+import stim
 
 from ..core import CompiledDecoder, DecoderContext, DecodeResult
 from ..registry import register_decoder
 from ..sinter_adapter import SinterCompatibleDecoder
-from ._matrix import compile_matrix_decoder
+from ._matrix import _WithOffsets, compile_matrix_decoder
 
 _BP_METHODS = {
     "min_sum": "MinSum", "minimum_sum": "MinSum", "ms": "MinSum",
@@ -54,14 +55,58 @@ def _translate(params: dict) -> tuple[dict, bool]:
     return options, legacy_width
 
 
+def _bp_defaults(options: dict, *, osd: bool, sector: bool) -> None:
+    """Keep the v2 presets wherever the selected LDPC 3 algorithm supports them."""
+    # Changing precision can change tie breaking even for identical priors.
+    options.setdefault("precision", "f64")
+    options.setdefault("max_iterations", 1000 if osd else 100)
+    options.setdefault("min_sum_normalization", 0.875)
+    if osd:
+        options.setdefault("llr_history", "final")
+        options.setdefault("schedule", "SerialHorizontalCheckwise" if sector else _SCHEDULES["parallel"])
+    else:
+        options.setdefault("schedule", _SCHEDULES["serial"])
+    if sector:
+        # Sector passing owns the check update and the OSD repair.
+        return
+    options.setdefault("check_update", "MinSum")
+    if osd:
+        if options.get("window") is not None:
+            options.setdefault("osd_method", "OSD_0")
+        else:
+            method = options.setdefault("osd_method", "OSD_CS")
+            if str(method).lower() != "osd_0":
+                options.setdefault("osd_order", 10)
+
+
+def _set_window_rounds(context: DecoderContext, options: dict) -> None:
+    """Carry detector times across conversion to a PCM or SectorModel."""
+    if options.get("window") is not None and options.get("detector_rounds") is None:
+        from ldpc.window import detector_rounds_from_coordinates
+
+        source = context.circuit if context.circuit_defines_dem else context.dem
+        options["detector_rounds"] = detector_rounds_from_coordinates(source, time_coordinate=2)
+
+
+def _residual_dem(dem: stim.DetectorErrorModel) -> stim.DetectorErrorModel:
+    """Complement signed faults while keeping the DEM's coordinates, IDs and repeat blocks."""
+    residual = stim.DetectorErrorModel()
+    for inst in dem:
+        if inst.type == "repeat":
+            inst = stim.DemRepeatBlock(inst.repeat_count, _residual_dem(inst.body_copy()))
+        elif inst.type == "error" and (p := inst.args_copy()[0]) > 0.5:
+            inst = stim.DemInstruction("error", [1 - p], inst.targets_copy(), tag=inst.tag)
+        residual.append(inst)
+    return residual
+
+
 def _structured_problem(context: DecoderContext, options: dict):
     """Keep circuit structure for Vibe and sector passing, respecting task overrides."""
     if context.circuit_defines_dem:
         return context.circuit
 
     dem = context.dem
-    if (context.circuit is not None and options.get("partition") is None
-            and options.get("method") != "full"):
+    if context.circuit is not None and options.get("partition") is None:
         try:
             from ldpc.sector import SectorModel
 
@@ -70,12 +115,7 @@ def _structured_problem(context: DecoderContext, options: dict):
             # No usable circuit split. LDPC can still infer a partition from
             # the task DEM or select the full matrix for automatic Vibe.
             return dem
-        if options.get("window") is not None and options.get("detector_rounds") is None:
-            from ldpc.window import detector_rounds_from_coordinates
-
-            # SectorModel loses the coordinate information used by the
-            # circuit/DEM entry points to infer the window schedule.
-            options["detector_rounds"] = detector_rounds_from_coordinates(dem, time_coordinate=2)
+        _set_window_rounds(context, options)
         return model
     return dem
 
@@ -115,28 +155,20 @@ class _LdpcDecoder(SinterCompatibleDecoder):
         if conflicts:
             raise ValueError(f"DecoderContext supplies {sorted(conflicts)}")
 
-        self.structured = (
-            self.solver is ldpc.Vibe or options.get("method") == "sector_passing"
-            or options.get("partition") is not None or options.get("window") is not None
-        )
+        if options.get("partition") is not None:
+            if options.get("method") == "full":
+                raise ValueError("partition requires sector passing, not method='full'")
+            if self.solver is not ldpc.Vibe and options.get("method") is None:
+                options["method"] = "sector_passing"
+        sector = options.get("method") == "sector_passing" or options.get("partition") is not None
+        self.auto_vibe = self.solver is ldpc.Vibe and options.get("method") is None and not sector
+        self.structured = sector or self.auto_vibe
         if self.solver is ldpc.BpOsdDecoder:
             options.pop("use_osd", None)  # GPU-only switch in shared configurations.
             if str(options.get("osd_method", "")).lower() == "osd0":
                 options["osd_method"] = "OSD_0"
-        if not self.structured and self.solver in (ldpc.BpDecoder, ldpc.BpOsdDecoder):
-            plain = self.solver is ldpc.BpDecoder
-            # Preserve the precision of the v2 solvers. Single precision can
-            # change tie breaking even with identical schedules and priors.
-            options.setdefault("precision", "f64")
-            options.setdefault("max_iterations", 100 if plain else 1000)
-            options.setdefault("schedule", _SCHEDULES["serial" if plain else "parallel"])
-            options.setdefault("check_update", "MinSum")
-            options.setdefault("min_sum_normalization", 0.875)
-            if not plain:
-                options.setdefault("llr_history", "final")
-                method = options.setdefault("osd_method", "OSD_CS")
-                if str(method).lower() != "osd_0":
-                    options.setdefault("osd_order", 10)
+        if self.solver in (ldpc.BpDecoder, ldpc.BpOsdDecoder):
+            _bp_defaults(options, osd=self.solver is ldpc.BpOsdDecoder, sector=sector)
         self.options = options
 
     def compile(self, context: DecoderContext) -> CompiledDecoder:
@@ -148,10 +180,37 @@ class _LdpcDecoder(SinterCompatibleDecoder):
             options["max_iterations"] = context.matrices[0].shape[1]
         if self.structured and context.num_detectors:
             problem = _structured_problem(context, options)
-            solver = self.solver(problem, backend="cpu", **options)
+            try:
+                solver = self.solver(problem, backend="cpu", **options)
+            except ValueError:
+                # Automatic Vibe accepts signed sector problems directly. If it
+                # needs the whole DEM, keep that input type: a bare matrix would
+                # select different iteration, normalization and repair defaults.
+                if not self.auto_vibe or not isinstance(problem, (stim.Circuit, stim.DetectorErrorModel)):
+                    raise
+                from ldpc.dem import compile_dem
+
+                # Match LDPC's direct Circuit conversion. Explicit task DEMs
+                # already carry their own noise and take precedence.
+                dem = (
+                    problem.detector_error_model(approximate_disjoint_errors=True)
+                    if isinstance(problem, stim.Circuit) else problem
+                )
+                frame = compile_dem(dem)
+                if not frame.detector_offset.any() and not frame.logical_offset.any():
+                    raise
+                residual = context.with_dem(_residual_dem(dem))
+                solver = self.solver(_structured_problem(residual, options), backend="cpu", **options)
+                return _WithOffsets(
+                    _CompiledLdpc(solver, self.num_threads, context.num_observables),
+                    frame.detector_offset, frame.logical_offset, context.num_observables,
+                )
             return _CompiledLdpc(solver, self.num_threads, context.num_observables)
 
         def build(checks, logicals, priors):
+            # Whole-matrix decoders, including sliding windows, need both
+            # offsets. Passing detector_rounds keeps the window plan intact.
+            _set_window_rounds(context, options)
             solver = self.solver(
                 checks, backend="cpu", channel_probs=priors,
                 logical_observables=logicals if context.num_observables else None,

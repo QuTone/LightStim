@@ -227,3 +227,132 @@ def test_windowed_circuit_and_sinter_task_agree(name):
     flags = np.ones(len(rows), bool) if task.last_flags is None else task.last_flags
     np.testing.assert_array_equal(flags, expected.converged)
     assert "detector_rounds" not in decoder.options
+
+
+@pytest.mark.parametrize("name,options", [
+    ("ldpc-bp", {"window": 3, "commit": 1}),
+    ("bposd", {"window": 3, "commit": 1}),
+    ("bplsd", {"window": 3, "commit": 1}),
+    ("vibe", {"method": "full", "ensemble_size": 1}),
+    ("vibe", {"method": "full", "window": 3, "commit": 1, "ensemble_size": 1}),
+])
+@pytest.mark.parametrize("probability", [0.75, 1.0])
+def test_structured_offsets_preserve_window_and_original_observable_ids(name, options, probability):
+    dem = stim.DetectorErrorModel(f"""
+        error({probability}) D0 L9
+        error(0.125) D1 L0
+        error(1) L2
+        detector(0,0,0) D0
+        detector(0,0,1) D1
+        detector(0,0,2) D2
+        detector(0,0,3) D3
+    """)
+    rows = np.array([[1, 0, 0, 0], [1, 1, 0, 0], [0, 0, 0, 0]], np.uint8)
+    context = DecoderContext(dem=dem)
+    initial = context.matrices[2].copy()
+    before = rows.copy()
+    decoder = get_decoder(name, **options)
+    result = compile_decoder(decoder, context).decode_batch(rows)
+    assert result.converged[:2].all()
+    assert result.predictions[:2, [0, 2, 9]].tolist() == [[0, 1, 1], [1, 1, 1]]
+    if probability < 1:
+        assert result.converged[2] and result.predictions[2, 9] == 0
+    np.testing.assert_array_equal(rows, before)
+    np.testing.assert_array_equal(initial, context.matrices[2])
+    packed = decoder.compile_decoder_for_dem(dem=dem).decode_shots_bit_packed(
+        bit_packed_detection_event_data=np.packbits(rows, axis=1, bitorder="little"),
+    )
+    np.testing.assert_array_equal(packed, np.packbits(result.predictions, axis=1, bitorder="little"))
+    assert "detector_rounds" not in decoder.options
+
+
+@pytest.mark.parametrize("probability", [0.75, 1.0])
+def test_vibe_auto_circuit_and_dem_agree_with_signed_fault(probability):
+    c = stim.Circuit(f"X_ERROR({probability}) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    decoder = get_decoder("vibe")
+    for ctx in (DecoderContext(c), DecoderContext(dem=c.detector_error_model())):
+        result = compile_decoder(decoder, ctx).decode_batch([[1]])
+        assert result.predictions.tolist() == [[1]] and result.converged.all()
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_high_prior_task_override_preserves_sector_information(name):
+    circuit = _memory(rounds=6)
+    base = circuit.detector_error_model(flatten_loops=True)
+    dem = stim.DetectorErrorModel("error(1) D0 L0") + base[1:]
+    ctx = DecoderContext(circuit, dem=dem)
+    rows = np.zeros((1, ctx.num_detectors), dtype=np.uint8)
+    rows[0, 0] = 1
+    for options in ({"window": 3, "commit": 1}, {"method": "sector_passing"}):
+        result = compile_decoder(get_decoder(name, **options), ctx).decode_batch(rows)
+        assert result.predictions.tolist() == [[1]] and result.converged.all()
+
+
+@pytest.mark.parametrize("name,limit", [("ldpc-bp", 100), ("bposd", 1000)])
+def test_structured_presets_cover_windows_sectors_and_explicit_partitions(name, limit):
+    circuit = _memory(rounds=6)
+    partition = ldpc.sector.SectorModel.from_circuit(circuit).partition
+    window = {"window": 3, "commit": 1}
+    for routing in (
+        window, {"method": "sector_passing"}, {"partition": partition},
+        {"method": "sector_passing", **window},
+    ):
+        decoder = get_decoder(name, **routing)
+        options = decoder.options
+        assert options["precision"] == "f64" and options["max_iterations"] == limit
+        assert options["min_sum_normalization"] == 0.875
+        if options.get("method") != "sector_passing":
+            assert options["schedule"] == get_decoder(name).options["schedule"]
+            assert options["check_update"] == "MinSum"
+            if name == "bposd":
+                assert options["osd_method"] == "OSD_0"
+        else:
+            assert options["method"] == "sector_passing"
+            assert not {"osd_method", "osd_order", "check_update"} & options.keys()
+        if name == "bposd":
+            assert options["llr_history"] == "final"
+        compiled = compile_decoder(decoder, DecoderContext(circuit))
+        result = compiled.decode_batch(np.zeros((2, circuit.num_detectors), np.uint8))
+        assert result.converged.all()
+    custom = get_decoder(name, **window, precision="f32", max_iterations=57, min_sum_normalization=0.75)
+    assert custom.options["precision"] == "f32" and custom.options["max_iterations"] == 57
+    assert custom.options["min_sum_normalization"] == 0.75
+    with pytest.raises(ValueError, match="partition"):
+        get_decoder(name, method="full", partition=partition)
+
+
+def test_structured_incompatible_explicit_parameters_are_not_silently_removed():
+    ctx = DecoderContext(_memory(rounds=6))
+    with pytest.raises(ValueError, match="osd_order"):
+        compile_decoder(get_decoder("bposd", window=3, osd_order=10), ctx)
+    with pytest.raises((ValueError, TypeError), match="check_update"):
+        compile_decoder(get_decoder("ldpc-bp", method="sector_passing", check_update="ProductSum"), ctx)
+
+
+def test_automatic_vibe_preserves_unsplit_dem_defaults_on_complemented_errors():
+    def model(p):
+        return stim.DetectorErrorModel(f"""
+            repeat 2 {{
+                error[biased]({p}) D0 L0
+                error(0.1) D1
+                error(0.1) D0 D1
+                shift_detectors 2
+            }}
+            error(1) L1
+        """)
+
+    source = model(0.75)
+    # Two D0 events toggle L0 twice, leaving a single fixed L1 flip.
+    residual = model(0.25)[:-1] + stim.DetectorErrorModel("logical_observable L1")
+    expected = ldpc.Vibe(residual, backend="cpu")
+    compiled = compile_decoder(get_decoder("vibe"), DecoderContext(dem=source))
+    solver = compiled.inner.solver.solver
+    for key in ("max_iterations", "min_sum_normalization", "refinement"):
+        assert getattr(solver, key) == getattr(expected, key)
+    rows = np.array([[1, 0, 1, 0], [0, 1, 1, 1], [1, 1, 0, 1]], np.uint8)
+    predictions, details = expected.batch_decode(rows ^ np.array([1, 0, 1, 0], np.uint8), details=True)
+    actual = compiled.decode_batch(rows)
+    np.testing.assert_array_equal(actual.predictions, predictions ^ np.array([0, 1], np.uint8))
+    np.testing.assert_array_equal(actual.converged, details.converged)
+    with pytest.raises(ValueError, match="precision"):
+        compile_decoder(get_decoder("vibe", precision="unsupported"), DecoderContext(dem=source))

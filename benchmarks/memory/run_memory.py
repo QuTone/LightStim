@@ -314,6 +314,13 @@ def _apply_decoder_overrides(config: DecoderConfig, overrides: dict) -> None:
     """Let LDPC 3 keywords replace legacy presets and record effective scaling."""
     cpu_bp = config.backend == "cpu" and config.name in {"ldpc-bp", "bposd"}
     if cpu_bp:
+        sector = overrides.get("method") == "sector_passing" or overrides.get("partition") is not None
+        if sector:
+            # Remove whole-matrix presets before applying explicit user options.
+            for key in ("bp_method", "osd_method", "osd_order"):
+                config.params.pop(key, None)
+        elif config.name == "bposd" and overrides.get("window") is not None:
+            config.params.update(osd_method="osd_0", osd_order=0)
         for key, preset in (
             ("check_update", "bp_method"), ("min_sum_normalization", "ms_scaling_factor"),
             ("ms_scaling_factor", "min_sum_normalization"),
@@ -814,8 +821,8 @@ def main():
     )
     ap.add_argument("--decoder-params", default="{}",
                     help="JSON object of decoder-specific parameter overrides; recorded in the CSV/checkpoint key")
-    ap.add_argument("--osd-order", type=int, default=10,
-                    help="OSD order for cpu_bposd/gpu_bposd decoders (default: 10)")
+    ap.add_argument("--osd-order", type=int,
+                    help="OSD order (default 10 for full BP+OSD, 0 for CPU windows)")
     ap.add_argument("--max-iterations", type=int, default=1000,
                     help="BP iteration limit for cpu_bposd/gpu_bposd decoders (default: 1000)")
     ap.add_argument("--ms-scaling-factor", type=float, default=None,
@@ -901,11 +908,14 @@ def main():
         ap.error("middle_out supports only X/Z memory experiments")
 
     decoder_cfg = _decoder_config(
-        name=args.decoder, osd_order=args.osd_order, backend=args.backend,
+        name=args.decoder, osd_order=10 if args.osd_order is None else args.osd_order, backend=args.backend,
         max_iterations=args.max_iterations, ms_scaling_factor=args.ms_scaling_factor,
         mle_time_limit=args.mle_time_limit, on_decode_failure=args.on_decode_failure,
     ) if args.mode == "decode" else None
     if decoder_cfg is not None:
+        if args.osd_order is not None and decoder_cfg.backend == "cpu" and decoder_cfg.name == "bposd":
+            # Keep the CLI value distinct from the default that a route may replace.
+            decoder_params.setdefault("osd_order", args.osd_order)
         _apply_decoder_overrides(decoder_cfg, decoder_params)
         if args.decoder == "mle-ilp":
             try:

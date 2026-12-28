@@ -71,3 +71,23 @@ def test_relay_hyperedge_is_joint_unless_requested():
     assert split.predictions.tolist() == [[1, 0], [1, 1]]
     with pytest.raises(ValueError, match="decomposed DEM"):
         compile_decoder(_decoder(decomposed_hyperedges=True), ctx.correlated)
+
+
+def test_parallel_relay_pipeline_does_not_fork_a_warm_thread_pool(monkeypatch):
+    import os
+
+    from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+
+    def unsafe_fork():
+        pytest.fail("fork would leave the child's native thread pool without its workers")
+
+    # Fail before the fork so that a regression cannot hang the test process.
+    monkeypatch.setattr(os, "fork", unsafe_fork, raising=False)
+    circuit = stim.Circuit("X_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    for workers in (1, 2):
+        stats = SimulationPipeline(
+            DecoderConfig("relay-bp", params={"parallel": True}),
+            max_shots=512, max_errors=513, batch_size=128, num_workers=workers,
+            print_progress=False, progress_poll_interval_sec=0.02,
+        ).run(circuit)
+        assert stats.shots == 512 and stats.errors == 0

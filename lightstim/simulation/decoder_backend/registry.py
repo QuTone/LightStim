@@ -1,6 +1,7 @@
 """Decoder registry: name -> backend -> Decoder class."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 # Registry: decoder_name -> { backend -> decoder_class }
@@ -8,6 +9,28 @@ _decoder_registry: dict[str, dict[str, type]] = {}
 
 # Names registered as aliases (excluded from list_decoders output)
 _ALIASES: set = set()
+
+# A fresh interpreter has no runtime registrations. Capture only the factories
+# resolved during validation, including nested chains and overridden aliases.
+_Factories = dict[tuple[str, str], type]
+_resolved: ContextVar[_Factories | None] = ContextVar("resolved_decoders", default=None)
+
+
+def _worker_factories(name: str, backend: str, params: dict) -> _Factories:
+    factories: _Factories = {}
+    token = _resolved.set(factories)
+    try:
+        get_decoder(name, backend=backend, **params)
+    finally:
+        _resolved.reset(token)
+    return factories
+
+
+def _register_worker_factories(factories: _Factories) -> None:
+    from . import decoders  # noqa: F401 — load built-ins before restoring overrides
+
+    for (name, backend), factory in factories.items():
+        register_decoder(name, factory, backend=backend)
 
 
 def register_decoder(
@@ -55,6 +78,9 @@ def get_decoder(
             "cpu": " Install the optional dependencies with pip install 'lightstim[decoders]'.",
         }.get(backend, "")
         raise ImportError(f"Decoder '{name}' has no '{backend}' backend registered.{hint}")
+    factories = _resolved.get()
+    if factories is not None:
+        factories[name, backend] = cls
     return cls(**params)
 
 

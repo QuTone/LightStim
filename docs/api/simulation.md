@@ -40,8 +40,17 @@ pipeline = SimulationPipeline(
     print_progress=True,
 )
 
-stats: SimulationStats = pipeline.run(circuit)
+if __name__ == "__main__":
+    stats: SimulationStats = pipeline.run(circuit)
 ```
+
+With `num_workers > 1`, the pipeline uses a local `spawn` context so each
+worker starts with its own native thread pools. Put calls to `run` and
+`run_batch` under the main guard in scripts. Decoder classes and parameters
+must be picklable. Define custom decoders at module scope in an importable
+file. Runtime registrations, including those used by chain stages, are
+forwarded to workers. Use `num_workers=1` for a decoder defined inside a
+function or an interactive session without an importable main module.
 
 ### Enumerate physical faults
 
@@ -427,9 +436,19 @@ decoding behavior.** Retune against the same shots and record the dependency
 version and parameters before comparing error rates. Use one spelling per
 option. Plain BP and CPU BP+OSD retain double precision (`precision="f64"`).
 Set `precision="f32"` to opt into single precision. Plain BP defaults
-to 100 iterations and a serial schedule. CPU BP+OSD
-defaults to 1000 iterations, flooding, `llr_history="final"` and `OSD_CS`
-of order 10. BP+LSD and Vibe use upstream algorithm defaults.
+to 100 iterations and a serial schedule. CPU BP+OSD defaults to 1000
+iterations and `llr_history="final"`. The precision, iteration limits and
+min-sum normalization (`0.875`) carry over to windows and sector passing.
+
+| CPU BP+OSD mode | Default schedule | OSD repair |
+|---|---|---|
+| Full matrix | `SingleScanFlooding` | `OSD_CS`, order 10 |
+| Sliding window | `SingleScanFlooding` | `OSD_0` |
+| Sector passing, with or without a window | `SerialHorizontalCheckwise` | Managed by LDPC |
+
+A `partition` selects `method="sector_passing"` for BP, BP+OSD and BP+LSD.
+For sector passing, omit whole-matrix options such as `check_update`,
+`osd_order` and `osd_method`. BP+LSD and Vibe use upstream algorithm defaults.
 
 ```python
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
@@ -456,6 +475,11 @@ To try sliding-window decoding on a circuit with time coordinates, pass
 `params={"window": 3, "commit": 1}`. For a segmented Sinter task the adapter
 reads detector rounds from the third DEM coordinate. You can supply
 `detector_rounds` explicitly when the circuit uses a different convention.
+For Vibe windows on a DEM without a sector split, also set `method="full"`.
+
+For matrix and sliding-window decoding, a fault with `p > 0.5` contributes
+a fixed detector and logical flip plus a residual fault of probability `1 - p`.
+Sector decoders handle these probabilities directly.
 
 ### Multi-level decoder chain (hierarchical decoding)
 
@@ -597,6 +621,9 @@ stats = pipeline.run(circuit)
 
 ### GPU decoding
 
+CUDA-Q receives unpacked batches directly through `compile(context)`.
+The Sinter adapter handles bit packing for `compile_decoder_for_dem`.
+
 ```python
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("nv-qldpc-decoder", backend="gpu"),
@@ -604,8 +631,7 @@ pipeline = SimulationPipeline(
     num_workers=1,        # GPU decoder uses one process
     max_errors=200,
 )
-# Always use venv/bin/python — system Python lacks cudaq_qec.
-# Check nvidia-smi before launching.
+# Use a Python environment with cudaq_qec and check nvidia-smi before launching.
 ```
 
 ---
@@ -658,6 +684,11 @@ MWPF (Minimum-Weight Parity Factor, arXiv:2508.04969) handles hyperedges nativel
 required for fold-transversal gates, transversal CNOT, TG distillation, CrossLS, and
 color codes. Surface code / LS circuits without hyperedges should use `pymatching`.
 
+> **LDPC 3 compatibility** — Keep `bp=False` (the default) with MWPF 0.2.19.
+> Its optional BP preprocessor (`bp=True`) imports `ldpc.ckt_noise` from
+> LDPC 2 and fails during compilation with LDPC 3. Regular MWPF decoding
+> works with LDPC 3 installed.
+
 ### Key parameter: `cluster_node_limit` (c)
 
 Controls the maximum number of dual variables per cluster. The most important tuning knob.
@@ -675,7 +706,7 @@ Controls the maximum number of dual variables per cluster. The most important tu
 | Rotated/Unrotated Surface Code | 50 | No | PyMatching faster for no-hyperedge circuits |
 | Toric Code | 50 | No | Same as surface |
 | Color Code (6-6-6) | **200** | No | Hyperedges essential — MWPF outperforms PyMatching significantly |
-| BB Code (qLDPC) | **200** | Optional | BP pre-processing can further improve accuracy |
+| BB Code (qLDPC) | **200** | No | Use standard MWPF with LDPC 3 |
 
 ### Configuration examples
 
@@ -687,16 +718,6 @@ config = DecoderConfig(name="mwpf")
 
 # Color code or BB code — larger clusters
 config = DecoderConfig(name="mwpf", params={"cluster_node_limit": 200})
-
-# qLDPC with BP pre-processing (requires ldpc package)
-config = DecoderConfig(name="mwpf", params={
-    "cluster_node_limit": 200,
-    "bp": True,
-    "max_iter": 100,
-    "bp_method": "ms",            # min-sum
-    "ms_scaling_factor": 0.625,
-    "bp_weight_mix_ratio": 1.0,
-})
 
 # Fast mode (Hypergraph Union-Find — lowest accuracy, fastest)
 config = DecoderConfig(name="mwpf", params={
