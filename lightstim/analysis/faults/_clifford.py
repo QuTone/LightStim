@@ -33,7 +33,7 @@ def clifford_signatures(
     logical flips. Alternatives with no effect retain a zero mask.
     """
     try:
-        # The explainer permits gauge detectors; XOR scoring requires that
+        # The explainer permits gauge detectors. Combining flips by XOR requires that
         # every ideal detector and observable have a deterministic reference.
         flat.without_noise().detector_error_model(allow_gauge_detectors=False)
     except ValueError as exc:

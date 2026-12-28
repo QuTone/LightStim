@@ -22,6 +22,28 @@ from .test_clifft_backend import clifft_python
 pytestmark = pytest.mark.smoke
 
 
+def test_decoder_setup_cannot_consume_another_runs_options(monkeypatch):
+    class ConstantDecoder(ExternalDecoder):
+        output_type = "observables"
+
+        def __init__(self, *, options):
+            self.value = options.pop("prediction", 1)
+
+        def decode_batch(self, syndromes):
+            return np.full((len(syndromes), 1), self.value, dtype=np.uint8), None
+
+    monkeypatch.setitem(registry._decoder_registry, "test-constant", {"cpu": ConstantDecoder})
+    circuit = _rotated_memory(noise_model="circuit_level", noise_params=NoiseConfig(p_meas=.01))
+    config = DecoderConfig("test-constant", params={"options": {"prediction": 0}})
+    task = Evaluation(circuit, decoder=config, postselect_detectors="all")
+    check = task.verify_fault_tolerance(max_order=2)
+    assert check.status == "passed_through_order"
+    sampled = task.run(shots=1024, seed=42)
+    raw = task.run(shots=1024, seed=42, decoder=None)
+    assert sampled.metrics == raw.metrics and sampled.metrics.accepted > 0
+    assert sampled.decoder == check.decoder == task.decoder == config
+
+
 def test_mark_live_boundary_is_idempotent():
     builder = CircuitBuilder(tracker=None, system_config=None, if_detector=False)
     builder.circuit = stim.Circuit("M 0\nTICK")
@@ -221,7 +243,8 @@ def test_live_memory_allows_terminal_scoring_but_rejects_late_filters_before_sam
     assert late.audit_acceptance().status == "violation"
 
 
-def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monkeypatch):
+@pytest.mark.parametrize("mode_on_task", [True, False])
+def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monkeypatch, mode_on_task):
     class TerminalFlagDecoder(ExternalDecoder):
         output_type = "observables"
 
@@ -242,6 +265,9 @@ def test_terminal_decoder_flags_can_change_scoring_but_not_live_acceptance(monke
 
     def run(policy, mode="live"):
         decoder = DecoderConfig("test-terminal", on_decode_failure=policy)
+        if mode_on_task:
+            task = Evaluation(circuit, postselect_detectors=[19], evaluation_mode=mode)
+            return task.run(shots=len(det), seed=37, decoder=decoder).metrics
         return ev.run(shots=len(det), seed=37, decoder=decoder, evaluation_mode=mode).metrics
 
     with pytest.warns(UserWarning, match="Decoder discarded"):

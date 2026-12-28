@@ -132,11 +132,11 @@ experiment = MemoryExperiment(
     rounds=3, basis="Z", live_boundary=True,
 )
 circuit = experiment.build()
-task = Evaluation(circuit)
-assert task.verify(evaluation_mode="live").observable_references == {0: False}
+task = Evaluation(circuit, evaluation_mode="live")
+assert task.verify().observable_references == {0: False}
 assert task.verify_completeness().covered_rank == 25
 assert task.verify_classification(experiment).complete
-metrics = task.run(shots=256, evaluation_mode="live").metrics
+metrics = task.run(shots=256).metrics
 assert metrics.accepted == metrics.scored == 256 and metrics.errors == 0
 print(metrics)
 ```

@@ -49,8 +49,8 @@ def main():
         rounds=3, basis="Z", live_boundary=True,
     )
     circuit = experiment.build()
-    clean = Evaluation(circuit)
-    report = clean.verify(evaluation_mode="live")
+    clean = Evaluation(circuit, evaluation_mode="live")
+    report = clean.verify()
     coverage = clean.verify_completeness()
     roles = clean.verify_classification(experiment)
     assert roles.complete, roles
@@ -60,19 +60,19 @@ def main():
     assert not any(bits.any() for bits in circuit.reference_detector_and_observable_signs())
     assert report.observable_references == {0: False}
     assert clean.inspect().observable_records == {0: (24, 25, 26)}  # top row, logical Z
-    ideal = clean.run(shots=256, evaluation_mode="live").metrics
+    ideal = clean.run(shots=256).metrics
     assert (ideal.accepted, ideal.scored, ideal.errors) == (256, 256, 0)
 
     noise = NoiseInjector.from_circuit_level_with_idling(
         NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
     )
-    baseline = Evaluation(circuit, noise_injector=noise)
-    selected = Evaluation(baseline.circuit, postselect_detectors=[19])
+    baseline = Evaluation(circuit, noise_injector=noise, evaluation_mode="live")
+    selected = Evaluation(baseline.circuit, postselect_detectors=[19], evaluation_mode="live")
     visible = selected.available_detector_indices
     assert report.available_measurements == 24 and visible == tuple(range(20))
     # The default gap would read all detectors, including final data readout.
     try:
-        selected.verify(evaluation_mode="live", soft_postselection=GapRejection(2))
+        selected.verify(soft_postselection=GapRejection(2))
     except ValueError as exc:
         assert "D20" in str(exc)
     else:
@@ -80,9 +80,7 @@ def main():
 
     gap = ComplementaryGap(observable=0, detector_indices=visible)
     rule = GapRejection(minimum_gap=2, gap=gap)
-    settings = dict(
-        shots=SHOTS, seed=SEED, batch_size=SHOTS, evaluation_mode="live", decoder="pymatching"
-    )
+    settings = dict(shots=SHOTS, seed=SEED, batch_size=SHOTS, decoder="pymatching")
     unfiltered = baseline.run(**settings).metrics
     result = selected.run(**settings, soft_postselection=rule)
     assert result.verification.gap_inputs.status == "ok"

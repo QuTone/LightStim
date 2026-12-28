@@ -32,7 +32,7 @@ def validate_indices(indices: Sequence[int] | None, declared: Collection[int], n
 
 
 def validate_target_indices(indices: Sequence[int] | None, width: int) -> list[int] | None:
-    """Validate scoring columns in an observable array or a transformed basis."""
+    """Validate target columns in an observable array or a transformed basis."""
     if not width or (indices is not None and not len(indices)):
         raise ValueError("Measuring a logical error rate requires at least one target observable. "
                          "Check the initialization and readout bases and target_observable_indices.")
@@ -51,7 +51,7 @@ def observable_ids(circuit: stim.Circuit) -> Iterator[int]:
 def validate_targets(
     circuit: stim.Circuit, indices: Sequence[int] | None, *, declared: set[int] | None = None,
 ) -> list[int] | None:
-    """Resolve scoring targets, excluding padding between sparse observable IDs."""
+    """Resolve target observables, excluding padding between sparse observable IDs."""
     targets = validate_target_indices(indices, circuit.num_observables)
     if declared is None:
         declared = set(observable_ids(circuit))

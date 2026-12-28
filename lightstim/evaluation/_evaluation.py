@@ -9,11 +9,13 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from reprlib import repr as short_repr
+from types import EllipsisType
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import stim
 
+from lightstim.analysis.faults._enumeration import FaultBackend
 from lightstim.noise import NoiseInjector
 from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejection
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
@@ -23,6 +25,7 @@ from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBacke
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
 from ._delivery_prefix import delivery_prefix
+from ._fault_tolerance import FaultToleranceReport, check_faults
 from ._intent import LogicalIntent
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
@@ -34,6 +37,20 @@ if TYPE_CHECKING:
 
 
 _EvaluationMode = Literal["diagnostic", "live"]
+_Decoder = str | DecoderConfig | None
+
+
+def _decoder_config(decoder: _Decoder) -> DecoderConfig | None:
+    if isinstance(decoder, str):
+        return DecoderConfig(decoder)
+    if decoder is not None and not isinstance(decoder, DecoderConfig):
+        raise TypeError("decoder must be a name, DecoderConfig or None")
+    return decoder._validated_copy() if decoder is not None else None
+
+
+def _validate_mode(mode: _EvaluationMode | None) -> None:
+    if mode is not None and mode not in ("diagnostic", "live"):
+        raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
 
 
 def _circuit_digest(circuit: stim.Circuit) -> str:
@@ -128,7 +145,7 @@ class EvaluationMetrics:
 
     In diagnostic mode accepted counts the final retained shots. In live
     mode it counts shots passing hard and soft selection before final recovery. A
-    decoder failure discarded during scoring then contributes to unscored.
+    decoder failure discarded after acceptance then contributes to unscored.
     """
 
     shots: int
@@ -164,21 +181,34 @@ class Evaluation:
     """Take a snapshot of a Stim circuit and resolve raw postselection once.
 
     A string or Path names a local file. For in-memory text use stim.Circuit(text).
-    Detector and raw observable selection default to 'post-select' tags.
+    Omit either selection or pass None or 'tagged' to use 'post-select'
+    tags for that kind of check. Without tags this selects no checks.
     A tag on any fragment selects the final XOR for that observable ID.
     An explicit sequence replaces tags of its own kind, even when empty.
-    'all' selects every detector. Scoring targets are configured separately.
+    'all' selects every detector. Set target_observables independently.
     A TICK[live-boundary] marks the records available for hard postselection.
     For unmarked circuits, available_measurements supplies the count starting
     with record zero. Alternatively, available_records specifies the exact
     available record IDs, e.g. when some results arrive out of order.
+
+    Set evaluation_mode once to declare the acceptance requirement for
+    verification, sampling and fault checks. It defaults to diagnostic.
+    Existing per-call arguments to verify() and run() remain valid when
+    they agree with the task or the task did not specify a mode.
+
+    Set decoder once for verify_fault_tolerance() and run(). The default
+    is PyMatching. Passing decoder=None disables recovery. A per-call
+    decoder overrides this setting for that call only.
+
+    Optional required_fault_distance is the minimum acceptable distance
+    for fault_distance(). It does not constrain the decoder's failure order.
 
     A configured noise_injector can add noise once to a clean input. The
     snapshot and source_sha256 then describe the resulting in-memory circuit.
 
     Optional logical_intent declares a state target for separate expectation
     analysis. If it declares a delivery_tick, live acceptance must be
-    decidable by then. Final scoring may still use the full record. A bare
+    decidable by then. Final recovery may still use the full record. A bare
     circuit cannot establish the logical address mapping or certify the state.
     """
 
@@ -186,15 +216,26 @@ class Evaluation:
         self,
         source: stim.Circuit | str | Path,
         *,
-        postselect_detectors: Literal["tagged", "all"] | Sequence[int] = "tagged",
-        postselect_observables: Literal["tagged"] | Sequence[int] = "tagged",
+        postselect_detectors: Literal["tagged", "all"] | Sequence[int] | None = None,
+        postselect_observables: Literal["tagged"] | Sequence[int] | None = None,
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
+        evaluation_mode: _EvaluationMode | None = None,
+        decoder: _Decoder = "pymatching",
+        required_fault_distance: int | None = None,
         available_measurements: int | None = None,
         available_records: Sequence[int] | None = None,
         logical_intent: LogicalIntent | Mapping | None = None,
         noise_injector: NoiseInjector | None = None,
     ):
+        _validate_mode(evaluation_mode)
+        self._declared_mode = evaluation_mode
+        self._decoder = _decoder_config(decoder)
+        if required_fault_distance is not None and (
+            type(required_fault_distance) is not int or required_fault_distance < 1
+        ):
+            raise ValueError("required_fault_distance must be a positive integer or None")
+        self._required_fault_distance = required_fault_distance
         if isinstance(source, stim.Circuit):
             self._circuit = source.copy()
             content = None
@@ -226,6 +267,10 @@ class Evaluation:
                 prefix, _ = delivery_prefix(self._circuit, tick)
                 self._delivery_measurements = prefix.num_measurements
         self._logical_intent = logical_intent
+        if postselect_detectors is None:
+            postselect_detectors = "tagged"
+        if postselect_observables is None:
+            postselect_observables = "tagged"
         detectors = range(len(index.detector_records))
         self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
         if isinstance(postselect_detectors, str):
@@ -266,6 +311,21 @@ class Evaluation:
     def from_stim(cls, source: stim.Circuit | str | Path, **settings) -> Evaluation:
         """Load a circuit or local file using the same settings as Evaluation()."""
         return cls(source, **settings)
+
+    @property
+    def evaluation_mode(self) -> _EvaluationMode:
+        """Acceptance requirement used by default for this task."""
+        return self._declared_mode if self._declared_mode is not None else "diagnostic"
+
+    @property
+    def decoder(self) -> DecoderConfig | None:
+        """A copy of the default recovery configuration for this task."""
+        return deepcopy(self._decoder)
+
+    @property
+    def required_fault_distance(self) -> int | None:
+        """Explicit minimum for the silent flip test, if supplied."""
+        return self._required_fault_distance
 
     @property
     def logical_intent(self) -> LogicalIntent | None:
@@ -360,7 +420,7 @@ class Evaluation:
         )
 
     def verify(
-        self, *, evaluation_mode: _EvaluationMode = "diagnostic",
+        self, *, evaluation_mode: _EvaluationMode | None = None,
         soft_postselection: GapRejection | None = None,
     ) -> VerificationReport:
         """Check deterministic ideal annotations and postselection inputs.
@@ -375,8 +435,14 @@ class Evaluation:
         Restricting columns leaves the target and its readout noise in the
         model. Physical decision latency requires separate measurements.
         """
-        if evaluation_mode not in ("diagnostic", "live"):
-            raise ValueError("evaluation_mode must be 'diagnostic' or 'live'")
+        _validate_mode(evaluation_mode)
+        if evaluation_mode is None:
+            evaluation_mode = self.evaluation_mode
+        elif self._declared_mode is not None and evaluation_mode != self._declared_mode:
+            raise ValueError(
+                f"evaluation_mode={evaluation_mode!r} conflicts with the task's "
+                f"evaluation_mode={self._declared_mode!r}"
+            )
         causality = self.verify_causality(soft_postselection=soft_postselection)
         audit, gap_inputs = causality.direct_postselection, causality.gap_inputs
         visibility = (f"available_measurements={causality.available_measurements}"
@@ -423,8 +489,8 @@ class Evaluation:
         overlap = sorted(set(self._targets).intersection(self._observables))
         if overlap:
             warnings.warn(
-                f"Raw postselection also filters scoring targets {short_repr(overlap)}. "
-                "Shots with raw flips on these targets are discarded before scoring.",
+                f"Raw postselection also filters target observables {short_repr(overlap)}. "
+                "Shots with raw flips on these targets are discarded before recovery.",
                 UserWarning, stacklevel=2,
             )
         if audit.violations:
@@ -451,10 +517,58 @@ class Evaluation:
             evaluation_mode=evaluation_mode,
         )
 
+    def verify_fault_tolerance(
+        self, *, max_order: int, decoder: _Decoder | EllipsisType = ...,
+        backend: FaultBackend = "auto",
+        soft_postselection: GapRejection | None = None,
+        max_configurations: int = 5_000_000, witness_limit: int = 8,
+    ) -> FaultToleranceReport:
+        """Check for accepted logical errors under this fixed hard selection and recovery.
+
+        Uses the same target, reference, acceptance deadline and final decoder
+        inputs as run(). Verify the task's acceptance requirement before
+        enumeration. A pass applies only to the declared terminal test
+        through the enumerated orders. Gap selection and decoder discards
+        cannot currently certify this condition.
+
+        Omit decoder to use the task's recovery or pass None for raw flips.
+        The default uses Clifford signatures for this Stim input. To
+        cross-check a small supported circuit, select backend="born".
+        For physical Clifford+T text use a standalone FaultEnumerator.
+        """
+        verification = self.verify(soft_postselection=soft_postselection)
+        decoder = self.decoder if decoder is ... else _decoder_config(decoder)
+        return check_faults(
+            self._circuit, index=self._index, verification=verification, decoder=decoder, backend=backend,
+            source_sha256=self._sha256, targets=self._targets, failure_mode=self._failure_mode,
+            max_order=max_order, max_configurations=max_configurations, witness_limit=witness_limit,
+        )
+
+    def fault_distance(
+        self, *, max_order: int, backend: FaultBackend = "auto",
+        max_configurations: int = 5_000_000, witness_limit: int = 8,
+    ) -> FaultToleranceReport:
+        """Bound the minimum order of a silent raw logical flip.
+
+        Uses all declared detectors and this task's protected OBS predicate.
+        Each independent physical location costs one. The acceptance policy
+        and decoder are irrelevant to this diagnostic distance.
+        To check a required distance D, searching through D - 1 suffices.
+        Only a witness establishes a finite exact distance.
+        The default uses Clifford signatures. The optional Born backend
+        checks the same deterministic Stim parities on small circuits.
+        """
+        return check_faults(
+            self._circuit, index=self._index, verification=None, decoder=None, backend=backend,
+            required_fault_distance=self.required_fault_distance,
+            source_sha256=self._sha256, targets=self._targets, failure_mode=self._failure_mode,
+            max_order=max_order, max_configurations=max_configurations, witness_limit=witness_limit,
+        )
+
     def verify_completeness(self) -> CompletenessReport:
         """Check all DET and OBS against fixed-input, noiseless Stim flows.
 
-        Independent of postselection and scoring settings. Non-deterministic
+        Independent of postselection and target selection. Non-deterministic
         annotations raise ValueError. Uncovered parities are reported without
         assigning them to detectors or logical observables.
         """
@@ -497,7 +611,7 @@ class Evaluation:
                 _, kept = apply_post_selection(
                     det, obs, list(self._detectors), list(self._observables), soft_filter=soft_filter,
                 )
-                # Use the decoder pipeline's scoring rules with a zero prediction.
+                # Apply the pipeline's target predicate with a zero prediction.
                 count, failed = count_batch(
                     obs_filtered=kept,
                     pred_packed=np.zeros((len(kept), (obs.shape[1] + 7) // 8), dtype=np.uint8),
@@ -511,37 +625,34 @@ class Evaluation:
 
     def run(
         self, *, shots: int, sampler: SamplerBackend = DEFAULT_SAMPLER,
-        decoder: str | DecoderConfig | None = "pymatching",
+        decoder: _Decoder | EllipsisType = ...,
         seed: int = 0, batch_size: int = 10_000,
-        evaluation_mode: _EvaluationMode = "diagnostic",
+        evaluation_mode: _EvaluationMode | None = None,
         soft_postselection: GapRejection | None = None,
     ) -> EvaluationResult:
         """Verify and run a fixed number of attempts with one worker.
 
-        Use decoder=None to count raw flips after all selection. Optional gap
+        Omit decoder to use the task's recovery. Use decoder=None to count
+        raw flips after all selection. Optional gap
         rejection uses its own decoder on the hard survivors, even when
         recovery is disabled.
         The circuit snapshot, including any noise injected at construction, is used unchanged.
         In live mode the acceptance decision uses only records available
         at the boundary. The decoder still sees the full syndrome for
-        scoring. Its discard policy can reduce scored but never accepted.
+        recovery. Its discard policy can reduce scored but never accepted.
         """
         if any(type(v) is not int or v < 1 for v in (shots, batch_size)):
             raise ValueError("shots and batch_size must be positive integers")
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if not self._targets:
-            raise ValueError("Scoring requires at least one target observable")
+            raise ValueError("Evaluation.run() requires at least one target observable")
         verification = self.verify(evaluation_mode=evaluation_mode, soft_postselection=soft_postselection)
         policy = verification.soft_postselection
+        decoder = self.decoder if decoder is ... else _decoder_config(decoder)
         if decoder is None:
             metrics = self._sample_raw(shots, sampler, seed, batch_size, policy)
         else:
-            if isinstance(decoder, str):
-                decoder = DecoderConfig(decoder)
-            if not isinstance(decoder, DecoderConfig):
-                raise TypeError("decoder must be a name, DecoderConfig or None")
-            decoder = deepcopy(decoder)
             pipeline = SimulationPipeline(
                 max_shots=shots, max_errors=shots, batch_size=batch_size, num_workers=1, seed=seed,
                 target_observable_indices=list(self._targets), observable_failure_mode=self._failure_mode,
@@ -553,7 +664,7 @@ class Evaluation:
             stats = pipeline.run(self._circuit)
             scored = stats.post_selected_shots
             accepted = scored
-            if evaluation_mode == "live":
+            if verification.evaluation_mode == "live":
                 if stats.pre_decode_shots is None:
                     raise RuntimeError("Live acceptance requires a pre-decode count")
                 accepted = stats.pre_decode_shots

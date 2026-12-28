@@ -59,7 +59,12 @@ print(report.conditional_loss, report.omitted_probability, report.full_loss_boun
 ```
 
 `conditional_loss` conditions on **both** acceptance and the enumerated
-orders. The bounds include the remaining probability mass. A conditional
+orders. With enumerated accepted mass A, accepted loss mass E and omitted
+probability R, `acceptance_bounds` gives [A, A + R] and
+`full_loss_bounds` gives [E / (A + R), (E + R) / (A + R)] for losses
+between zero and one. These bounds account for omitted orders only.
+Floating-point rounding and underflow can affect the masses. A zero
+computed mass alone cannot exclude a fault witness. A conditional
 quantity with zero possible acceptance is `None`. Each two-qubit depolarizing
 channel is one location with 15 mutually exclusive alternatives. Measurement
 faults flip the reported result, including its use in feedback, while preserving
@@ -69,9 +74,41 @@ paired, and Pauli-product readouts. Each `MXX`, `MYY` or `MZZ` pair must
 address two distinct qubits, including when a target is inverted. Correlated-error
 chains, heralded noise, and noisy `MPAD` raise an error.
 
-Clifford inputs use Stim's deterministic detector and observable flip signatures,
-relative to the noiseless reference. Physical T/T† text or an `EXP_VAL` probe
-selects exhaustive Born-branch propagation. The Born evaluator applies gates
+#### Count locations separately from Pauli weight
+
+One location is one positive-rate noise channel on one target group in the
+expanded physical circuit. Order counts the distinct locations that fire.
+Each contributes one mutually exclusive outcome. The configured noise model
+determines how many locations follow a gate. Both enumeration backends use
+the same catalogue.
+
+| Noise after a CNOT on 0 and 1 | Locations | How XX occurs | Order | Probability of that choice |
+| --- | ---: | --- | ---: | ---: |
+| `DEPOLARIZE2(p) 0 1` | 1 | Choose XX on the pair | 1 | p/15 |
+| `X_ERROR(p) 0 1` | 2 | Choose X on each qubit independently | 2 | p² |
+
+The first row is the standard circuit-level model with `p_2q=p`. Six of
+the 15 nonidentity outcomes have weight one and nine have weight two.
+Their total probabilities are 2p/5 and 3p/5 respectively. The quiet
+outcome has probability 1 − p. A batched instruction such as
+`DEPOLARIZE2(p) 0 1 2 3` contributes two independent pairs.
+
+For an exact configuration, multiply the chosen outcome probabilities
+and the quiet probabilities at all other locations. The resulting order in
+a small parameter p agrees with the location count when every chosen
+outcome scales linearly in p and the quiet probabilities stay nonzero
+in the limit. The enumerator does not infer these scalings from a rate.
+For example, a channel with rate p² still contributes one location.
+
+#### Evaluate physical branches
+
+Both `FaultEnumerator` and `SimulationPipeline.enumerate_faults` default
+to `backend="auto"`. For ordinary Stim circuits this uses deterministic
+Clifford detector and observable flip signatures relative to the noiseless
+reference. Extended text containing `T`, `T_DAG` or `EXP_VAL` selects
+`"born"`. Forcing `"clifford"` on this text raises an error. Use physical
+instructions since a Clifford drawing substitute cannot restore a missing
+rotation. The Born evaluator applies gates
 to sparse complex amplitudes and integrates the supported measurement, reset,
 and feedback branches for each **joint** fault set. Arithmetic is floating
 point. Ordinary Clifford input can also request `backend="born"` to use this
@@ -95,6 +132,42 @@ report = SimulationPipeline().enumerate_faults(physical, max_order=2, loss=magic
 assert math.isclose(report.conditional_loss, 0.01)
 ```
 
+Use the same physical experiment to check the first accepted failure order.
+
+```python
+from lightstim.analysis.faults import FaultEnumerator
+from lightstim.evaluation import verify_fault_tolerance
+
+experiment = FaultEnumerator(physical, loss=magic_state_infidelity)
+check = verify_fault_tolerance(experiment, max_order=2)
+assert check.minimum_order == 1
+assert check.first_failure.faults == ((1, 0),)
+assert math.isclose(experiment.evaluate(check.first_failure.faults).accepted_loss, 0.5)
+```
+
+The first X location leaves the input |+⟩ unchanged. An X after T
+reverses the Y component, giving infidelity 1/2. Each witness lists
+zero-based (location, alternative) pairs. Each order counts distinct
+configurations with positive acceptance in `accepted_configurations` and
+the subset with conditional loss above `loss_tolerance` in
+`harmful_configurations`. This check precedes physical probability weighting.
+`first_failure` survives even with `witness_limit=0`. The tolerance is zero
+for Clifford signatures and defaults to 1e-12 for numerical Born branches.
+If a Born projection removed at the roundoff threshold could change the
+first failure order after postselection, verification returns
+`inconclusive`. The enumerator records the earliest ambiguous order in
+`first_unresolved_order`. This guard covers dropped projection mass,
+and does not provide a bound on all floating-point errors.
+Probability masses include smaller losses too. This test is specific to
+the supplied branch loss. See [the memory example](evaluation.md#distinguish-a-decoding-failure-from-a-silent-logical-flip)
+for the separate all-detectors-quiet distance.
+
+The standalone report includes the decoder settings and resolved target
+IDs, even for an inconclusive check. With a custom branch loss,
+`observable_failure_mode` is `None`. Keep the physical input, selection
+rules, references, custom loss and any explicit decoder model with the
+report to replay the experiment.
+
 With a decoder, pass `decoder_model=...` for extended physical text containing
 detectors or observable frame bits. The caller is responsible for matching
 detector order, logical labels and references to that model. The enumerator
@@ -112,7 +185,9 @@ physical enumeration is supported but whose DEM Stim cannot directly produce
 for the configured decoder.
 
 For identity recovery, or to replay individual witnesses, use the standalone
-analyzer. Pass the same decoder configuration, detector selection and reference
+analyzer. `FaultEnumerator(decoder_config=None)` disables recovery.
+`SimulationPipeline(decoder_config=None)` uses its default PyMatching decoder.
+Pass the same decoder configuration, detector selection and reference
 bits to reproduce a decoded pipeline experiment.
 
 ```python
@@ -182,15 +257,16 @@ its fragments. Corrected-observable filtering requires explicit indices.
 All explicit filters require distinct, declared detector or observable IDs.
 Optional gap rejection runs after the raw filters and before final recovery.
 
-`SimulationPipeline.run` needs at least one scoring target. The default
+`SimulationPipeline.run` needs at least one target observable. The default
 `target_observable_indices=None` uses all declared observables. An explicit
 list must contain distinct declared IDs. An empty list raises `ValueError`.
 Use `observable_failure_mode="any"` to count any residual flip as an error
 or `"parity"` to count an odd number of residual flips.
 
-Use `Evaluation.run(..., evaluation_mode="live")` to check whether all the
-records used for acceptance, including the gap inputs, are available at
-the declared boundary. Final decoding can use the full syndrome.
+Set `evaluation_mode="live"` when constructing an `Evaluation` task.
+Before sampling, `run()` checks that the records used for acceptance,
+including the gap inputs, are available at the declared boundary.
+Final decoding can use the full syndrome.
 
 ### `allow_gauge_detectors`
 

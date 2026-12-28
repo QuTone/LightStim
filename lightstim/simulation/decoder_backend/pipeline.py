@@ -3,6 +3,7 @@
 import multiprocessing as mp
 import time
 import warnings
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Union
@@ -160,10 +161,11 @@ class SimulationPipeline:
         # Validate the decoder config in the parent process before spawning
         # workers. Params are included so a chain resolves (and validates) its
         # stage names here rather than dying silently inside a worker.
+        # Decoder constructors can consume nested settings while parsing them.
         get_decoder(
             self.config.decoder.name,
             backend=self.config.decoder.backend,
-            **self.config.decoder.params,
+            **deepcopy(self.config.decoder.params),
         )
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
@@ -349,7 +351,7 @@ class SimulationPipeline:
         decoder_instance = get_decoder(
             decoder_name,
             backend=self.config.decoder.backend,
-            **self.config.decoder.params,
+            **deepcopy(self.config.decoder.params),
         )
 
         dem = circuit.flattened().detector_error_model(

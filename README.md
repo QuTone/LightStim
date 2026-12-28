@@ -30,8 +30,8 @@ memory = MemoryExperiment(
     extraction_block_class=RotatedSurfaceCodeExtractionBlock,
     basis="Z", rounds=3, live_boundary=True,
 )
-task = Evaluation(memory.build(), postselect_detectors=[19])
-result = task.run(shots=256, evaluation_mode="live")
+task = Evaluation(memory.build(), postselect_detectors=[19], evaluation_mode="live")
+result = task.run(shots=256)
 print(result.metrics)
 ```
 

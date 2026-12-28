@@ -3,7 +3,7 @@
 import math
 import warnings
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
 from .. import complementary_gap
@@ -51,6 +51,10 @@ class DecoderConfig:
                 "on_decode_failure must be 'error', 'discard', or 'ignore', "
                 f"got {self.on_decode_failure!r}"
             )
+
+    def _validated_copy(self) -> "DecoderConfig":
+        """Snapshot mutable settings and recheck the current failure policy."""
+        return replace(self, params=deepcopy(self.params))
 
     @classmethod
     def from_spec(cls, decoder: Mapping[str, Any]) -> "DecoderConfig":

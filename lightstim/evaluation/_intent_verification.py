@@ -6,6 +6,8 @@ from random import Random
 
 import stim
 
+from lightstim.analysis.faults._phase import ROTATION_STANDINS
+
 from ._completeness import _Basis, _MAX_COLUMNS, _pauli_mask
 from ._delivery import DeliveryContext, LogicalIntentReport
 from ._intent import LogicalIntent, _index
@@ -13,8 +15,7 @@ from ._pauli_products import _BLOCH
 from ._records import _expanded_work
 
 
-_PROXIES = {
-    ("S", "RZ_STANDIN"), ("SQRT_ZZ", "RZZ_STANDIN"),
+_PROXIES = ROTATION_STANDINS | {
     ("S", "ENUM_T"), ("S", "ENUM_T_DAG"), ("MPP", "ENUM_EXP_VAL"),
 }
 

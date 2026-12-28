@@ -51,7 +51,7 @@ def main(argv=None):
     visibility.add_argument("--available-records", type=lambda s: [] if s == "none" else _indices(s),
                             metavar="none|IDS", help="comma-separated record IDs available for hard postselection")
     common.add_argument("--target-observables", type=_indices, metavar="IDS",
-                        help="comma-separated scoring IDs (default: all declared)")
+                        help="comma-separated target observable IDs (default: all declared)")
     common.add_argument("--observable-failure-mode", choices=("any", "parity"), default="any")
     actions.add_parser("verify", parents=[common], help="check annotations and selection without sampling",
                        description="Diagnostic verification reports late inputs in JSON and exits with "
@@ -64,7 +64,7 @@ def main(argv=None):
     run = actions.add_parser("run", parents=[common], help="verify, then sample a fixed number of attempts")
     run.add_argument("--shots", type=int, required=True)
     run.add_argument("--sampler", default=DEFAULT_SAMPLER, choices=SAMPLER_BACKENDS)
-    run.add_argument("--decoder", default="pymatching", help="decoder name, or none to score raw flips")
+    run.add_argument("--decoder", default="pymatching", help="decoder name, or none to count raw flips")
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--batch-size", type=int, default=10_000)
     resources = actions.add_parser("resources", help="estimate time and space-time volume without sampling")
@@ -109,19 +109,19 @@ def main(argv=None):
             postselect_observables=args.postselect_observables,
             target_observables=args.target_observables,
             observable_failure_mode=args.observable_failure_mode,
+            evaluation_mode=args.evaluation_mode,
             available_measurements=args.available_measurements, available_records=args.available_records,
         )
         if args.action == "verify":
-            report = evaluation.verify(evaluation_mode=args.evaluation_mode)
+            report = evaluation.verify()
             print(json.dumps(asdict(report), allow_nan=False))
             return int(report.direct_postselection.status == "violation")
         result = evaluation.run(
             shots=args.shots, seed=args.seed, batch_size=args.batch_size,
-            evaluation_mode=args.evaluation_mode,
             decoder=None if args.decoder == "none" else args.decoder, sampler=args.sampler,
         )
         data = asdict(result)
-        if args.evaluation_mode == "live":
+        if result.verification.evaluation_mode == "live":
             data["metrics"]["scored"] = result.metrics.scored
         else:
             # Preserve the diagnostic metrics schema.
