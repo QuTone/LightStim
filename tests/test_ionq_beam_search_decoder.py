@@ -47,8 +47,9 @@ def test_missing_native_gives_install_hint(monkeypatch):
     def missing(name):
         raise ModuleNotFoundError(name)
     monkeypatch.setattr(ionq.importlib, 'import_module', missing)
-    with pytest.raises(ImportError, match='PYTHONPATH'):
+    with pytest.raises(ImportError, match='PYTHONPATH') as exc:
         get_decoder('ionq-beam-search')
+    assert 'LDPC 2' in str(exc.value)
 
 
 @pytest.mark.parametrize('name', ['max_rounds', 'beam_width', 'num_results',

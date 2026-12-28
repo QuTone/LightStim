@@ -559,7 +559,7 @@ use the audited `GapRejection` interface.
 | `"ldpc-bp"` | cpu | Plain BP via `ldpc.BpDecoder`. Aliases `bp` and `ldpc_bp`. |
 | `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Reports per-shot convergence. |
 | `"tesseract"` | cpu | Beam-search MLE via `tesseract_decoder`. Lazy import — a mismatched prebuilt wheel only affects this decoder. |
-| `"ionq-beam-search"` | cpu | Optional IonQ BP-guided beam search; [installation, configuration, and reference](../decoder/ionq_beam_search.md). |
+| `"ionq-beam-search"` | cpu | The pinned IonQ extension needs a [separate LDPC 2 environment](../decoder/ionq_beam_search.md#install-the-upstream-extension). |
 | `"chain"` | cpu | Multi-level escalation over other registered decoders (see below). |
 
 ### Migrating CPU decoders to LDPC 3

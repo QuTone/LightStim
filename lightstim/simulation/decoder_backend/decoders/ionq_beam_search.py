@@ -24,6 +24,8 @@ def _load_native():
             errors.append(exc)
     raise ImportError(
         "ionq-beam-search requires the separately built IonQ BeamSearchDecoder. "
+        "The documented upstream revision imports ldpc.helpers and needs a separate "
+        "LDPC 2 environment without the LightStim [decoders] extra. "
         "Run 'python setup.py build_ext --inplace' in its decoder directory "
         "and add that directory to PYTHONPATH. See docs/decoder/ionq_beam_search.md. "
         f"Import errors: {'; '.join(str(e) for e in errors)}"

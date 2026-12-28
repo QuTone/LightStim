@@ -54,7 +54,7 @@ requires explicit indices.
 | `"mwpf"` | `"cpu"` | `mwpf`, `sinter` | Keep `bp=False` with LDPC 3 and MWPF 0.2.19. |
 | `"relay-bp"` | `"cpu"` | `relay_bp` | Relay-BP; aliases `"relay_bp"`, `"relaybp"` |
 | `"tesseract"` | `"cpu"` | `tesseract_decoder`, `sinter` | Beam-search MLE with lazy import |
-| `"ionq-beam-search"` | `"cpu"` | separately built IonQ extension | BP-guided beam search; [build, workload CLI, failure policies, batching](../../docs/decoder/ionq_beam_search.md) |
+| `"ionq-beam-search"` | `"cpu"` | IonQ extension in a separate LDPC 2 environment | BP-guided beam search. See [build, workload CLI, failure policies, batching](../../docs/decoder/ionq_beam_search.md) |
 | `"ldpc-bp"` | `"cpu"` | `ldpc` 3 | Plain BP (no OSD), via `ldpc.BpDecoder`; aliases `"ldpc_bp"`, `"bp"` |
 | `"mle-ilp"` | `"cpu"` | `scipy>=1.9` | Exact most-likely-error via ACG-ALP/RPC with MILP fallback; aliases `"mle"`, `"ilp"` |
 | `"chain"` | `"cpu"` | *(none — composes other registered decoders)* | Multi-level escalation, e.g. BP → relay-BP → MLE; aliases `"decoder-chain"`, `"multi-level"` — see §11 |
