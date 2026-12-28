@@ -135,6 +135,40 @@ def test_empty_or_detector_only_target_cannot_certify_distance(target):
     assert report.lower_bound is None and "detector span" in report.detail
 
 
+@pytest.mark.parametrize("backend", ["clifford", "born"])
+@pytest.mark.parametrize("pad", [0, 1])
+def test_padding_only_changes_reference_signs_in_distance_check(backend, pad):
+    for detector, target in [
+        ("rec[-2]", "rec[-2] rec[-1]"),
+        ("rec[-2] rec[-1]", "rec[-2]"),
+        ("rec[-2]", "rec[-1]"),
+    ]:
+        circuit = stim.Circuit(f"""
+            M(.1) 0
+            MPAD {pad}
+            DETECTOR {detector}
+            OBSERVABLE_INCLUDE(0) {target}
+        """)
+        task = Evaluation(circuit, required_fault_distance=3)
+        report = task.fault_distance(max_order=1, backend=backend)
+        assert report.status == report.distance_verdict == "inconclusive"
+        assert report.lower_bound is None and "detector span" in report.detail
+
+    independent = stim.Circuit(f"""
+        M(.1) 0 1
+        MPAD {pad}
+        DETECTOR rec[-3] rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-2] rec[-1]
+    """)
+    assert Evaluation(independent).fault_distance(max_order=1, backend=backend).minimum_order == 1
+
+
+def test_noisy_padding_stays_unsupported_for_distance():
+    circuit = stim.Circuit("M(.1) 0\nMPAD(.1) 1\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    with pytest.raises(ValueError, match="MPAD"):
+        Evaluation(circuit).fault_distance(max_order=1)
+
+
 def test_exhausted_model_without_a_silent_flip_has_no_finite_distance():
     circuit = stim.Circuit("M(.05) 0\nM 1\nOBSERVABLE_INCLUDE(0) rec[-1]")
     report = Evaluation(circuit, required_fault_distance=3).fault_distance(max_order=1)
@@ -179,6 +213,38 @@ def test_policy_and_budget_limits():
         ev.fault_distance(max_order=1, witness_limit=-1)
 
 
+def test_mutated_failure_policy_is_validated_before_verification_or_sampling():
+    config = DecoderConfig("pymatching")
+    config.on_decode_failure = "unknown"
+    circuit = stim.Circuit("M(.1) 0\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    task = Evaluation(circuit)
+    for call in [
+        lambda: Evaluation(circuit, decoder=config),
+        lambda: task.verify_fault_tolerance(max_order=1, decoder=config),
+        lambda: task.run(shots=1, decoder=config),
+        lambda: FaultEnumerator(circuit, decoder_config=config),
+    ]:
+        with pytest.raises(ValueError, match="on_decode_failure"):
+            call()
+
+
+def test_standalone_report_identifies_recovery_and_resolved_target():
+    circuit = stim.Circuit("M(.1) 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(2) rec[-1]")
+    config = DecoderConfig("pymatching")
+    experiment = FaultEnumerator(circuit, decoder_config=config, observable_failure_mode="parity")
+    config.name = "changed"
+    check = verify_fault_tolerance(experiment, max_order=1)
+    assert check.status == "passed_through_order"
+    assert check.target_observables == (2,) and check.observable_failure_mode == "parity"
+    assert check.decoder == DecoderConfig("pymatching")
+    check.decoder.params["modified"] = True
+    limited = verify_fault_tolerance(experiment, max_order=1, max_configurations=1)
+    assert limited.status == "inconclusive" and limited.decoder == DecoderConfig("pymatching")
+    assert limited.target_observables == (2,) and limited.observable_failure_mode == "parity"
+    raw = verify_fault_tolerance(FaultEnumerator(circuit), max_order=1)
+    assert raw.decoder is None and raw.minimum_order == 1
+
+
 def test_born_probe_loss_and_replay():
     # X before the T fixes |+>. After T it reverses the Y component.
     experiment = FaultEnumerator(
@@ -186,12 +252,36 @@ def test_born_probe_loss_and_replay():
         loss=lambda bits, axes: (1 - sum(axes) / math.sqrt(2)) / 2,
     )
     reported = verify_fault_tolerance(experiment, max_order=2)
+    assert reported.target_observables == () and reported.observable_failure_mode is None
     assert reported.status == "counterexample" and reported.criterion == "accepted_loss"
     assert reported.minimum_order == 1 and reported.first_failure.faults == ((1, 0),)
     assert experiment.evaluate(reported.first_failure.faults) == reported.first_failure.response
     assert reported.first_failure.response.accepted_loss == pytest.approx(.5)
     assert reported.enumeration.full_loss_bounds == pytest.approx((.01, .01))
     assert reported.enumeration.loss_tolerance == QuantumLimits().roundoff_tolerance
+
+
+def test_born_postselection_cannot_certify_loss_hidden_by_roundoff():
+    # Nested commutators prepare a tiny but nonzero probability of measuring 1.
+    # A readout fault is accepted only on that branch, and then always flips L0.
+    def inverse(gates):
+        return gates[::-1].swapcase()
+
+    def commutator(a, b):
+        return inverse(b) + inverse(a) + b + a
+
+    gates = commutator("HTH", "T")
+    for rotation in ("Z", "HSH", "Z", "S"):
+        gates = commutator(gates, inverse(rotation) + gates + rotation)
+    text = "".join(gate.upper() + ("_DAG" if gate in "ts" else "") + " 1\n" for gate in gates)
+    text += "M(.1) 0\nM 1\nDETECTOR[post-select] rec[-1] rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-2]"
+    resolved = verify_fault_tolerance(FaultEnumerator(text), max_order=1)
+    assert resolved.minimum_order == 1
+    assert 1e-24 < resolved.first_failure.response.acceptance < 4e-24
+    coarse = FaultEnumerator(text, limits=QuantumLimits(roundoff_tolerance=2e-12))
+    uncertain = verify_fault_tolerance(coarse, max_order=1)
+    assert uncertain.status == "inconclusive" and uncertain.lower_bound is None
+    assert "roundoff" in uncertain.detail
 
 
 def test_born_ideal_loss_no_acceptance_and_branch_cap():

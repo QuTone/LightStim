@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import combinations, islice, product
 import math
@@ -21,7 +22,7 @@ from ._clifford import clifford_signatures
 from ._nonclifford import BornEvaluator
 from ._phase import (
     EXP_VAL_TAG, ROTATION_STANDINS, T_DAG_TAG, T_TAG,
-    QuantumEnumerationLimitError, QuantumLimits, parse_quantum_circuit,
+    QuantumEnumerationLimitError, QuantumLimits, _Budget, parse_quantum_circuit,
 )
 from ._scoring import BranchLoss, BranchScorer, reference_bits
 
@@ -52,6 +53,7 @@ class FaultResponse:
 
     acceptance: float
     accepted_loss: float
+    pruned_probability: float = 0.
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,7 @@ class _OrderEvidence:
 
     accepted: int = 0
     harmful: int = 0
+    unresolved: bool = False
     first_failure: FaultWitness | None = None
 
 
@@ -106,6 +109,7 @@ class FaultReport:
     witnesses: tuple[FaultWitness, ...]
     first_failure: FaultWitness | None = None
     loss_tolerance: float = 0.
+    first_unresolved_order: int | None = None
 
     @property
     def accepted_mass(self) -> float:
@@ -238,15 +242,33 @@ class FaultEnumerator:
             self._observable_ref = sum(int(bit) << i for i, bit in enumerate(ref))
             det_ref = reference_bits(detector_reference, flat.num_detectors, "detector_reference")
             self._born = BornEvaluator(flat, self.locations, limits=limits, detector_reference=det_ref)
+        self._decoder_config = decoder_config._validated_copy() if decoder_config is not None else None
         self._scorer = BranchScorer(
             flat, physical_clifford=not extended, allow_gauge_detectors=allow_gauge_detectors,
-            decoder_config=decoder_config, decoder_model=decoder_model,
+            decoder_config=self.decoder_config, decoder_model=decoder_model,
             detectors=post_select_detector_indices,
             raw_observables=post_select_observable_indices,
             corrected_observables=post_select_corrected_observable_indices,
             targets=target_observable_indices, loss=loss,
             score_parity=observable_failure_mode == "parity",
         )
+
+    @property
+    def decoder_config(self) -> DecoderConfig | None:
+        """Recovery settings used to compile this experiment."""
+        return deepcopy(self._decoder_config)
+
+    @property
+    def target_observables(self) -> tuple[int, ...]:
+        """Resolved observable IDs in the order passed to the loss function."""
+        return tuple(self._scorer.targets)
+
+    @property
+    def observable_failure_mode(self) -> Literal["any", "parity"] | None:
+        """Built-in predicate, or None for a custom branch loss."""
+        if self._scorer.loss is not None:
+            return None
+        return "parity" if self._scorer.score_parity else "any"
 
     @property
     def has_loss(self) -> bool:
@@ -270,12 +292,13 @@ class FaultEnumerator:
             return self._clifford_response(signature)
         accepted = []
         losses = []
-        for probability, detectors, observables, expectations in self._born.responses(chosen):
+        budget = _Budget(self._born.limits)
+        for probability, detectors, observables, expectations in self._born.responses(chosen, budget=budget):
             keep, loss = self._scorer.score(detectors, observables ^ self._observable_ref, expectations)
             if keep:
                 accepted.append(probability)
                 losses.append(probability * loss)
-        return FaultResponse(math.fsum(accepted), math.fsum(losses))
+        return FaultResponse(math.fsum(accepted), math.fsum(losses), budget.pruned_probability)
 
     def evaluate(self, faults: Sequence[tuple[int, int]]) -> FaultResponse:
         """Replay (location index, alternative index) pairs with all other sites ideal."""
@@ -313,6 +336,14 @@ class FaultEnumerator:
             if certain and not certain.issubset(i for i, _ in chosen):
                 continue
             response = self._evaluate(chosen)
+            # Any discarded Born mass could be accepted with loss anywhere
+            # in [0, 1]. Check this even when no retained branch is accepted.
+            if response.pruned_probability:
+                tol = self._witness_tolerance
+                delta = response.pruned_probability
+                margin = response.accepted_loss - tol * response.acceptance
+                if -(1 - tol) * delta < margin <= tol * delta:
+                    evidence.unresolved = True
             if response.acceptance == 0:
                 continue
             evidence.accepted += 1
@@ -348,6 +379,7 @@ class FaultEnumerator:
         rows = []
         witnesses = []
         first_failure = None
+        first_unresolved = None
         for k in range(order + 1):
             evidence = _OrderEvidence()
             contributions = self._contributions(
@@ -360,7 +392,9 @@ class FaultEnumerator:
                 accepted.append(math.fsum(acceptance_weights))
                 lost.append(math.fsum(loss_weights))
             first_failure = first_failure or evidence.first_failure
+            if evidence.unresolved and first_unresolved is None:
+                first_unresolved = k
             rows.append(FaultOrder(k, counts[k], masses[k], math.fsum(accepted), math.fsum(lost),
                                    evidence.accepted, evidence.harmful))
         return FaultReport(self.backend, self.locations, tuple(rows), tail, tuple(witnesses),
-                           first_failure, self._witness_tolerance)
+                           first_failure, self._witness_tolerance, first_unresolved)

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import stim
 
 from ._catalogue import PAULI_NOISE_GATES, READOUT_GATES, FaultLocation
-from ._phase import EXP_VAL_TAG, QuantumLimits, _evaluate_parsed
+from ._phase import EXP_VAL_TAG, QuantumLimits, _Budget, _evaluate_parsed
 
 
 def _record_mask(op: stim.CircuitInstruction, measured: int) -> int:
@@ -63,7 +63,7 @@ class BornEvaluator:
         self._reference = sum(int(bit) << i for i, bit in enumerate(detector_reference))
 
     def responses(
-        self, chosen: tuple[tuple[int, int], ...]
+        self, chosen: tuple[tuple[int, int], ...], *, budget: _Budget | None = None,
     ) -> Iterator[tuple[float, int, int, tuple[float, ...]]]:
         paulis = defaultdict(list)
         flips = defaultdict(list)
@@ -90,7 +90,7 @@ class BornEvaluator:
             else:
                 fixed.append(op)
 
-        for branch in _evaluate_parsed(fixed, self.limits):
+        for branch in _evaluate_parsed(fixed, self.limits, budget=budget):
             records = sum(1 << i for i, bit in enumerate(branch.records) if bit)
             syndrome = _parities(records, self._detectors) ^ self._reference
             yield branch.probability, syndrome, _parities(records, self._observables), branch.expectations

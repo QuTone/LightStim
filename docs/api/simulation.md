@@ -153,9 +153,20 @@ the subset with conditional loss above `loss_tolerance` in
 `harmful_configurations`. This check precedes physical probability weighting.
 `first_failure` survives even with `witness_limit=0`. The tolerance is zero
 for Clifford signatures and defaults to 1e-12 for numerical Born branches.
+If a Born projection removed at the roundoff threshold could change the
+first failure order after postselection, verification returns
+`inconclusive`. The enumerator records the earliest ambiguous order in
+`first_unresolved_order`. This guard covers dropped projection mass,
+and does not provide a bound on all floating-point errors.
 Probability masses include smaller losses too. This test is specific to
 the supplied branch loss. See [the memory example](evaluation.md#distinguish-a-decoding-failure-from-a-silent-logical-flip)
 for the separate all-detectors-quiet distance.
+
+The standalone report includes the decoder settings and resolved target
+IDs, even for an inconclusive check. With a custom branch loss,
+`observable_failure_mode` is `None`. Keep the physical input, selection
+rules, references, custom loss and any explicit decoder model with the
+report to replay the experiment.
 
 With a decoder, pass `decoder_model=...` for extended physical text containing
 detectors or observable frame bits. The caller is responsible for matching

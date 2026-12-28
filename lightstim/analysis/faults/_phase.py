@@ -99,6 +99,7 @@ class _Budget:
     def __init__(self, limits: QuantumLimits):
         self.limits = limits
         self.work = 0
+        self.pruned_probability = 0.
 
     def charge(self, count: int) -> None:
         self.work += count
@@ -250,6 +251,7 @@ def _measure(branch: _Branch, terms: Sequence[tuple[int, str]], budget: _Budget,
         # Squared roundoff, not an importance/probability cutoff. Deterministic
         # projectors otherwise create spurious ~1e-32 branches after T gates.
         if probability <= budget.limits.roundoff_tolerance ** 2:
+            budget.pruned_probability += branch.probability * probability
             continue
         scale = math.sqrt(probability)
         state = {k: v / scale for k, v in projected.items()}
@@ -504,9 +506,11 @@ def _measure_products(name, targets, branches, index, budget):
 
 
 def _evaluate_parsed(parsed: stim.Circuit, limits: QuantumLimits,
-                     initial_branches: Sequence[QuantumBranch] | None = None) -> tuple[QuantumBranch, ...]:
+                     initial_branches: Sequence[QuantumBranch] | None = None, *,
+                     budget: _Budget | None = None) -> tuple[QuantumBranch, ...]:
     """Propagate a validated, flattened physical circuit with phase markers intact."""
-    budget = _Budget(limits)
+    if budget is None:
+        budget = _Budget(limits)
     if len(parsed) > limits.max_instructions:
         raise QuantumEnumerationLimitError(
             f"Fixed circuit exceeds max_instructions={limits.max_instructions}")

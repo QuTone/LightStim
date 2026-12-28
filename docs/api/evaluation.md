@@ -311,8 +311,10 @@ leaves `minimum_order` unset. An `inconclusive` search gives a reason in
 `detail` and no bound.
 Examples include a missing loss or fault model, no accepted ideal branch,
 an exhausted enumeration budget, a decoder discard policy or gap rejection.
-The distance check also rejects a target fixed by detector silence, such
-as two identical observables combined by XOR. This check uses at most
+The distance check also rejects a target in the detector span, such
+as two identical observables combined by XOR. Constant `MPAD` records
+can change a reference sign but cannot make a flip independent of the
+detectors. Noisy padding is unsupported. This check uses at most
 32,768 measurement columns. Use classification to check logical roles.
 Invalid inputs and unsupported physical instructions can raise errors.
 

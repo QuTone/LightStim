@@ -83,12 +83,15 @@ class FaultToleranceReport:
 
 def _distance_target_issue(index: RecordIndex, targets: tuple[int, ...], failure_mode: str) -> str | None:
     """Exclude a vacuous predicate fixed by detector silence, including XOR cancellations."""
-    if index.num_measurements > _MAX_COLUMNS:
-        return f"Distance target check exceeds the {_MAX_COLUMNS}-measurement limit"
+    # Padding can change a reference sign but cannot change a flip.
+    # The physical catalogue has already rejected noisy MPAD instructions.
+    def flip_mask(records: tuple[int, ...]) -> int:
+        return _mask(i for i in records if index.measurement_gates[i] != "MPAD")
+
     detectors = _Basis()
     for support in index.detector_records:
-        detectors.insert(_mask(support))
-    rows = (_mask(index.observable_records[i]) for i in targets)
+        detectors.insert(flip_mask(support))
+    rows = (flip_mask(index.observable_records[i]) for i in targets)
     if failure_mode == "parity":
         parity = 0
         for row in rows:
@@ -115,8 +118,14 @@ def verify_fault_tolerance(
         raise TypeError("Expected a compiled FaultEnumerator")
     _validate_limits(max_order, max_configurations, witness_limit)
 
+    report = FaultToleranceReport(
+        status="inconclusive", max_order=max_order, decoder=experiment.decoder_config,
+        target_observables=experiment.target_observables,
+        observable_failure_mode=experiment.observable_failure_mode,
+    )
+
     def inconclusive(reason: str) -> FaultToleranceReport:
-        return FaultToleranceReport(status="inconclusive", max_order=max_order, detail=reason)
+        return replace(report, detail=reason)
 
     if experiment.rotation_standin is not None:
         return inconclusive(f"Cannot verify physical faults from a {experiment.rotation_standin} placeholder")
@@ -134,11 +143,15 @@ def verify_fault_tolerance(
         )
     except (FaultConfigurationLimitError, QuantumEnumerationLimitError) as exc:
         return inconclusive(str(exc))
+    unresolved = result.first_unresolved_order
+    if unresolved is not None and (result.first_failure is None or unresolved <= len(result.first_failure.faults)):
+        return inconclusive(f"Born roundoff can change the conditional loss verdict at order {unresolved}")
     if not result.per_order[0].accepted_configurations:
         return inconclusive("No accepted ideal branch")
-    return FaultToleranceReport(
+    return replace(
+        report,
         status="counterexample" if result.first_failure is not None else "passed_through_order",
-        max_order=max_order, enumeration=result,
+        enumeration=result,
     )
 
 
@@ -161,9 +174,8 @@ def check_faults(
     if not targets:
         return replace(report, detail="Specify a target observable")
     if verification is None:
-        issue = _distance_target_issue(index, targets, failure_mode)
-        if issue is not None:
-            return replace(report, detail=issue)
+        if index.num_measurements > _MAX_COLUMNS:
+            return replace(report, detail=f"Distance target check exceeds the {_MAX_COLUMNS}-measurement limit")
         if backend == "born":
             # A random ideal parity has no deterministic flip distance.
             # Clifford signatures already perform this check. A policy
@@ -184,6 +196,10 @@ def check_faults(
         )
     except QuantumEnumerationLimitError as exc:
         return replace(report, detail=str(exc))
+    if verification is None:
+        issue = _distance_target_issue(index, targets, failure_mode)
+        if issue is not None:
+            return replace(report, detail=issue)
     result = verify_fault_tolerance(
         experiment, max_order=max_order, max_configurations=max_configurations, witness_limit=witness_limit,
     )

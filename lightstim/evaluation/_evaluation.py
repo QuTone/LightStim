@@ -45,7 +45,7 @@ def _decoder_config(decoder: _Decoder) -> DecoderConfig | None:
         return DecoderConfig(decoder)
     if decoder is not None and not isinstance(decoder, DecoderConfig):
         raise TypeError("decoder must be a name, DecoderConfig or None")
-    return deepcopy(decoder)
+    return decoder._validated_copy() if decoder is not None else None
 
 
 def _validate_mode(mode: _EvaluationMode | None) -> None:
