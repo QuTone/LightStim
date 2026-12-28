@@ -85,9 +85,14 @@ def benchmark_decoder(name, backend=None, *, mle_time_limit=0.0,
             params["use_osd"] = True
         elif backend == "cpu" and not legacy:
             params["precision"] = "f64"
-    elif name == "ldpc-bp" and use_presets and not legacy:
-        # Record the fixed v3 default so dynamic v2 runs have a different key.
+    elif name in ("ldpc-bp", "bposd") and backend == "cpu" and not legacy:
+        # Even without a benchmark preset (state injection), these are the
+        # native adapter's defaults. LDPC 2 used a different normalization.
         params.update(min_sum_normalization=0.875, precision="f64")
+    elif name == "relay-bp" and backend == "cpu" and not legacy:
+        # The native adapter reports convergence and accepts its own RNG seed.
+        # Old prediction-only Sinter runs had no decoder seed in their key.
+        params["seed"] = 0
     elif name == "mwpf" and use_presets:
         params["cluster_node_limit"] = 50
     elif name == "mle-ilp":

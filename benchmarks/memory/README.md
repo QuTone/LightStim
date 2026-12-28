@@ -159,8 +159,11 @@ SHYPS selects `bposd` on CPU by default. Install optional CPU decoders with
 `pip install -e '.[decoders]'` and GPU BP+OSD with `pip install -e '.[gpu]'`.
 
 CPU BP and BP+OSD default to double precision and fixed min-sum normalization of `0.875` with LDPC 3.
-The CPU preset records this in `decoder_params` to distinguish historical
-dynamic-scaling runs. Use a fresh output path when changing library versions.
+The benchmark records these defaults in `decoder_params` to distinguish
+historical dynamic-scaling runs. Native Relay-BP records its decoder seed
+(default `0`) separately from the simulation seed. This keeps checkpoints
+from the older prediction-only Sinter adapter separate. Use a fresh output
+path when changing library versions.
 See the [parameter mappings](../../docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3).
 
 `mle-ilp` has an unlimited per-shot budget by default. For practical large-DEM

@@ -437,6 +437,17 @@ def test_no_spurious_bposd_presets(name):
     }
 
 
+def test_native_relay_checkpoint_is_distinct_from_prediction_only_adapter():
+    import json
+
+    old = dict(decoder_name="relay-bp", backend="cpu", decoder_params="{}")
+    cfg = _decoder_config("relay-bp")
+    current = {**old, "decoder_params": json.dumps(cfg.params, sort_keys=True)}
+    assert _task_key(current) != _task_key(old)
+    _apply_decoder_overrides(cfg, {"seed": 29})
+    assert cfg.params["seed"] == 29
+
+
 def test_decoder_config_gpu():
     cfg = _decoder_config("gpu_bposd")
     assert cfg.backend == "gpu"
