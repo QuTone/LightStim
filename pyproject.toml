@@ -30,7 +30,6 @@ dependencies = [
     "jsonschema>=4.18",
     "numpy>=1.20.0",
     "stim>=1.15.0",
-    "sinter>=1.15.0",
     "PyMatching>=2.3.1",
     "Pillow>=13",  # Security floor for the Matplotlib dependency.
     "pandas",
@@ -44,6 +43,9 @@ Issues = "https://github.com/QuTone/LightStim/issues"
 Changelog = "https://github.com/QuTone/LightStim/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+sinter = [
+    "sinter>=1.15.0",
+]
 clifft = [
     "clifft==0.15.0; python_version >= '3.12'",
 ]
@@ -56,6 +58,7 @@ server = [
     "uvicorn>=0.29.0",
 ]
 decoders = [
+    "sinter>=1.15.0",           # MWPF and Tesseract use their Sinter adapters
     "ldpc>=3,<4",               # BP, BP+OSD, BP+LSD and Vibe
     "mwpf",                     # MWPF
     "frozendict",
@@ -70,6 +73,7 @@ gpu = [
     "cudaq-qec",
 ]
 dev = [
+    "sinter>=1.15.0",
     "pytest",
     "pytest-timeout",
     "jupyter",

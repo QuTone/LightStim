@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-import sinter
 import stim
 
 from lightstim.simulation.decoder_backend import (
@@ -89,6 +88,7 @@ def test_compile_isolation_empty_rows_and_duplicate_columns():
 
 
 def test_sinter_round_trip_little_endian_padding_and_failure_metadata():
+    sinter = pytest.importorskip("sinter")
     dem = stim.DetectorErrorModel("detector D10\nlogical_observable L10")
     decoder = as_sinter_decoder(Echo())
     assert isinstance(decoder, sinter.Decoder)
@@ -106,6 +106,7 @@ def test_sinter_round_trip_little_endian_padding_and_failure_metadata():
 
 
 def test_sinter_collect_accepts_exported_native_decoder():
+    sinter = pytest.importorskip("sinter")
     c = stim.Circuit("X_ERROR(0.2) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]")
     stats, = sinter.collect(
         num_workers=1, max_shots=64, tasks=[sinter.Task(circuit=c, decoder="echo")],

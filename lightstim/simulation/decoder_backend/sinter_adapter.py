@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import sinter
 import stim
 
 from .core import (
@@ -13,6 +12,19 @@ from .core import (
     DecodeResult,
     compile_decoder,
 )
+
+# Keep subclass identity and Sinter's inherited file API when installed.
+# The little-endian packed protocol itself only needs NumPy and Stim.
+try:
+    from sinter import CompiledDecoder as SinterCompiledBase
+    from sinter import Decoder as SinterDecoderBase
+except ModuleNotFoundError as exc:
+    if exc.name != "sinter":
+        raise
+    SinterCompiledBase = object
+    SinterDecoderBase = object
+
+SINTER_AVAILABLE = SinterDecoderBase is not object
 
 
 def _unpack(data: np.ndarray, shots: int, width: int) -> np.ndarray:
@@ -55,32 +67,37 @@ class _FromSinter:
         return DecodeResult(predictions, flags)
 
 
-class SinterCompatibleDecoder(sinter.Decoder):
+class SinterCompatibleDecoder(SinterDecoderBase):
     """Mixin for built-ins retaining their original compile_decoder_for_dem API."""
 
-    def compile_decoder_for_dem(self, *, dem: stim.DetectorErrorModel) -> sinter.CompiledDecoder:
+    def compile_decoder_for_dem(self, *, dem: stim.DetectorErrorModel) -> SinterCompiledBase:
         return _ToSinter(self, DecoderContext(dem=dem))
 
 
-class _Export(sinter.Decoder):
+class _Export(SinterDecoderBase):
     def __init__(self, decoder: Decoder, circuit: stim.Circuit | None):
         self.decoder = decoder
         self.circuit = circuit
 
-    def compile_decoder_for_dem(self, *, dem: stim.DetectorErrorModel) -> sinter.CompiledDecoder:
+    def compile_decoder_for_dem(self, *, dem: stim.DetectorErrorModel) -> SinterCompiledBase:
         return _ToSinter(self.decoder, DecoderContext(self.circuit, dem=dem))
 
 
-def as_sinter_decoder(decoder: Decoder, *, circuit: stim.Circuit | None = None) -> sinter.Decoder:
+def as_sinter_decoder(decoder: Decoder, *, circuit: stim.Circuit | None = None) -> SinterDecoderBase:
     """Export a LightStim decoder. Sinter scores predictions only, without failure policies.
 
     Optionally supply the reference circuit for decoders that use its structure.
     Sinter's task DEM still determines the noise model.
     """
+    if not SINTER_AVAILABLE:
+        raise ImportError(
+            "Exporting a decoder to Sinter requires the optional 'lightstim[sinter]' extra. "
+            "Install it with python -m pip install 'lightstim[sinter]'."
+        )
     return _Export(decoder, circuit)
 
 
-class _ToSinter(sinter.CompiledDecoder):
+class _ToSinter(SinterCompiledBase):
     def __init__(self, decoder: Decoder, context: DecoderContext):
         self.compiled = compile_decoder(decoder, context)
         self.num_detectors = context.num_detectors

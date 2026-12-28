@@ -72,10 +72,15 @@ Choose only the extras you need. Platform support varies by dependency.
 | Purpose | Install in the active environment |
 | --- | --- |
 | Physical T sampling with Clifft 0.15.0 on Python 3.12 | `python -m pip install "lightstim[clifft]==1.0.0"` |
+| Sinter export and `sinter.collect` from this checkout | `python -m pip install -e ".[sinter]"` |
 | Additional CPU decoders | `python -m pip install "lightstim[decoders]==1.0.0"` |
 | Plotting helpers | `python -m pip install "lightstim[plot]==1.0.0"` |
 | Jupyter notebooks and development tools | `python -m pip install "lightstim[dev]==1.0.0"` |
 | NVIDIA GPU decoder on compatible CUDA 12.x systems | `python -m pip install "lightstim[gpu]==1.0.0"` |
+
+The core package supports sampling, PyMatching, MLE-ILP and complementary
+gap selection without Sinter. The `decoders` and `dev` extras include Sinter.
+Use the `sinter` extra if you only need Sinter integration alongside the core.
 
 On Python 3.11, the `clifft` extra skips the runtime. To run the optional
 example, use a separate Python 3.12 environment with `clifft==0.15.0` and

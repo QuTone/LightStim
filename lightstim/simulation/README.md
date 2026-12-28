@@ -205,10 +205,10 @@ simulation/
 ## 9. Dependencies
 
 - `stim` — circuit representation and sampling
-- `sinter` — packed decoder interoperability
+- `sinter` — optional export, file decoding and `sinter.collect` via `pip install "lightstim[sinter]"`
 - `pymatching` — MWPM decoder: `pip install pymatching`
 - `ldpc` — CPU BP, BP+OSD, BP+LSD and Vibe via `pip install "ldpc>=3,<4"`
-- `mwpf` — MWPF decoder: `pip install mwpf frozendict frozenlist`
+- `mwpf` — MWPF decoder: `pip install "mwpf[stim]" "lightstim[sinter]"`
 - `relay_bp` — Relay-BP via `pip install "relay-bp>=0.3"`
 - `tesseract_decoder` — Tesseract beam-search MLE: `pip install tesseract-decoder` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
 - IonQ BeamSearchDecoder — optional BP-guided beam search; build its C++ extension separately and follow [the setup guide](../../docs/decoder/ionq_beam_search.md)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 import logging
 
+from ..sinter_adapter import SINTER_AVAILABLE
+
 _log = logging.getLogger(__name__)
 
 # PyMatching is a hard runtime dependency — always available.
@@ -21,13 +23,13 @@ if importlib.util.find_spec("ldpc") is not None:
         _log.debug("LDPC 3 unavailable: %s", exc)
 
 # mwpf — optional MWPF backend.
-if importlib.util.find_spec("mwpf") is not None:
+if SINTER_AVAILABLE and importlib.util.find_spec("mwpf") is not None:
     try:
         from . import mwpf  # noqa: F401 — registers mwpf/cpu
     except ImportError as exc:
         _log.debug("mwpf import failed: %s", exc)
 else:
-    _log.debug("mwpf not installed; skipping MWPF decoder")
+    _log.debug("MWPF or Sinter unavailable, skipping MWPF decoder")
 
 # relay_bp — optional native Relay-BP backend.
 if importlib.util.find_spec("relay_bp") is not None:

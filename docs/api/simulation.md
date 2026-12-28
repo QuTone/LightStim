@@ -391,7 +391,16 @@ their original order. A solver sees only detector data. The pipeline applies
 selection, failure policy and logical scoring separately. A result may also
 contain corrections, iteration counts and per-stage attempt counts.
 
-The registry still accepts Sinter implementations of `compile_decoder_for_dem`.
+### Sinter interoperability
+
+For `sinter.collect`, `as_sinter_decoder` and Sinter's file interface,
+run `python -m pip install -e ".[sinter]"` in a development checkout.
+For a built distribution, install the wheel with the `[sinter]` extra.
+The `decoders` and `dev` extras include this dependency. MWPF and Tesseract
+use upstream Sinter adapters. PyMatching, MLE-ILP and the native LDPC 3
+and Relay-BP paths work without Sinter when their own libraries are present.
+
+The registry accepts Sinter implementations of `compile_decoder_for_dem`.
 `compile_decoder` handles the little-endian conversion. Use
 `as_sinter_decoder(native_decoder)` to export a native plugin for
 `sinter.collect`. Pass `circuit=` to include reference circuit structure.
@@ -814,4 +823,5 @@ this by default). `decompose_errors=True` destroys hyperedge information and deg
 MWPF to MWPM-equivalent performance.
 
 **Version requirement**: `mwpf >= 0.2.8`. Import via
-`from mwpf import SinterMWPFDecoder` rather than sinter's built-in decoder name.
+`from mwpf import SinterMWPFDecoder`. Install `lightstim[decoders]` for the
+complete CPU decoder set, or `lightstim[sinter]` and `mwpf[stim]` for MWPF.

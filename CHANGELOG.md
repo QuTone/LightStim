@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Sinter is optional for core simulation, MLE-ILP and PyMatching. Use
+  `lightstim[sinter]` for Sinter export and file-based decoding.
+  The `decoders` and `dev` extras continue to install Sinter.
 - The decoder registry supports optional sector solvers. PyMatching, MWPF
   and MLE-ILP share [complementary gap scoring](docs/api/simulation.md#confidence-and-logical-sectors).
   Native callers can request independent confidence scores in `DecodeResult`.

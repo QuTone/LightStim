@@ -4,7 +4,6 @@ import pickle
 
 import numpy as np
 import pytest
-import sinter
 import stim
 
 from lightstim.simulation.decoder_backend import (
@@ -39,7 +38,6 @@ def test_batch_and_sinter_preserve_gaps_flags_and_row_order(name):
     assert name in list_decoders()
     config = DecoderConfig.from_spec({"name": name, "backend": "cpu"})
     decoder = pickle.loads(pickle.dumps(get_decoder(config.name)))
-    assert isinstance(decoder, sinter.Decoder)
     ctx = DecoderContext(dem=stim.DetectorErrorModel("error(0.1) D0 D1 L9\ndetector D10"))
     shots = np.zeros((4, 11), dtype=np.uint8)
     shots[:, :2] = [[1, 1], [1, 0], [0, 1], [0, 0]]
@@ -63,12 +61,14 @@ def test_batch_and_sinter_preserve_gaps_flags_and_row_order(name):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_sinter_graphlike_task_keeps_correlated_faults(name):
+    sinter = pytest.importorskip("sinter")
     circuit = _memory()
     graph = circuit.detector_error_model(decompose_errors=True)
     assert "^" in str(graph)
     decoder = get_decoder(name)
     rows = circuit.compile_detector_sampler(seed=888).sample(500).astype(np.uint8)
     expected = compile_decoder(decoder, DecoderContext(circuit)).decode_batch(rows)
+    assert isinstance(decoder, sinter.Decoder)
     exported = as_sinter_decoder(decoder, circuit=circuit)
     compiled = exported.compile_decoder_for_dem(dem=graph)
     actual = compiled.decode_shots_bit_packed(
@@ -171,6 +171,7 @@ def test_legacy_zero_iterations_and_repair_flags_in_chain():
 
 
 def test_real_sinter_collect_and_worker_compile():
+    sinter = pytest.importorskip("sinter")
     circuit = stim.Circuit("X_ERROR(0.2) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]")
     stats, = sinter.collect(
         num_workers=1, max_shots=32,
@@ -187,6 +188,7 @@ def test_real_sinter_collect_and_worker_compile():
 
 
 def test_upstream_ldpc_sinter_decoder_remains_usable():
+    pytest.importorskip("sinter")
     from ldpc.sinter_decoder import SinterDecoder
 
     upstream = SinterDecoder(ldpc.BpLsdDecoder, max_iterations=10)
@@ -199,6 +201,7 @@ def test_upstream_ldpc_sinter_decoder_remains_usable():
 
 @pytest.mark.parametrize("name", NAMES)
 def test_file_based_sinter_compatibility(name, tmp_path):
+    pytest.importorskip("sinter")
     dem = tmp_path / "model.dem"
     dets = tmp_path / "shots.b8"
     obs = tmp_path / "predictions.b8"
@@ -213,6 +216,7 @@ def test_file_based_sinter_compatibility(name, tmp_path):
 
 @pytest.mark.parametrize("name", NAMES)
 def test_windowed_circuit_and_sinter_task_agree(name):
+    pytest.importorskip("sinter")
     circuit = _memory(rounds=6)
     rows = circuit.compile_detector_sampler(seed=888).sample(80).astype(np.uint8)
     decoder = get_decoder(name, window=3, commit=1)

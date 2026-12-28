@@ -244,6 +244,9 @@ assert ops[1].gate_counts()["CX"] == 400
 | GPU BP+OSD | `DecoderConfig('nv-qldpc-decoder')` | NVIDIA GPU. Large d or high p. |
 
 Install optional CPU decoders with `python -m pip install -e '.[decoders]'`.
+For [Sinter interoperability](docs/api/simulation.md#sinter-interoperability)
+alone, use `python -m pip install -e '.[sinter]'`. Core simulations,
+PyMatching, MLE-ILP and gap selection work without Sinter.
 See [migrating CPU decoders to LDPC 3](docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
 before comparing with LDPC 2 results.
 

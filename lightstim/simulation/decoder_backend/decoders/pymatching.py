@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import numpy as np
 import pymatching
-import sinter
 import stim
 
 from ...complementary_gap._mwpm import MwpmSectorSolver
 from ..core import DecoderContext, DecodeResult
 from ..registry import register_decoder
+from ..sinter_adapter import SinterCompatibleDecoder, SinterCompiledBase
 
 
-class _CompiledPyMatching(sinter.CompiledDecoder):
+class _CompiledPyMatching(SinterCompiledBase):
     def __init__(self, matching: pymatching.Matching):
         self.matching = matching
 
@@ -26,7 +26,7 @@ class _CompiledPyMatching(sinter.CompiledDecoder):
         )
 
 
-class PyMatchingDecoder(sinter.Decoder):
+class PyMatchingDecoder(SinterCompatibleDecoder):
     decompose_errors = True
 
     def compile(self, context: DecoderContext) -> _CompiledPyMatching:
@@ -37,7 +37,7 @@ class PyMatchingDecoder(sinter.Decoder):
 
     def decode_shots_bit_packed(
         self, *, bit_packed_detection_event_data: np.ndarray,
-        pre_compiled_decoder: sinter.CompiledDecoder | None, dem: stim.DetectorErrorModel,
+        pre_compiled_decoder: SinterCompiledBase | None, dem: stim.DetectorErrorModel,
     ) -> np.ndarray:
         compiled = pre_compiled_decoder or self.compile_decoder_for_dem(dem=dem)
         return compiled.decode_shots_bit_packed(

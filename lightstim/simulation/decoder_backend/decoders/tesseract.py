@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import importlib.util
 
-import sinter
 import stim
 
 from ..registry import register_decoder
+from ..sinter_adapter import SINTER_AVAILABLE, SinterDecoderBase
 
 
-class TesseractDecoder(sinter.Decoder):
+class TesseractDecoder(SinterDecoderBase):
     """Lazy wrapper around ``tesseract_decoder.TesseractSinterDecoder``.
 
     The upstream class duck-types the sinter interface (it is not a
@@ -51,5 +51,5 @@ class TesseractDecoder(sinter.Decoder):
 
 # find_spec checks availability without importing the native extension. The
 # actual import is deferred to TesseractDecoder.__init__.
-if importlib.util.find_spec("tesseract_decoder") is not None:
+if SINTER_AVAILABLE and importlib.util.find_spec("tesseract_decoder") is not None:
     register_decoder("tesseract", TesseractDecoder, backend="cpu")
