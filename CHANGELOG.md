@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The decoder registry supports optional sector solvers. PyMatching, MWPF
+  and MLE-ILP share [complementary gap scoring](docs/api/simulation.md#confidence-and-logical-sectors).
+  Native callers can request independent confidence scores in `DecodeResult`.
+
 - Decoder plugins can compile once per `DecoderContext` and return unpacked
   predictions and per-shot diagnostics in `DecodeResult`. Existing Sinter
   plugins and packed callers remain supported. Use `as_sinter_decoder` to

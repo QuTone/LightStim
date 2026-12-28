@@ -9,6 +9,12 @@ from typing import Protocol
 import numpy as np
 import stim
 
+from ..confidence import (
+    CompiledConfidence,
+    Confidence,
+    ConfidenceResult,
+    _check_confidence,
+)
 from .dem_matrices import dem_to_matrices, join_decomposed_errors
 
 
@@ -83,6 +89,18 @@ class DecoderContext:
     def _decomposed_context(self) -> DecoderContext:
         return self.with_dem(self._derive(decompose=True))
 
+    @cached_property
+    def partial_graphlike_dem(self) -> stim.DetectorErrorModel:
+        """Allow unsplit hyperedges for solvers that validate after projection."""
+        try:
+            return self.graphlike.dem
+        except ValueError:
+            return self.circuit.detector_error_model(
+                decompose_errors=True, ignore_decomposition_failures=True,
+                allow_gauge_detectors=self.allow_gauge_detectors,
+                approximate_disjoint_errors=self.approximate_disjoint_errors,
+            )
+
     @property
     def correlated(self) -> DecoderContext:
         """Give hypergraph solvers one joint event for each split Stim fault."""
@@ -113,7 +131,8 @@ class DecodeResult:
     predictions has one column per logical observable. converged is one boolean
     per shot, or None when the decoder does not report convergence. A converged
     prediction can still be logically wrong. Corrections, when provided, refer
-    to error mechanisms in the decoder's model.
+    to error mechanisms in the decoder's model. Optional confidence scores
+    describe the selected metric, which may use an independent decoder.
     """
 
     predictions: np.ndarray
@@ -121,6 +140,7 @@ class DecodeResult:
     corrections: np.ndarray | None = None
     iterations: np.ndarray | None = None
     stage_attempts: tuple[int, ...] = ()
+    confidence: ConfidenceResult | None = None
 
 
 class CompiledDecoder(Protocol):
@@ -149,6 +169,7 @@ class _CheckedDecoder:
     inner: CompiledDecoder
     num_detectors: int
     num_observables: int
+    confidence: CompiledConfidence | None = None
 
     def decode_batch(self, syndromes: np.ndarray) -> DecodeResult:
         data = np.asarray(syndromes)
@@ -156,7 +177,14 @@ class _CheckedDecoder:
             raise ValueError("Syndromes must have shape (shots, num_detectors)")
         n = len(data)
         rows = _bits(data, (n, self.num_detectors), "syndromes")
-        return _checked_result(self.inner.decode_batch(rows), n, self.num_observables)
+        scores = None
+        if self.confidence is not None:
+            # A plugin may use its input as scratch space. Score the original
+            # syndrome and isolate it from the recovery solver and caller.
+            scores = self.confidence.compute(rows.copy())
+            _check_confidence(scores, n)
+        result = _checked_result(self.inner.decode_batch(rows), n, self.num_observables)
+        return result if scores is None else replace(result, confidence=scores)
 
 
 def _checked_result(result: DecodeResult, n: int, width: int) -> DecodeResult:
@@ -174,6 +202,8 @@ def _checked_result(result: DecodeResult, n: int, width: int) -> DecodeResult:
         not isinstance(corrections, np.ndarray) or corrections.ndim != 2 or len(corrections) != n
     ):
         raise ValueError("Expected a 2D array with one correction row per shot")
+    if result.confidence is not None:
+        _check_confidence(result.confidence, n)
     if predictions is result.predictions and flags is result.converged:
         return result
     return replace(result, predictions=predictions, converged=flags)
@@ -188,6 +218,14 @@ def _compile_inner(decoder, context: DecoderContext) -> CompiledDecoder:
     return decoder.compile(context)
 
 
-def compile_decoder(decoder, context: DecoderContext) -> CompiledDecoder:
-    """Compile a native or existing Sinter decoder with the same checked batch API."""
-    return _CheckedDecoder(_compile_inner(decoder, context), context.num_detectors, context.num_observables)
+def compile_decoder(
+    decoder, context: DecoderContext, *, confidence: Confidence | None = None,
+) -> CompiledDecoder:
+    """Compile recovery and optionally score the same detector rows independently.
+
+    Scoring adds diagnostics to the result. It never changes the predictions,
+    convergence flags or which shots a chain passes on to subsequent stages.
+    """
+    inner = _compile_inner(decoder, context)
+    metric = confidence.compile(context) if confidence is not None else None
+    return _CheckedDecoder(inner, context.num_detectors, context.num_observables, metric)

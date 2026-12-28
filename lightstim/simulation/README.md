@@ -157,6 +157,10 @@ builds a `DecoderContext` from its circuit and calls `compile_decoder` once.
 The compiled solver consumes unpacked detector batches and returns
 `DecodeResult`. The same result type carries predictions and any available
 convergence mask, corrections, iteration counts and stage attempts.
+Pass `confidence=ComplementaryGap(decoder="mle-ilp")` to `compile_decoder`
+to attach scores without filtering. Use `GapRejection` for selection before
+recovery. [Inspect both sector costs](../../docs/api/simulation.md#confidence-and-logical-sectors)
+or call `list_sector_solvers()` to discover installed backends.
 
 The Sinter adapter supports existing `compile_decoder_for_dem` plugins and
 exports native solvers via `as_sinter_decoder`. Bit packing uses little-endian
@@ -168,12 +172,15 @@ order. See [the worked example](../../docs/api/simulation.md#compiling-a-decoder
 
 ```
 simulation/
+├── confidence.py          # detector-only scores and threshold decisions
+├── complementary_gap/     # requests, gap results and rejection policy
 ├── decoder_backend/
 │   ├── __init__.py        # public exports: SimulationPipeline, DecoderConfig, SimulationStats, ExperimentTask, dem_to_check_matrices, ...
 │   ├── config.py          # DecoderConfig, PipelineConfig, SimulationStats
 │   ├── core.py            # model context, native protocols and batch results
 │   ├── sinter_adapter.py  # packed compatibility in both directions
 │   ├── registry.py        # backend-keyed decoder registry
+│   ├── sector.py          # projection, sector bounds and solver interface
 │   ├── decoders/
 │   │   ├── __init__.py    # soft-imports all decoders; safe if package missing
 │   │   ├── pymatching.py  # PyMatchingDecoder (CPU)

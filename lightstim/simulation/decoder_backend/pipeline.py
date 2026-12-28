@@ -243,8 +243,11 @@ class SimulationPipeline:
 
         # Resolve names and validate parameters before starting any workers.
         # Only factories cross the process boundary, never native solver state.
+        policy = self.config.soft_postselection
+        gap_config = policy.gap.decoder if policy is not None else None
         factories = _worker_factories(
             decoder_name, self.config.decoder.backend, deepcopy(self.config.decoder.params),
+            sector=(gap_config.name, gap_config.backend) if gap_config is not None else None,
         )
         # A process forked after parallel decoding inherits native thread pools
         # without their threads. Use one local context for all shared primitives.
@@ -354,10 +357,7 @@ class SimulationPipeline:
         context = DecoderContext(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
         compiled = compile_decoder(decoder_instance, context)
         policy = self.config.soft_postselection
-        soft_filter = (
-            policy.compile(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
-            if policy is not None else None
-        )
+        soft_filter = policy.compile(context) if policy is not None else None
 
         total_shots = 0
         pre_decode_shots = 0

@@ -398,6 +398,89 @@ The registry still accepts Sinter implementations of `compile_decoder_for_dem`.
 Sinter's packed output contains predictions only. Run the LightStim pipeline
 when you need `on_decode_failure`, live acceptance or gap rejection.
 
+### Confidence and logical sectors
+
+A sector solver minimizes the model cost twice for each detector row, once
+with the chosen logical bit fixed to 0 and once with it fixed to 1. The
+complementary gap measures how strongly the lower-cost sector wins. Its unit
+is the natural logarithm of the odds. It compares individual minimum-cost
+explanations and does not sum the probabilities in each logical class.
+
+| Name | Cost model | Meaning of a reported gap |
+|---|---|---|
+| `pymatching` or `mwpm` | Independent graphlike components | Exact for the discretized matching graph, rounded to nine decimal places |
+| `mwpf` | Correlated hyperedges | Exact or a certified lower bound within solver precision |
+| `mle-ilp`, `mle` or `ilp` | Correlated hyperedges with one extra parity constraint | Exact minimum under the compiled model when both solves finish |
+
+```python
+import numpy as np
+import stim
+
+from lightstim.evaluation import ComplementaryGap, GapRejection
+from lightstim.simulation.complementary_gap import compute_gap
+from lightstim.simulation.decoder_backend import (
+    DecoderContext, compile_decoder, get_decoder, list_sector_solvers,
+)
+
+dem = stim.DetectorErrorModel("error(0.2) D0 L0\nerror(0.1) D0")
+context = DecoderContext(dem=dem)
+rows = np.array([[0], [1]], dtype=np.uint8)
+assert "mle-ilp" in list_sector_solvers()
+metric = ComplementaryGap(observable=0, decoder="mle-ilp")
+
+# Inspect both sectors and try multiple thresholds without solving again.
+costs = metric.compile(context).solve_sectors(rows)
+info = compute_gap(costs)
+np.testing.assert_allclose(info.gap, np.log([36, 9 / 4]))
+assert info.preferred_sector.tolist() == [0, 1]
+assert GapRejection(2, gap=metric).keep(info).tolist() == [True, False]
+
+# Alternatively request scores alongside an independent recovery.
+decoder = compile_decoder(get_decoder("mwpm"), context, confidence=metric)
+result = decoder.decode_batch(rows)
+np.testing.assert_allclose(result.confidence.values, info.gap)
+```
+
+Omit `confidence` to skip the extra solves. A score in `DecodeResult`
+never filters rows or changes recovery. Use
+[soft postselection](evaluation.md#choosing-a-gap-solver) to decide which
+shots to keep **before** recovery. Both interfaces accept the original,
+unpacked detector order. Only the projected columns go to the sector solver.
+
+`SectorResult.lower`, `upper`, `feasible` and `exact` have shape
+`(shots, 2)`. A false feasibility flag means no verified interval is
+available. For intervals `[L0, U0]` and `[L1, U1]`, the guaranteed
+separation is `max(0, L1 - U0, L0 - U1)`. Overlapping or touching inexact
+intervals do not identify a winner. A missing sector also invalidates the
+gap. An exact tie is valid, has gap zero and favors sector 0. Always check
+`valid` before interpreting `preferred_sector`.
+
+With `mle-ilp`, both sectors share the per-shot `time_limit` including
+LP, redundant checks and MILP fallback. The default of zero permits
+unlimited time. If either optimum is unavailable, the gap is invalid even
+at threshold zero. Unlimited solves reuse identical projected rows within
+a batch. The sector solver complements projected priors above one half and
+restores the original cost offset. A non-default `max_prior` caps residual
+priors. The ordinary MLE decoder retains its original prior checks.
+
+#### Registering a sector solver
+
+Pass `sector_solver=YourSectorSolver` to `register_decoder`. Its factory
+receives `(context, config)`. The projected context has only a DEM, with
+visible detectors renumbered in the requested order and the target mapped
+to `L0`. Hidden outcomes remain unknown. Logical-only errors survive.
+Declare `decompose_errors = True` on the factory for graphlike components.
+By default each fault remains a joint event. The solver implements
+`solve_sectors(rows) -> SectorResult`. Use `SectorResult.from_costs`
+for exact costs and `+inf` for unavailable sectors. Register the factory
+at module scope for multiple workers. Aliases share its capabilities.
+
+A different confidence metric can implement the `Confidence` protocol in
+`lightstim.simulation.confidence`. Its `compile(context)` method returns
+an object with `compute(detectors)` that produces one score (`values`) and
+boolean `valid` and `exact` flags per shot. Live selection continues to
+use the audited `GapRejection` interface.
+
 ### Available decoders
 
 | `name` | Backend | Notes |

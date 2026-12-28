@@ -109,6 +109,9 @@ Decoders register by name and backend under `lightstim/simulation/decoder_backen
 2. Call `register_decoder("<name>", YourDecoder, aliases=[...],
    backend="cpu"|"gpu"|"fpga")` at module bottom so it's discoverable
    via `DecoderConfig(name="<name>", backend="...")`.
+   An optional `sector_solver=` factory enables [complementary gap
+   scoring](docs/api/simulation.md#registering-a-sector-solver). Test both
+   cost columns against an independent small model.
 3. Add a soft-import hook in
    `lightstim/simulation/decoder_backend/decoders/__init__.py` behind a
    `importlib.util.find_spec` guard so missing optional dependencies

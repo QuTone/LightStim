@@ -8,6 +8,7 @@ import stim
 from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 from .core import DecoderContext, compile_decoder
+from .registry import _Factories
 
 
 def _decode_worker_cpu(
@@ -32,7 +33,7 @@ def _decode_worker_cpu(
     completed_counter=None,
     allow_gauge_detectors: bool = False,
     *,
-    decoder_factories: dict[tuple[str, str], type] | None = None,
+    decoder_factories: _Factories | None = None,
     pre_decode_counter=None,
     sampler_backend: SamplerBackend = DEFAULT_SAMPLER,
     seed: int = 0,
@@ -51,8 +52,8 @@ def _decode_worker_cpu(
     reserved — work. At termination the two are equal.
     """
     from ._accounting import count_decoded_batch
-    from .registry import _register_worker_factories, get_decoder
     from .post_select import apply_post_selection
+    from .registry import _register_worker_factories, get_decoder
 
     if gpu_id is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
@@ -62,10 +63,7 @@ def _decode_worker_cpu(
     decoder = get_decoder(decoder_name, backend=decoder_backend, **decoder_params)
     context = DecoderContext(circuit, allow_gauge_detectors=allow_gauge_detectors)
     compiled = compile_decoder(decoder, context)
-    soft_filter = (
-        soft_postselection.compile(circuit, allow_gauge_detectors=allow_gauge_detectors)
-        if soft_postselection is not None else None
-    )
+    soft_filter = soft_postselection.compile(context) if soft_postselection is not None else None
     # Reserve a stream even if the shot budget is already exhausted.
     size = int(batch_size)
     max_batches = max(1, (int(max_shots) + size - 1) // size)

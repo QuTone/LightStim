@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import math
-from typing import Callable
 
 import numpy as np
 import stim
 
 from ..decoder_backend.config import DecoderConfig
+from ..decoder_backend.core import DecoderContext
 from ..decoder_backend.registry import get_decoder
-from ._result import GapResult
+from ..decoder_backend.sector import SectorResult
+from ._result import compute_gap
 
 
 def _reduce(mask: int, pivots: dict[int, int]) -> int:
@@ -46,19 +47,12 @@ def _tied(a: float, b: float) -> bool:
 
 
 def _separation(a: tuple[float, float], b: tuple[float, float]):
-    """Return gap, validity, exactness and preferred sector, in that order."""
-    lo0, hi0 = a
-    lo1, hi1 = b
-    if lo0 == hi0 and lo1 == hi1:
-        if _tied(hi0, hi1):
-            return 0.0, True, True, 0
-        return abs(hi0 - hi1), True, True, int(hi1 < hi0)
-    if hi0 < lo1 and not _tied(hi0, lo1):
-        return lo1 - hi0, True, False, 0
-    if hi1 < lo0 and not _tied(hi1, lo0):
-        return lo0 - hi1, True, False, 1
-    # Overlapping bounds cannot certify the preferred sector.
-    return 0.0, False, False, 0
+    """Single-row compatibility helper for the original MWPF API."""
+    lower, upper = np.array([a, b], dtype=float).T
+    result = compute_gap(SectorResult(
+        lower[None], upper[None], np.ones((1, 2), bool), (lower == upper)[None],
+    ))
+    return result.gap[0], result.valid[0], result.exact[0], result.preferred_sector[0]
 
 
 def _interval(lo: float, hi: float) -> tuple[float, float] | None:
@@ -82,8 +76,7 @@ def _bounds(compiled, packed: np.ndarray) -> tuple[float, float] | None:
     return _interval(bounds.lower.float(), bounds.upper.float())
 
 
-def compile_mwpf(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callable[[np.ndarray], GapResult]:
-    """Compile an MWPF solver once, then solve each distinct batch row twice."""
+def _decoder(config: DecoderConfig):
     try:
         from mwpf.sinter_decoders import available_decoders
     except ImportError as exc:
@@ -100,32 +93,36 @@ def compile_mwpf(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callabl
         raise ValueError("MWPF cluster_node_limit must fit in a positive signed C long")
     if "decoder_type" in params and params["decoder_type"] not in available_decoders:
         raise ValueError(f"Unsupported MWPF decoder_type, expected one of {available_decoders}")
-    decoder = get_decoder(config.name, backend=config.backend, **params)
-    augmented, pivots = _hypergraph(dem)
-    # An infeasible syndrome can stall the native solver. Both sectors are
-    # possible for any reachable row iff their XOR (the auxiliary bit) is too.
-    both = _reduce(1 << dem.num_detectors, pivots) == 0
-    compiled = decoder.compile_decoder_for_dem(dem=augmented) if both else None
+    return get_decoder(config.name, backend=config.backend, **params)
 
-    def compute(detectors: np.ndarray) -> GapResult:
-        rows = np.column_stack((detectors, np.zeros(len(detectors), dtype=np.uint8)))
+
+class MwpfSectorSolver:
+    """Query native hypergraph bounds without sending infeasible rows to MWPF."""
+
+    def __init__(self, context: DecoderContext, config: DecoderConfig):
+        decoder = _decoder(config)
+        augmented, self.pivots = _hypergraph(context.dem)
+        self.auxiliary = 1 << context.num_detectors
+        self.toggle = 1 << (context.num_detectors % 8)
+        self.compiled = decoder.compile_decoder_for_dem(dem=augmented) if self.pivots else None
+
+    def solve_sectors(self, syndromes: np.ndarray) -> SectorResult:
+        rows = np.column_stack((syndromes, np.zeros(len(syndromes), dtype=np.uint8)))
         packed = np.packbits(rows, axis=1, bitorder="little")
         unique, inverse = np.unique(packed, axis=0, return_inverse=True)
         inverse = inverse.reshape(-1)
-        gap = np.zeros(len(unique))
-        valid = np.zeros(len(unique), dtype=bool)
-        exact = np.zeros(len(unique), dtype=bool)
-        preferred = np.zeros(len(unique), dtype=np.uint8)
-        if compiled is not None:
-            for i, row in enumerate(unique):
-                if _reduce(int.from_bytes(row, "little"), pivots):
+        lower = np.full((len(unique), 2), np.inf)
+        upper = np.full_like(lower, np.inf)
+        for i, row in enumerate(unique):
+            mask = int.from_bytes(row, "little")
+            for sector in (0, 1):
+                if _reduce(mask ^ (sector * self.auxiliary), self.pivots):
                     continue
-                a = _bounds(compiled, row)
-                row[-1] ^= 1 << (dem.num_detectors % 8)
-                b = _bounds(compiled, row)
-                if a is None or b is None:
-                    continue
-                gap[i], valid[i], exact[i], preferred[i] = _separation(a, b)
-        return GapResult(gap[inverse], valid[inverse], exact[inverse], preferred[inverse])
-
-    return compute
+                if sector:
+                    row[-1] ^= self.toggle
+                bounds = _bounds(self.compiled, row) if self.compiled is not None else (0.0, 0.0)
+                if bounds is not None:
+                    lower[i, sector], upper[i, sector] = bounds
+        feasible = np.isfinite(upper)
+        exact = feasible & (lower == upper)
+        return SectorResult(lower[inverse], upper[inverse], feasible[inverse], exact[inverse])

@@ -7,6 +7,7 @@ import pymatching
 import sinter
 import stim
 
+from ...complementary_gap._mwpm import MwpmSectorSolver
 from ..core import DecoderContext, DecodeResult
 from ..registry import register_decoder
 
@@ -44,4 +45,4 @@ class PyMatchingDecoder(sinter.Decoder):
         )
 
 
-register_decoder("pymatching", PyMatchingDecoder, aliases=["mwpm"])
+register_decoder("pymatching", PyMatchingDecoder, aliases=["mwpm"], sector_solver=MwpmSectorSolver)
