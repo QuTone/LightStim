@@ -46,7 +46,13 @@ fi
 for minor in 11 12 13; do
     wheel=("$root"/dist/*-cp3"$minor"-*.whl)
     install "core$minor" "3.$minor" "${wheel[0]}"
-    "$python" -I -c 'from lightstim.utils.cpp import _gf2_rref_cpp, _pauli_backend_cpp'
+    "$python" -I -c '
+from importlib.util import find_spec
+from lightstim.utils.cpp import _gf2_rref_cpp, _pauli_backend_cpp
+from lightstim.simulation.decoder_backend import list_sector_solvers
+assert find_spec("sinter") is None
+assert {"pymatching", "mle-ilp"} <= set(list_sector_solvers())
+'
     LIGHTSTIM_PAULI_BACKEND=reference LIGHTSTIM_TRACKER_BACKEND=reference memory
     LIGHTSTIM_PAULI_BACKEND=native LIGHTSTIM_TRACKER_BACKEND=persistent memory
     if [[ "$minor" == 12 ]]; then
@@ -57,7 +63,13 @@ for minor in 11 12 13; do
     fi
 done
 
-install minimum 3.11 "$root"/dist/*-cp311-*.whl PyMatching==2.3.1 stim==1.15.0 sinter==1.15.0
+wheel=("$root"/dist/*-cp311-*.whl)
+install minimum 3.11 "${wheel[0]}[sinter]" PyMatching==2.3.1 stim==1.15.0 sinter==1.15.0
+"$python" -I -c '
+import sinter
+from lightstim.simulation.decoder_backend import as_sinter_decoder, get_decoder
+assert isinstance(as_sinter_decoder(get_decoder("mwpm")), sinter.Decoder)
+'
 memory
 CC=/bin/false CXX=/bin/false install fallback 3.12 --no-cache-dir "$root"/dist/*.tar.gz
 "$python" -I -c '

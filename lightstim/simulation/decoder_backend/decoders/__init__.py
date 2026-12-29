@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib.util
 import logging
 
+from ..sinter_adapter import SINTER_AVAILABLE
+
 _log = logging.getLogger(__name__)
 
 # PyMatching is a hard runtime dependency — always available.
@@ -13,25 +15,23 @@ except ImportError as exc:
     PyMatchingDecoder = None  # type: ignore
     _log.debug("pymatching not available: %s", exc)
 
-# stimbposd — optional CPU BP+OSD backend.
-if importlib.util.find_spec("stimbposd") is not None:
+# LDPC 3 provides all four CPU BP-family decoders.
+if importlib.util.find_spec("ldpc") is not None:
     try:
-        from . import bposd  # noqa: F401 — registers bposd/cpu
+        from . import ldpc  # noqa: F401
     except ImportError as exc:
-        _log.debug("stimbposd import failed: %s", exc)
-else:
-    _log.debug("stimbposd not installed; skipping CPU BP+OSD decoder")
+        _log.debug("LDPC 3 unavailable: %s", exc)
 
 # mwpf — optional MWPF backend.
-if importlib.util.find_spec("mwpf") is not None:
+if SINTER_AVAILABLE and importlib.util.find_spec("mwpf") is not None:
     try:
         from . import mwpf  # noqa: F401 — registers mwpf/cpu
     except ImportError as exc:
         _log.debug("mwpf import failed: %s", exc)
 else:
-    _log.debug("mwpf not installed; skipping MWPF decoder")
+    _log.debug("MWPF or Sinter unavailable, skipping MWPF decoder")
 
-# relay_bp — optional Relay-BP backend (sinter-native).
+# relay_bp — optional native Relay-BP backend.
 if importlib.util.find_spec("relay_bp") is not None:
     try:
         from . import relay_bp  # noqa: F401 — registers relay-bp/cpu
@@ -39,15 +39,6 @@ if importlib.util.find_spec("relay_bp") is not None:
         _log.debug("relay_bp import failed: %s", exc)
 else:
     _log.debug("relay_bp not installed; skipping Relay-BP decoder")
-
-# ldpc — optional plain BP decoder (ldpc.BpDecoder, via ExternalDecoder facade).
-if importlib.util.find_spec("ldpc") is not None:
-    try:
-        from . import ldpc_bp  # noqa: F401 — registers ldpc-bp/cpu
-    except ImportError as exc:
-        _log.debug("ldpc_bp import failed: %s", exc)
-else:
-    _log.debug("ldpc not installed; skipping plain BP decoder")
 
 # tesseract_decoder — optional beam-search MLE decoder (sinter-native).
 # Imported unconditionally on purpose: decoders/tesseract.py is import-safe —

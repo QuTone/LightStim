@@ -561,7 +561,8 @@ def _ck_key(row: dict) -> tuple:
         # The original GPU preset recorded the underlying registry name.
         gpu = historical == "nv-qldpc-decoder"
         defaults.update(decoder_metadata(benchmark_decoder("bposd" if gpu else historical,
-                                                           "gpu" if gpu else "cpu")))
+                                                           "gpu" if gpu else "cpu",
+                                                           legacy=True)))
         if gpu:
             row = {**row, "decoder_name": "bposd"}
     if "decoder_name" in defaults or (row.get("backend") and not pd.isna(row["backend"])):
@@ -680,7 +681,7 @@ def main():
     ap.add_argument(
         "--decoder",
         choices=["bposd", "nv-qldpc-decoder", "mle-ilp", "cpu_bposd", "gpu_bposd",
-                 "pymatching", "mwpf", "ionq-beam-search", "tesseract", "relay-bp", "ldpc-bp"],
+                 "pymatching", "mwpf", "ionq-beam-search", "tesseract", "relay-bp", "ldpc-bp", "bplsd", "vibe"],
         default=None,
         help=(
             "Decoder to use (default: pymatching for memory and surface-code "

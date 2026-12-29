@@ -9,13 +9,71 @@ that creep in when this conversion is re-derived per decoder.
 from __future__ import annotations
 
 from array import array
-from typing import Union
+from collections import Counter
+from itertools import groupby
 
 import numpy as np
 import scipy.sparse as sp
 import stim
 
-Matrix = Union[np.ndarray, sp.csr_matrix]
+Matrix = np.ndarray | sp.csr_matrix
+
+
+def join_decomposed_errors(
+    dem: stim.DetectorErrorModel, *, circuit: stim.Circuit | None = None,
+    allow_gauge_detectors: bool = False,
+) -> stim.DetectorErrorModel:
+    """Rejoin the components of each Stim fault without expanding repeat blocks.
+
+    Sinter commonly supplies a graphlike DEM. Its separators describe a single
+    correlated event, whereas some libraries read each part independently.
+    Sorting each run by its net footprint restores Stim's undecomposed order
+    for serial BP. Repeated targets are left in place so detector and logical
+    widths survive cancellation. Matrix readers fold these targets modulo two.
+    """
+    if "^" not in str(dem):
+        return dem
+
+    if circuit is not None:
+        # Sinter can supply the circuit's graphlike model. Recover Stim's
+        # original priors exactly in this case. Recombining probabilities in
+        # a different order can change serial BP near a likelihood tie.
+        try:
+            graph = circuit.detector_error_model(
+                decompose_errors=True, approximate_disjoint_errors=True,
+                ignore_decomposition_failures=True, allow_gauge_detectors=allow_gauge_detectors,
+            )
+        except ValueError:
+            # A custom DEM can be valid even if the circuit cannot decompose.
+            graph = None
+        if graph is not None and graph == dem:
+            return circuit.detector_error_model(
+                approximate_disjoint_errors=True, allow_gauge_detectors=allow_gauge_detectors,
+            )
+
+    def joined(instruction):
+        targets = [t for t in instruction.targets_copy() if not t.is_separator()]
+        footprint = tuple(sorted(
+            (t.is_logical_observable_id(), t.val)
+            for t, count in Counter(targets).items() if count % 2
+        ))
+        return footprint, stim.DemInstruction(
+            "error", instruction.args_copy(), targets, tag=instruction.tag,
+        )
+
+    output = stim.DetectorErrorModel()
+    for errors, run in groupby(dem, key=lambda inst: inst.type == "error"):
+        if errors:
+            for _, instruction in sorted(map(joined, run), key=lambda item: item[0]):
+                output.append(instruction)
+        else:
+            for instruction in run:
+                if instruction.type == "repeat":
+                    instruction = stim.DemRepeatBlock(
+                        instruction.repeat_count, join_decomposed_errors(instruction.body_copy()),
+                    )
+                output.append(instruction)
+    return output
 
 
 def dem_to_matrices(
@@ -180,7 +238,7 @@ def _merge_duplicate_columns_dense(
 
 
 def _parity_csr(
-    rows: "array[int]", cols: "array[int]", n_rows: int, n_err: int
+    rows: array[int], cols: array[int], n_rows: int, n_err: int
 ) -> sp.csr_matrix:
     """Build a CSR ``(rows, columns=errors)`` GF(2) matrix from COO coordinates.
 

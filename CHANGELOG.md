@@ -1,5 +1,26 @@
 # LightStim release notes
 
+## Unreleased
+
+- Sinter is optional for core simulation, MLE-ILP and PyMatching. Use
+  `lightstim[sinter]` for Sinter export and file-based decoding.
+  The `decoders` and `dev` extras continue to install Sinter.
+- The decoder registry supports optional sector solvers. PyMatching, MWPF
+  and MLE-ILP share [complementary gap scoring](docs/api/simulation.md#confidence-and-logical-sectors).
+  Native callers can request independent confidence scores in `DecodeResult`.
+
+- Decoder plugins can compile once per `DecoderContext` and return unpacked
+  predictions and per-shot diagnostics in `DecodeResult`. Existing Sinter
+  plugins and packed callers remain supported. Use `as_sinter_decoder` to
+  export native plugins.
+- The optional CPU decoder extra now uses LDPC 3 for `ldpc-bp`, `bposd`,
+  `bplsd` and `vibe`. Relay-BP uses its matrix API. A legacy CPU
+  `ms_scaling_factor=0` warns and selects fixed normalization `0.875`.
+  [Review the migration notes](docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
+  before comparing experiments with LDPC 2.
+- CPU BP+OSD and Relay-BP now expose convergence to LightStim failure policies
+  and decoder chains. The Sinter interface still scores packed predictions.
+
 ## 1.0.0
 
 This is the first LightStim release prepared for PyPI. The earlier

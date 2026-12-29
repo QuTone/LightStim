@@ -1,6 +1,5 @@
 import warnings
 import stim
-import sinter
 import pandas as pd
 import multiprocessing as mp
 import time

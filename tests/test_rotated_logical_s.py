@@ -464,7 +464,7 @@ def test_mixed_gate_checkpoint_csv_round_trip(tmp_path):
 
 
 @pytest.mark.smoke
-def test_logical_ops_runner_keeps_historical_bposd_settings():
+def test_logical_ops_ldpc3_scaling_preserves_gpu_settings():
     expected = {
         "max_iterations": 1000,
         "osd_order": 10,
@@ -475,7 +475,7 @@ def test_logical_ops_runner_keeps_historical_bposd_settings():
     cpu = _decoder_config("cpu_bposd")
     gpu = _decoder_config("gpu_bposd")
 
-    assert cpu.params == expected
+    assert cpu.params == {**expected, "ms_scaling_factor": 0.875, "precision": "f64"}
     assert gpu.params == {**expected, "use_osd": True}
 
 
@@ -494,3 +494,7 @@ def test_logical_ops_old_checkpoint_matches_only_the_historical_preset(tmp_path)
     assert _ck_key(current) in keys
     assert _ck_key({**current, "seed": 1}) not in keys
     assert _ck_key({**current, "backend": "cpu"}) not in keys
+    # A pre-LDPC-3 CPU preset used dynamic scaling and must be rerun.
+    assert _ck_key({**base, "decoder": "bposd"}) != _ck_key(
+        {**current, **decoder_metadata(_decoder_config("bposd", "cpu"))}
+    )

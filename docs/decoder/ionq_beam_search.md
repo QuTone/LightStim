@@ -21,16 +21,21 @@ build and does not publish a standard Python wheel. A C++20 compiler is needed.
 
 ## Install the upstream extension
 
-Use the same Python environment to build upstream and run LightStim. The tested
-upstream revision is `084a475b05fb64308103317a1ce5a0c4b0be58aa`.
+The [tested IonQ revision](https://github.com/ionq-publications/BeamSearchDecoder/blob/084a475b05fb64308103317a1ce5a0c4b0be58aa/decoder/beam_search_decoder/_beam_search_decoder.pyx#L7)
+imports `ldpc.helpers.scipy_helpers`, which LDPC 3 removed. Use a **separate
+LDPC 2 environment** for this extension. Keep LightStim's `[decoders]` extra
+and `requirements.txt` in your LDPC 3 environment. Run experiments that need
+the native LDPC 3 decoders there.
+
+From the LightStim checkout, build and run IonQ with the same interpreter.
 
 ```bash
-python -m pip install numpy scipy ldpc Cython setuptools
+python -m venv "$HOME/.venvs/lightstim-ionq"
+. "$HOME/.venvs/lightstim-ionq/bin/activate"
+python -m pip install -e '.[sinter]' 'ldpc>=2,<3' Cython setuptools
 git clone https://github.com/ionq-publications/BeamSearchDecoder.git /path/to/BeamSearchDecoder
-cd /path/to/BeamSearchDecoder
-git checkout 084a475b05fb64308103317a1ce5a0c4b0be58aa
-cd decoder
-python setup.py build_ext --inplace
+git -C /path/to/BeamSearchDecoder checkout 084a475b05fb64308103317a1ce5a0c4b0be58aa
+(cd /path/to/BeamSearchDecoder/decoder && python setup.py build_ext --inplace)
 export PYTHONPATH="/path/to/BeamSearchDecoder/decoder${PYTHONPATH:+:$PYTHONPATH}"
 python -c "from beam_search_decoder import BeamSearchDecoder"
 ```
@@ -171,10 +176,12 @@ alone does not turn the native decoder into a vectorized or GPU implementation.
 
 ## Test
 
-Contract tests run without the optional extension; native, multiprocessing,
-and workload CLI smoke tests run automatically when it is importable:
+Contract tests run without the optional extension. The native, multiprocessing
+and workload CLI tests run automatically when the extension is importable.
+Run the suite in the IonQ environment to exercise all three paths.
 
 ```bash
+python -m pip install pytest pytest-timeout
 python -m pytest tests/test_ionq_beam_search_decoder.py -q
 ```
 

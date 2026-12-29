@@ -3,6 +3,8 @@
 import csv
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from dataclasses import asdict
+from importlib.metadata import version
 import math
 from pathlib import Path
 from time import perf_counter
@@ -10,7 +12,7 @@ from time import perf_counter
 import numpy as np
 
 from lightstim.noise.config import NoiseConfig
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, get_decoder
 from lightstim.simulation.decoder_backend._accounting import validate_targets
 from lightstim.simulation.decoder_backend.config import PipelineConfig
 from lightstim.simulation.decoder_backend.post_select import (
@@ -142,6 +144,35 @@ def _result_metadata(point, system, circuit):
     return row
 
 
+def decoder_checkpoint(config):
+    """Distinguish native CPU BP runs from older results with identical user inputs."""
+    stages = config.params["stages"] if config.name == "chain" else [config]
+    records = []
+    migrated = False
+    for stage in stages:
+        record = asdict(stage)
+        records.append(record)
+        if stage.backend != "cpu" or stage.name not in {"ldpc-bp", "bposd", "bplsd", "vibe", "relay-bp"}:
+            continue
+        migrated = True
+        adapter = get_decoder(stage.name, stage.backend, **stage.params)
+        cls = type(adapter)
+        record["implementation"] = f"{cls.__module__}.{cls.__qualname__}"
+        # A plugin may replace a built-in registration without using its dependencies.
+        if cls.__module__.startswith("lightstim.simulation.decoder_backend.decoders."):
+            package = "relay-bp" if stage.name == "relay-bp" else "ldpc"
+            record.update(package=package, version=version(package), options=adapter.options)
+    return canonical_json({"adapter": "cpu-bp-v1", "stages": records}) if migrated else ""
+
+
+def check_decoder_checkpoint(row, expected, path):
+    if (row.get("decoder_implementation") or "") != expected:
+        raise ValueError(
+            f"Missing or incompatible decoder implementation in {path}. "
+            "Keep the old CSV and use a fresh output path."
+        )
+
+
 def run_experiment(config, output, *, source_config=None, progress=False, progress_interval=30.0):
     """Run each sweep point and checkpoint it to CSV. Return the result path."""
     from . import compile, expand_sweep
@@ -156,11 +187,15 @@ def run_experiment(config, output, *, source_config=None, progress=False, progre
         )
     }
     run_sha = config_digest(spec)
+    implementation = ("" if spec["simulation"]["mode"] == "full_postselection"
+                      else decoder_checkpoint(DecoderConfig.from_spec(spec["decoder"])))
     done = set()
     if path.exists():
         with path.open(encoding="utf-8", newline="") as src:
-            done = {row["sweep_coordinates"] for row in csv.DictReader(src)
-                    if row.get("run_config_sha256") == run_sha}
+            for row in csv.DictReader(src):
+                if row.get("run_config_sha256") == run_sha:
+                    check_decoder_checkpoint(row, implementation, path)
+                    done.add(row["sweep_coordinates"])
     last_message = float("-inf")
     for point in expand_sweep(config):
         coordinates = canonical_json(point.coordinates)
@@ -173,6 +208,8 @@ def run_experiment(config, output, *, source_config=None, progress=False, progre
         circuit, system = compile(point)
         result = _sample(circuit, point, progress=progress, progress_interval=progress_interval)
         row = _result_metadata(point, system, circuit)
+        if implementation:
+            row["decoder_implementation"] = implementation
         row.update(result, seconds=perf_counter() - start, config_sha256=point_config_digest(spec, point["parameters"]),
                    run_config_sha256=run_sha, config_overrides=overrides)
         # LS CNOT uses 'rounds' separately in each of three different stages.

@@ -43,6 +43,12 @@ If you have run `run_all.py`, your fresh results take priority automatically.
 
 ## Reproducing the data with `run_all.py`
 
+Figures 3–5 use CPU BP+OSD. The LDPC 3 adapter uses fixed normalization
+0.875, so fresh results can differ from the historical data. Before rerunning
+these figures, move any older checkpoint CSVs out of `results/`. The runner
+checks the recorded decoder implementation before resuming a sweep.
+The plotting scripts still read the original `precomputed/` data.
+
 ### Run all six figures
 
 ```bash

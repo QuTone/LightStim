@@ -26,7 +26,7 @@ def pytest_configure(config):
 
 # ── Safe native-import guard (importable by all test modules) ─────────────────
 
-def importorskip_safe(module_name: str, reason: str | None = None):
+def importorskip_safe(module_name: str, reason: str | None = None, *, probe_only: bool = False):
     """Like ``pytest.importorskip``, but survives a native import that *aborts*
     the interpreter instead of raising ``ImportError``.
 
@@ -42,6 +42,7 @@ def importorskip_safe(module_name: str, reason: str | None = None):
     crashes or exits non-zero (missing module, SIGILL, segfault, timeout) we
     skip; only on a clean probe do we import the module for real in-process —
     safe, because the same binary on the same CPU just imported cleanly.
+    Use probe_only for extensions whose imports alter thread-local state.
     """
     try:
         probe = subprocess.run(
@@ -60,7 +61,8 @@ def importorskip_safe(module_name: str, reason: str | None = None):
             f"doesn't match this CPU can abort the process with SIGILL — build "
             f"{module_name!r} from source on this machine to run this test."
         )
-    return pytest.importorskip(module_name)
+    if not probe_only:
+        return pytest.importorskip(module_name)
 
 
 # ── Shared assertion helpers (importable by all test modules) ─────────────────

@@ -13,8 +13,7 @@ user params flow straight through ``DecoderConfig(params={...})``. Common ones:
 See upstream for the full list, and ``tesseract-long-beam`` /
 ``tesseract-short-beam`` for the paper's reference parameter sets.
 
-Unlike :mod:`relay_bp`, the import is **deferred to construction time** rather
-than done at module load. ``tesseract_decoder`` is a native extension and a
+The import is **deferred to construction time**. ``tesseract_decoder`` is a native extension and a
 prebuilt wheel may not match every CPU; deferring the import means that if it
 fails to load on a given host, only an explicit ``DecoderConfig("tesseract")``
 is affected rather than the whole LightStim registry. (If it fails to import,
@@ -26,13 +25,13 @@ from __future__ import annotations
 
 import importlib.util
 
-import sinter
 import stim
 
 from ..registry import register_decoder
+from ..sinter_adapter import SINTER_AVAILABLE, SinterDecoderBase
 
 
-class TesseractDecoder(sinter.Decoder):
+class TesseractDecoder(SinterDecoderBase):
     """Lazy wrapper around ``tesseract_decoder.TesseractSinterDecoder``.
 
     The upstream class duck-types the sinter interface (it is not a
@@ -52,5 +51,5 @@ class TesseractDecoder(sinter.Decoder):
 
 # find_spec checks availability without importing the native extension. The
 # actual import is deferred to TesseractDecoder.__init__.
-if importlib.util.find_spec("tesseract_decoder") is not None:
+if SINTER_AVAILABLE and importlib.util.find_spec("tesseract_decoder") is not None:
     register_decoder("tesseract", TesseractDecoder, backend="cpu")

@@ -50,8 +50,11 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 
+from ..config import DecoderConfig
+from ..core import DecoderContext
 from ..external import ExternalDecoder
 from ..registry import register_decoder
+from ..sector import SectorResult
 
 _INT_TOL = 1e-6        # treat an LP component as integral within this
 _CUT_TOL = 1e-7        # minimum violation before a cut is worth adding
@@ -111,13 +114,11 @@ def _weights(priors: np.ndarray, max_prior: float) -> np.ndarray:
     return weights
 
 
-class MleIlpDecoder(ExternalDecoder):
-    """Exact MLE decoder backed by ``scipy.optimize.milp`` (HiGHS)."""
+class _ParityOptimizer:
+    """Shared sparse parity problem and exact LP/RPC/MILP solve path."""
 
-    output_type = "correction"
-
-    def setup(self, *, H, priors, **_):
-        params = {**_DEFAULTS, **self.params}
+    def _prepare(self, H, priors, options):
+        params = {**_DEFAULTS, **options}
         self._time_limit = float(params["time_limit"])
         if not np.isfinite(self._time_limit) or self._time_limit < 0:
             raise ValueError("time_limit must be finite and non-negative")
@@ -412,33 +413,25 @@ class MleIlpDecoder(ExternalDecoder):
         # Verify the parity exactly rather than trusting _INT_TOL.
         return ei if np.array_equal((self._H @ ei) % 2, s) else fallback()
 
-    def decode_single(self, syndrome):
-        """Solve one shot: ACG-ALP first, MILP only if it doesn't settle.
+    def _deadline(self):
+        return time.monotonic() + self._time_limit if self._time_limit else None
 
-        Both paths return the same answer -- see :meth:`_adaptive_lp` for why
-        the LP result, when integral, is provably the MILP optimum. Only the
-        cost of getting there differs.
-
-        The LP shortcut skips mixed-integer machinery when the relaxation is
-        already integral. Fractional shots reuse all generated cuts in the
-        exact MILP fallback. The exactness tests compare both paths against
-        direct SciPy MILP solutions.
-        """
+    def _solve(self, syndrome, deadline):
+        """Return a certified optimum or None, using one absolute deadline."""
         s = np.asarray(syndrome, dtype=np.uint8).ravel()
-        deadline = (time.monotonic() + self._time_limit
-                    if self._time_limit > 0 else None)
-
+        if self._n == 0:
+            return None if s.any() else np.empty(0, dtype=np.uint8)
         e = self._adaptive_lp(s, deadline)
         if e is not None:
-            return e, True
+            return e
 
         # The MILP gets what is *left* of the budget, not a fresh copy of it --
         # otherwise a shot could spend the full limit twice over.
-        options = {}
+        options = {"mip_rel_gap": 0.0}
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return np.zeros(self._n, dtype=np.uint8), False
+                return None
             options["time_limit"] = remaining
 
         sf = s.astype(float)
@@ -460,9 +453,66 @@ class MleIlpDecoder(ExternalDecoder):
             options=options,
         )
         if not res.success:
+            return None
+        solution = np.round(res.x[:self._n]).astype(np.uint8)
+        if not np.array_equal((self._H @ solution) & 1, s):
+            return None
+        return solution
+
+
+class MleIlpDecoder(_ParityOptimizer, ExternalDecoder):
+    """Exact most-likely error recovery backed by SciPy and HiGHS."""
+
+    output_type = "correction"
+
+    def setup(self, *, H, priors, **_):
+        self._prepare(H, priors, self.params)
+
+    def decode_single(self, syndrome):
+        solution = self._solve(syndrome, self._deadline())
+        if solution is None:
             return np.zeros(self._n, dtype=np.uint8), False
-        return np.round(res.x[:self._n]).astype(np.uint8), True
+        return solution, True
 
 
-register_decoder("mle-ilp", MleIlpDecoder, aliases=["mle", "ilp"],
-                 backend="cpu")
+class MleSectorSolver(_ParityOptimizer):
+    """Solve both logical parities with the same sparse model and shot budget."""
+
+    def __init__(self, context: DecoderContext, config: DecoderConfig):
+        if unknown := config.params.keys() - _DEFAULTS.keys():
+            raise ValueError(f"Unknown MLE sector parameters: {sorted(unknown)}")
+        checks, logical, priors = context.matrices
+        # The logical constraint is one extra parity check. Unselected
+        # observables have already been projected away and are unconstrained.
+        augmented = sp.vstack([checks, logical], format="csr")
+        # The optimizer needs non-negative costs. Complement high priors,
+        # shift both right-hand sides and restore the original cost origin.
+        flipped = (priors > 0.5).astype(np.uint8)
+        self._offset = (augmented @ flipped) & 1
+        self._prepare(augmented, np.minimum(priors, 1 - priors), config.params)
+        self._constant = -float(self._w @ flipped)
+
+    def solve_sectors(self, syndromes: np.ndarray) -> SectorResult:
+        # Unlimited solves are deterministic. A time-limited shot must have
+        # its own chance to finish, even for a repeated detector pattern.
+        inverse = None
+        if not self._time_limit:
+            syndromes, inverse = np.unique(syndromes, axis=0, return_inverse=True)
+        costs = np.full((len(syndromes), 2), np.inf)
+        rhs = np.empty(self._m, dtype=np.uint8)
+        for i, row in enumerate(syndromes):
+            rhs[:-1] = row ^ self._offset[:-1]
+            deadline = self._deadline()
+            for sector in (0, 1):
+                rhs[-1] = sector ^ self._offset[-1]
+                solution = self._solve(rhs, deadline)
+                if solution is not None:
+                    costs[i, sector] = self._constant + self._w @ solution
+        if inverse is not None:
+            costs = costs[inverse.reshape(-1)]
+        return SectorResult.from_costs(costs)
+
+
+register_decoder(
+    "mle-ilp", MleIlpDecoder, aliases=["mle", "ilp"], sector_solver=MleSectorSolver,
+)

@@ -8,6 +8,8 @@ from numbers import Real
 import numpy as np
 import stim
 
+from ..confidence import threshold
+from ..decoder_backend.core import DecoderContext
 from ._model import ComplementaryGap
 from ._result import GapResult
 
@@ -43,18 +45,11 @@ class GapRejection:
 
     def keep(self, result: GapResult) -> np.ndarray:
         """Apply the same rule to a saved batch without decoding again."""
-        # Retain threshold precision when reloading a single-precision batch.
-        values = np.asarray(result.gap, dtype=np.float64)
-        for flags in (result.valid, result.exact):
-            if values.ndim != 1 or flags.shape != values.shape or flags.dtype.kind != "b":
-                raise ValueError("Expected one boolean validity and exactness flag per gap")
-        keep = result.valid & np.isfinite(values) & (values >= self.minimum_gap)
-        if self.require_exact:
-            keep &= result.exact
-        return keep
+        return threshold(result, self.minimum_gap, require_exact=self.require_exact)
 
     def compile(
-        self, model: stim.Circuit | stim.DetectorErrorModel, *, allow_gauge_detectors: bool = False,
+        self, model: stim.Circuit | stim.DetectorErrorModel | DecoderContext,
+        *, allow_gauge_detectors: bool = False,
     ) -> Callable[[np.ndarray], np.ndarray]:
         """Build a detector-only predicate once per worker."""
         solver = self.gap.compile(model, allow_gauge_detectors=allow_gauge_detectors)

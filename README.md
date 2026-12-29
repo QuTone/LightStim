@@ -84,6 +84,7 @@ LightStim/
 │   ├── extend-new-decoder/     # Add a new decoder backend
 │   └── gotchas/                # Known pitfalls and debugging patterns
 ├── notebooks/                  # Jupyter notebooks by topic
+├── tutorials/                  # Compose decoders or write a plugin
 ├── examples/                   # Evaluation scripts, configs and integrations
 ├── benchmarks/                 # Simulation scripts and paper artifacts
 ├── requirements.txt
@@ -157,7 +158,10 @@ Each CSV row records a finished sweep point, its resolved parameters, the
 number of shots accepted, and its logical error rate. `config_sha256`
 identifies the compile inputs at that point. `run_config_sha256` identifies
 the effective config including the decoder, simulation settings, and sweep.
-Repeating the command with the same output file skips completed points.
+Repeating the command with the same output file skips compatible completed
+points. CPU BP and Relay-BP runs also check `decoder_implementation`, including
+the native package version and adapter settings. Keep older CSVs for analysis
+and use a fresh output path if this field is missing or differs.
 Use a separate CSV for each configuration you want to export to JSON.
 
 All five repository benchmark runners also accept `--config`. Passing it
@@ -230,15 +234,30 @@ assert ops[1].gate_counts()["CX"] == 400
 
 ### Decoder options
 
+[Combine decoders, confidence and postselection](tutorials/how-to-combine-decoders.ipynb)
+walks through one noisy memory experiment. Decide which shots to accept with
+an MLE gap, then use PyMatching or an LDPC 3 chain for recovery. To implement
+your own solver, follow [Add a decoder to LightStim](tutorials/how-to-add-new-decoders.ipynb).
+
 | Decoder | Config | Notes |
 |---|---|---|
 | PyMatching (MWPM) | `DecoderConfig('pymatching')` | Default. Surface / LS circuits. |
-| BP+OSD CPU | `DecoderConfig('bposd')` | LDPC codes, hyperedge circuits. |
+| Plain BP | `DecoderConfig('ldpc-bp')` | LDPC 3, with per-shot convergence. |
+| BP+OSD CPU | `DecoderConfig('bposd')` | LDPC 3, hyperedge circuits. |
+| BP+LSD CPU | `DecoderConfig('bplsd')` | LDPC 3, localized post-processing. |
+| Vibe | `DecoderConfig('vibe')` | LDPC 3 ensemble with automatic sector selection. |
 | MWPF | `DecoderConfig('mwpf')` | Hyperedges (CrossLS, PQRM, color code). |
 | Relay-BP | `DecoderConfig('relay-bp')` | LDPC / hyperedge circuits. Needs `.[decoders]`. |
 | Tesseract | `DecoderConfig('tesseract', params={'det_beam': 50})` | Beam-search MLE. Needs `.[decoders]`. |
 | Exact MLE | `DecoderConfig('mle-ilp')` | Exact reference decoder; unlimited by default. |
 | GPU BP+OSD | `DecoderConfig('nv-qldpc-decoder')` | NVIDIA GPU. Large d or high p. |
+
+Install optional CPU decoders with `python -m pip install -e '.[decoders]'`.
+For [Sinter interoperability](docs/api/simulation.md#sinter-interoperability)
+alone, use `python -m pip install -e '.[sinter]'`. Core simulations,
+PyMatching, MLE-ILP and gap selection work without Sinter.
+See [migrating CPU decoders to LDPC 3](docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
+before comparing with LDPC 2 results.
 
 ### Available QEC codes
 
@@ -443,7 +462,7 @@ for the full endpoint list and `LightStim-front-end`'s README for the UI side.
 
 ## Try it with your AI coding agent
 
-No tutorial needed. If you use Claude Code, Codex, Cursor, or any AI coding assistant,
+If you use Claude Code, Codex, Cursor, or any AI coding assistant,
 paste the prompt below and let it build your first experiment:
 
 > Read `skills/SKILL.md` in this repo first. Then build an unrotated surface code

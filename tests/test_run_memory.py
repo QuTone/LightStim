@@ -32,6 +32,8 @@ from run_memory import (
     _make_code,
     _RESULT_COLUMNS,
     _TOPO_CODES,
+    _apply_decoder_overrides,
+    _bp_columns,
     _decoder_config,
     _ensure_result_schema,
     _task_key,
@@ -51,17 +53,13 @@ def _has_cuda() -> bool:
 
 
 def _has_bposd() -> bool:
-    """True if the CPU BP+OSD decoder is registered (stimbposd or ldpc installed).
-
-    Part of the optional ``[decoders]`` extra, so a core-only install skips
-    the bposd CLI tests instead of failing — mirroring how the FastAPI tests
-    skip when ``fastapi`` is absent.
-    """
+    """The CUDA-Q registration alone does not provide the CPU implementation."""
+    from lightstim.simulation.decoder_backend.registry import get_decoder
     try:
-        from lightstim.simulation.decoder_backend.registry import list_decoders
-        return "bposd" in list_decoders()
-    except Exception:
+        get_decoder("bposd", backend="cpu")
+    except (ImportError, ValueError):
         return False
+    return True
 
 
 def _has_mwpf() -> bool:
@@ -389,7 +387,7 @@ def test_build_circuit_middle_out_rejects_y_basis():
 @pytest.mark.parametrize(
     "name",
     ["pymatching", "mwpf", "cpu_bposd", "mle-ilp", "ionq-beam-search",
-     "relay-bp", "ldpc-bp", "tesseract"],
+     "relay-bp", "ldpc-bp", "bplsd", "vibe", "tesseract"],
 )
 def test_decoder_config_cpu(name):
     cfg = _decoder_config(name)
@@ -397,9 +395,63 @@ def test_decoder_config_cpu(name):
     assert cfg.name is not None
 
 
+@pytest.mark.parametrize("route", [
+    {"window": 3, "commit": 1}, {"method": "sector_passing"}, {"partition": [0, 1]},
+])
+def test_cpu_bposd_route_overrides_only_remove_incompatible_presets(route):
+    cfg = _decoder_config("bposd")
+    _apply_decoder_overrides(cfg, route)
+    assert cfg.params["max_iterations"] == 1000 and cfg.params["precision"] == "f64"
+    if "window" in route:
+        assert cfg.params["osd_order"] == 0 and cfg.params["osd_method"] == "osd_0"
+    else:
+        assert not {"bp_method", "osd_order", "osd_method"} & cfg.params.keys()
+    # Invalid explicit settings must reach validation rather than vanish.
+    explicit = _decoder_config("bposd")
+    _apply_decoder_overrides(explicit, {**route, "osd_order": 4})
+    assert explicit.params["osd_order"] == 4
+
+
+def test_cpu_bp_overrides_replace_only_presets():
+    cpu = _decoder_config("bposd")
+    assert cpu.params["ms_scaling_factor"] == 0.875
+    _apply_decoder_overrides(cpu, {
+        "min_sum_normalization": 0.75, "check_update": "MinSum",
+        "max_iter": 45, "osd_method": "osd_0",
+    })
+    assert cpu.params == {
+        "precision": "f64", "min_sum_normalization": 0.75, "check_update": "MinSum",
+        "max_iter": 45, "osd_method": "osd_0", "osd_order": 0,
+    }
+    assert _bp_columns(cpu) == {"max_iterations": 45, "osd_order": 0, "ms_scaling_factor": 0.75}
+    cpu = _decoder_config("bposd", ms_scaling_factor=0)
+    with pytest.warns(UserWarning, match="fixed"):
+        _apply_decoder_overrides(cpu, {})
+    assert cpu.params["ms_scaling_factor"] == 0.875
+
+
+@pytest.mark.parametrize("name", ["bplsd", "vibe", "pymatching"])
+def test_no_spurious_bposd_presets(name):
+    assert _bp_columns(_decoder_config(name)) == {
+        "max_iterations": None, "osd_order": None, "ms_scaling_factor": None,
+    }
+
+
+def test_native_relay_checkpoint_is_distinct_from_prediction_only_adapter():
+    import json
+
+    old = dict(decoder_name="relay-bp", backend="cpu", decoder_params="{}")
+    cfg = _decoder_config("relay-bp")
+    current = {**old, "decoder_params": json.dumps(cfg.params, sort_keys=True)}
+    assert _task_key(current) != _task_key(old)
+    _apply_decoder_overrides(cfg, {"seed": 29})
+    assert cfg.params["seed"] == 29
+
+
 def test_decoder_config_gpu():
     cfg = _decoder_config("gpu_bposd")
     assert cfg.backend == "gpu"
+    assert cfg.params["ms_scaling_factor"] == 0
 
 
 def test_mle_decoder_config_propagates_budget_and_failure_policy():

@@ -6,7 +6,7 @@ import sys
 import pandas as pd
 import pytest
 
-from benchmarks._config import benchmark_decoder, checkpoint_key, checkpoint_rows
+from benchmarks._config import benchmark_decoder, checkpoint_key, checkpoint_rows, decoder_metadata
 from benchmarks.cross_ls import run_cross_ls
 from benchmarks.state_injection import run_state_injection
 
@@ -20,6 +20,19 @@ def test_checkpoint_preserves_nearby_64_bit_seeds_and_noise_rates(tmp_path):
     assert checkpoint_key({"seed": old, "p": 0.0010000000000000002}, fields) in saved
     assert checkpoint_key({"seed": old, "p": 0.001}, fields) not in saved
     assert checkpoint_key({"seed": old + 1, "p": 0.0010000000000000002}, fields) not in saved
+
+
+def test_state_injection_does_not_resume_ldpc2_defaults(tmp_path):
+    path = tmp_path / "state_injection.csv"
+    old = decoder_metadata(benchmark_decoder("bposd", use_presets=False, legacy=True))
+    current = decoder_metadata(benchmark_decoder("bposd", use_presets=False))
+    assert old["decoder_params"] == "{}"
+    pd.DataFrame([old]).to_csv(path, index=False)
+    key = run_state_injection._ck_key(current)
+    assert key not in run_state_injection._load_done_keys(path)
+    pd.DataFrame([current]).to_csv(path, index=False)
+    assert key in run_state_injection._load_done_keys(path)
+    assert benchmark_decoder("bposd", "gpu", use_presets=False).params == {}
 
 
 def test_decoder_names_select_the_historical_gpu_implementation():

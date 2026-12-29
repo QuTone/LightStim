@@ -101,17 +101,17 @@ If you change the **JSON output shape** (e.g. add a new field to
 
 ## 5. Adding a new decoder
 
-Decoders plug into `lightstim/simulation/decoder_backend/` via the
-registry pattern. Every decoder is a `sinter.Decoder` subclass
-registered under `(name, backend)` via `register_decoder()`.
+Decoders register by name and backend under `lightstim/simulation/decoder_backend/`.
 
-1. Add `lightstim/simulation/decoder_backend/decoders/<your_decoder>.py`
-   with a `sinter.Decoder` subclass implementing
-   `compile_decoder_for_dem(*, dem) -> sinter.CompiledDecoder`. The
-   compiled decoder's `decode_shots_bit_packed` does the work.
+1. Implement `compile(context)` and return a batch solver that produces
+   `DecodeResult`. For a matrix-based plugin, subclass `ExternalDecoder`.
+   Existing Sinter plugins can still provide `compile_decoder_for_dem`.
 2. Call `register_decoder("<name>", YourDecoder, aliases=[...],
    backend="cpu"|"gpu"|"fpga")` at module bottom so it's discoverable
    via `DecoderConfig(name="<name>", backend="...")`.
+   An optional `sector_solver=` factory enables [complementary gap
+   scoring](docs/api/simulation.md#registering-a-sector-solver). Test both
+   cost columns against an independent small model.
 3. Add a soft-import hook in
    `lightstim/simulation/decoder_backend/decoders/__init__.py` behind a
    `importlib.util.find_spec` guard so missing optional dependencies
@@ -120,13 +120,12 @@ registered under `(name, backend)` via `register_decoder()`.
    verify `list_decoders()` includes your name and the pipeline produces
    nonzero LER on the trivial single-qubit observable circuit.
 
-The full walkthrough — including three concrete patterns (thin wrapper,
-parameter translation, custom DEM-matrix decode) drawn from the existing
-PyMatching / BPOSD / MWPF / cudaqx implementations — lives in
-[`skills/extend-new-decoder/SKILL.md`](skills/extend-new-decoder/SKILL.md).
-Read `skills/simulate-decode/SKILL.md` for how decoders are *used* by
-`SimulationPipeline`, and `lightstim/simulation/README.md` for the
-backend architecture.
+Run [Add a decoder to LightStim](tutorials/how-to-add-new-decoders.ipynb) to check a native
+batch solver, fallback routing and both logical sector costs. The
+[plugin guide](skills/extend-new-decoder/SKILL.md) covers packaging.
+See [Combine decoders, confidence and postselection](tutorials/how-to-combine-decoders.ipynb)
+for the application side and the [backend architecture](lightstim/simulation/README.md)
+for implementation details.
 
 ## 6. Adding a new noise model
 

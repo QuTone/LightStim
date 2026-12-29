@@ -36,41 +36,54 @@ requires explicit indices.
 
 ## 3. Decoder Abstraction
 
-- **Decoder**: Implements `sinter.Decoder` (`compile_decoder_for_dem`, `decode_shots_bit_packed`)
-- **DecoderConfig**: `(name, backend, params)` — e.g. `DecoderConfig("bposd", backend="gpu")`
-- **Registry**: `name → { backend → decoder_class }` (backend-keyed)
+- A decoder implements `compile(context)` or the existing Sinter interface.
+- `DecoderConfig` holds a name, backend, parameters and failure policy.
+- Each registry entry maps a name and backend to a recovery factory and
+  an optional sector solver. `list_decoders()` lists primary names across
+  backends. Use `list_sector_solvers("cpu")` for CPU gap solvers.
 
 **Decoder support**:
 
 | Name | Backend | Package | Notes |
 |------|---------|---------|-------|
 | `"pymatching"` | `"cpu"` | `pymatching` | MWPM; alias `"mwpm"` |
-| `"bposd"` | `"cpu"` | `stimbposd` | BP+OSD; alias `"bp_osd"` |
+| `"bposd"` | `"cpu"` | `ldpc` 3 | BP+OSD, alias `"bp_osd"` |
+| `"bplsd"` | `"cpu"` | `ldpc` 3 | BP+LSD, alias `"bp_lsd"` |
+| `"vibe"` | `"cpu"` | `ldpc` 3 | Ensemble BP with automatic sector selection |
 | `"bposd"` / `"nv-qldpc-decoder"` | `"gpu"` | `cudaq_qec` | GPU BP+OSD via NVIDIA cudaq_qec |
-| `"mwpf"` | `"cpu"` | `mwpf` | — |
+| `"mwpf"` | `"cpu"` | `mwpf`, `sinter` | Keep `bp=False` with LDPC 3 and MWPF 0.2.19. |
 | `"relay-bp"` | `"cpu"` | `relay_bp` | Relay-BP; aliases `"relay_bp"`, `"relaybp"` |
-| `"tesseract"` | `"cpu"` | `tesseract_decoder` | Beam-search MLE; lazy import |
-| `"ionq-beam-search"` | `"cpu"` | separately built IonQ extension | BP-guided beam search; [build, workload CLI, failure policies, batching](../../docs/decoder/ionq_beam_search.md) |
-| `"ldpc-bp"` | `"cpu"` | `ldpc` | Plain BP (no OSD), via `ldpc.BpDecoder`; aliases `"ldpc_bp"`, `"bp"` |
+| `"tesseract"` | `"cpu"` | `tesseract_decoder`, `sinter` | Beam-search MLE with lazy import |
+| `"ionq-beam-search"` | `"cpu"` | IonQ extension in a separate LDPC 2 environment | BP-guided beam search. See [build, workload CLI, failure policies, batching](../../docs/decoder/ionq_beam_search.md) |
+| `"ldpc-bp"` | `"cpu"` | `ldpc` 3 | Plain BP (no OSD), via `ldpc.BpDecoder`; aliases `"ldpc_bp"`, `"bp"` |
 | `"mle-ilp"` | `"cpu"` | `scipy>=1.9` | Exact most-likely-error via ACG-ALP/RPC with MILP fallback; aliases `"mle"`, `"ilp"` |
 | `"chain"` | `"cpu"` | *(none — composes other registered decoders)* | Multi-level escalation, e.g. BP → relay-BP → MLE; aliases `"decoder-chain"`, `"multi-level"` — see §11 |
 
-Requesting a backend with no registration raises `ImportError` immediately (e.g. `backend="gpu"` without `cudaq_qec`).
+A known name with no matching backend raises `ImportError`. Some adapters
+load native dependencies only when used. A registered GPU decoder still
+needs a working CUDA environment.
 
 ---
 
 ## 4. Unified BP+OSD Parameters
 
-Both CPU and GPU bposd backends accept the same parameter names:
+The CPU and GPU BP+OSD backends share the following parameter names for
+full-matrix decoding. CPU windows default to OSD-0. With sector passing,
+LDPC selects the OSD repair internally.
 
-| Unified param | CPU (`stimbposd`) | GPU (`cudaq_qec`) | Default |
+| Unified param | CPU (`ldpc` 3) | GPU (`cudaq_qec`) | Default |
 |---|---|---|---|
-| `max_iterations` | `max_bp_iters` | `max_iterations` | `1000` |
-| `bp_method` | `'minimum_sum'`/`'product_sum'` | `1`/`0` (int) | `'min_sum'` |
-| `ms_scaling_factor` | `ms_scaling_factor` | `scale_factor` | `0` |
+| `max_iterations` | `max_iterations` | `max_iterations` | `1000` |
+| `bp_method` | `check_update` | `1`/`0` (int) | `'min_sum'` |
+| `ms_scaling_factor` | `min_sum_normalization` | `scale_factor` | CPU `0.875`, GPU `0` |
 | `osd_order` | `osd_order` | `osd_order` | `10` |
-| `osd_method` | `'osd_cs'` etc | `3` (int) | `'osd_cs'` |
-| `use_osd` | *(ignored; always on)* | `use_osd` | `True` |
+| `osd_method` | `OSD_CS` etc. | `3` (int) | `'osd_cs'` |
+| `use_osd` | Always enabled | `use_osd` | `True` |
+
+LDPC 3 uses fixed min-sum normalization. A legacy CPU `ms_scaling_factor=0`
+emits a warning and selects `0.875`. See the
+[LDPC 3 migration guide](../../docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
+for the other parameter mappings, model selection and Sinter behavior.
 
 ### Exact MLE parameters
 
@@ -104,7 +117,8 @@ prediction.
 **PipelineConfig** (dataclass):
 - `max_shots`, `max_errors` — stopping conditions
 - `batch_size` — shots per sampling batch (default 10 000)
-- `num_workers` — parallel processes
+- `num_workers` — parallel processes. With multiple workers, LightStim uses `spawn`.
+  Use a main guard in scripts and define custom decoder classes at module scope.
 - `decoder`: DecoderConfig
 - `post_select_detector_indices`: Optional[List[int]] — if None, infer from circuit tags
 - `post_select_observable_indices`: Optional[List[int]] — if None, infer from circuit tags
@@ -134,17 +148,32 @@ acceptance decision, so `scored = accepted - unscored`.
 
 - **CPU/GPU, with or without post-selection**: unified custom loop; each worker performs sample → post-select → decode
 - **Single-process**: one process executes the full loop
-- **Multi-process**: worker processes only update shared counters; main process aggregates and emits progress
+- Multiple workers use `spawn`. Guard script entry points and put plugin
+  factories in importable modules. Use one worker in notebooks.
 - A worker process failure raises `RuntimeError` instead of returning partial or zero-shot results as a successful simulation
 - Progress reports the current counts, error rate, Wilson endpoints when defined, elapsed time and ETA.
 
 ---
 
-## 7. Relation to sinter
+## 7. Native and Sinter decoders
 
-- The backend no longer depends on `sinter.collect` for progress/runtime flow control
-- Decoders still implement the `sinter.Decoder` interface (`compile_decoder_for_dem`, `decode_shots_bit_packed`)
-- **Bit packing convention**: pipeline uses little-endian (`np.packbits(..., bitorder=\"little\")`)
+Run the [composition tutorial](../../tutorials/how-to-combine-decoders.ipynb)
+to trace a batch from acceptance through recovery. The [plugin tutorial](../../tutorials/how-to-add-new-decoders.ipynb)
+shows how to add each capability to the registry.
+
+The pipeline owns sampling, progress, selection and counting. Each worker
+builds a `DecoderContext` from its circuit and calls `compile_decoder` once.
+The compiled solver consumes unpacked detector batches and returns
+`DecodeResult`. The same result type carries predictions and any available
+convergence mask, corrections, iteration counts and stage attempts.
+Pass `confidence=ComplementaryGap(decoder="mle-ilp")` to `compile_decoder`
+to attach scores without filtering. Use `GapRejection` for selection before
+recovery. [Inspect both sector costs](../../docs/api/simulation.md#confidence-and-logical-sectors)
+or call `list_sector_solvers()` to discover installed backends.
+
+The Sinter adapter supports existing `compile_decoder_for_dem` plugins and
+exports native solvers via `as_sinter_decoder`. Bit packing uses little-endian
+order. See [the worked example](../../docs/api/simulation.md#compiling-a-decoder-outside-the-pipeline).
 
 ---
 
@@ -152,20 +181,25 @@ acceptance decision, so `scored = accepted - unscored`.
 
 ```
 simulation/
+├── confidence.py          # detector-only scores and threshold decisions
+├── complementary_gap/     # requests, gap results and rejection policy
 ├── decoder_backend/
 │   ├── __init__.py        # public exports: SimulationPipeline, DecoderConfig, SimulationStats, ExperimentTask, dem_to_check_matrices, ...
 │   ├── config.py          # DecoderConfig, PipelineConfig, SimulationStats
+│   ├── core.py            # model context, native protocols and batch results
+│   ├── sinter_adapter.py  # packed compatibility in both directions
 │   ├── registry.py        # backend-keyed decoder registry
+│   ├── sector.py          # projection, sector bounds and solver interface
 │   ├── decoders/
 │   │   ├── __init__.py    # soft-imports all decoders; safe if package missing
 │   │   ├── pymatching.py  # PyMatchingDecoder (CPU)
-│   │   ├── bposd.py       # BpOsdCpuDecoder + unified param translation (CPU)
+│   │   ├── ldpc.py        # BP, BP+OSD, BP+LSD, Vibe and parameter translation
+│   │   ├── _matrix.py     # binary prior normalization and offsets
 │   │   ├── cudaqx.py      # CudaQxDecoder + CudaQxCompiledDecoder (GPU)
 │   │   ├── mwpf.py        # MWPF decoder (CPU)
-│   │   ├── relay_bp.py    # Relay-BP decoder (CPU, sinter-native)
+│   │   ├── relay_bp.py    # Relay-BP decoder (native CPU batches)
 │   │   ├── tesseract.py   # Tesseract beam-search MLE (CPU, lazy import)
 │   │   ├── ionq_beam_search.py # IonQ BP-guided beam search (CPU, external build)
-│   │   ├── ldpc_bp.py     # Plain BP decoder (CPU, ExternalDecoder facade)
 │   │   ├── mle_ilp.py     # Exact most-likely-error decoder (CPU, SciPy MILP)
 │   │   └── chain.py       # Multi-level decoder chain (CPU, composes other decoders)
 │   ├── pipeline.py        # SimulationPipeline, ExperimentTask
@@ -180,14 +214,13 @@ simulation/
 ## 9. Dependencies
 
 - `stim` — circuit representation and sampling
-- `sinter` — Decoder interface
+- `sinter` — optional export, file decoding and `sinter.collect` via `pip install "lightstim[sinter]"`
 - `pymatching` — MWPM decoder: `pip install pymatching`
-- `stimbposd` — CPU BP+OSD: `pip install stimbposd "ldpc>=2,<3"`
-- `mwpf` — MWPF decoder: `pip install mwpf frozendict frozenlist`
-- `relay_bp` — Relay-BP decoder: `pip install "relay-bp[stim]"`
-- `tesseract_decoder` — Tesseract beam-search MLE: `pip install tesseract-decoder` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
+- `ldpc` — CPU BP, BP+OSD, BP+LSD and Vibe via `pip install "ldpc>=3,<4"`
+- `mwpf` — MWPF decoder: `pip install "mwpf[stim]" "lightstim[sinter]"`
+- `relay_bp` — Relay-BP via `pip install "relay-bp>=0.3"`
+- `tesseract_decoder` — Tesseract beam-search MLE with `pip install tesseract-decoder "lightstim[sinter]"` (a prebuilt wheel may not match every CPU; build from source if it fails to import)
 - IonQ BeamSearchDecoder — optional BP-guided beam search; build its C++ extension separately and follow [the setup guide](../../docs/decoder/ionq_beam_search.md)
-- `ldpc` — Plain BP decoder: `pip install "ldpc>=2,<3"`
 - `scipy>=1.9` — exact MLE (`scipy.optimize.milp`)
 - `cudaq_qec` — GPU BP+OSD: `pip install cudaq_qec` (NVIDIA GPU required)
 
@@ -207,7 +240,9 @@ pipeline = SimulationPipeline(
     progress_output="print",
     progress_interval_sec=10.0,
 )
-stats = pipeline.run(circuit, json_metadata={"d": 3, "p": 0.001})
+# Multi-worker calls use spawn. Guard script entry points.
+if __name__ == "__main__":
+    stats = pipeline.run(circuit, json_metadata={"d": 3, "p": 0.001})
 
 # Exact MLE: unlimited by default.
 mle_pipeline = SimulationPipeline(
@@ -250,34 +285,27 @@ df = pipeline.run_batch(tasks)
 Hierarchical decoding — a fast decoder handles most shots, and only the ones
 it fails on escalate to a slower/more powerful decoder — is exposed as the
 `"chain"` decoder (`lightstim/simulation/decoder_backend/decoders/chain.py`).
-Stage *k+1* re-decodes only the shots stage *k* flagged as failed (via the
-same `last_flags` side channel `ExternalDecoder` subclasses already use);
-shots no stage resolves surface through the chain's own `last_flags`, so
-`DecoderConfig(on_decode_failure=...)` still governs the outcome for the
-pipeline as a whole. Decoders that never emit failure flags (`pymatching`,
-`relay-bp`, ...) resolve every shot handed to them, so they only make sense
-as the last stage.
+Stage *k+1* receives only rows where `DecodeResult.converged` is false.
+`stage_attempts` reports how many rows reached each stage. Use decoders
+without a convergence report only as a final stage. The Sinter export
+keeps `last_flags` and `last_stage_attempts` for existing callers. The
+chain-level failure policy applies after the last stage.
 
-Two equivalent ways to configure it:
+Use the same chain configuration with `Evaluation.run(decoder=chain)`
+or a pipeline. A plain list of configurations passed to the pipeline is
+shorthand for `DecoderConfig.chain(stages)`.
 
 ```python
-# Explicit chain config — stages as names, dicts, or DecoderConfigs.
-pipeline = SimulationPipeline(
-    decoder_config=DecoderConfig("chain", params={"stages": [
-        {"name": "ldpc-bp", "params": {"max_iter": 200}},
-        {"name": "relay-bp", "params": {"num_sets": 300, "stop_nconv": 1}},
-    ]}, on_decode_failure="discard"),
-    ...
-)
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
 
-# Shorthand: hand SimulationPipeline a plain list of DecoderConfigs.
-# The last config's on_decode_failure becomes the chain-level policy.
-pipeline = SimulationPipeline(decoder_config=[
-    DecoderConfig("ldpc-bp", params={"max_iter": 200}),
+stages = [
+    DecoderConfig("ldpc-bp", params={"max_iterations": 200}),
     DecoderConfig("relay-bp", params={"num_sets": 300}, on_decode_failure="discard"),
-])
+]
+chain = DecoderConfig.chain(stages)
+pipeline = SimulationPipeline(decoder_config=chain, num_workers=1)
 ```
 
-A stage's own `on_decode_failure` is ignored — inside the chain, "failure"
-means "escalate to the next stage." Unknown stage names are validated eagerly
-(in the parent process, before workers spawn), same as a plain `DecoderConfig`.
+An unresolved shot advances to the next stage. Only the last stage supplies
+the failure policy for the chain. The pipeline validates names in the parent
+process before starting any workers.

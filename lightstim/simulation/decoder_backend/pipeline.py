@@ -8,17 +8,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Union
 
-import numpy as np
 import pandas as pd
 import stim
 
 from .. import complementary_gap
 from ..simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
-from ._accounting import count_batch, observable_ids, validate_indices, validate_targets
+from .core import DecoderContext, compile_decoder
+from ._accounting import count_decoded_batch, observable_ids, validate_indices, validate_targets
 from .config import DecoderConfig, PipelineConfig, SimulationStats
 from .post_select import apply_post_selection, get_post_select_detector_indices, get_post_select_observable_indices
 from .progress import ProgressReporter, ProgressSnapshot, get_progress_logger
-from .registry import get_decoder
+from .registry import _worker_factories, get_decoder
 from .worker import _decode_worker_cpu
 
 
@@ -164,15 +164,6 @@ class SimulationPipeline:
             values = getattr(self.config, name)
             if values is not None:
                 validate_indices(values, declared, name)
-        # Validate the decoder config in the parent process before spawning
-        # workers. Params are included so a chain resolves (and validates) its
-        # stage names here rather than dying silently inside a worker.
-        # Decoder constructors can consume nested settings while parsing them.
-        get_decoder(
-            self.config.decoder.name,
-            backend=self.config.decoder.backend,
-            **deepcopy(self.config.decoder.params),
-        )
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
         return self._run_custom(circuit, meta, post_indices, targets, select_batch=select_batch)
@@ -258,19 +249,27 @@ class SimulationPipeline:
                 select_batch=select_batch,
             )
 
-        # Multi-process
-        # Use shared-memory synchronized primitives directly.
-        # This avoids Manager proxy IPC overhead under high worker counts.
-        shots_counter = mp.Value("q", 0)      # reserved work (caps overshoot)
-        completed_counter = mp.Value("q", 0)  # decoded work (drives progress/stats)
-        pre_decode_counter = mp.Value("q", 0)
-        post_counter = mp.Value("q", 0)
-        errors_counter = mp.Value("q", 0)
-        lock = mp.Lock()
+        # Resolve names and validate parameters before starting any workers.
+        # Only factories cross the process boundary, never native solver state.
+        policy = self.config.soft_postselection
+        gap_config = policy.gap.decoder if policy is not None else None
+        factories = _worker_factories(
+            decoder_name, self.config.decoder.backend, deepcopy(self.config.decoder.params),
+            sector=(gap_config.name, gap_config.backend) if gap_config is not None else None,
+        )
+        # A process forked after parallel decoding inherits native thread pools
+        # without their threads. Use one local context for all shared primitives.
+        ctx = mp.get_context("spawn")
+        shots_counter = ctx.Value("q", 0)      # reserved work (caps overshoot)
+        completed_counter = ctx.Value("q", 0)  # decoded work (drives progress/stats)
+        pre_decode_counter = ctx.Value("q", 0)
+        post_counter = ctx.Value("q", 0)
+        errors_counter = ctx.Value("q", 0)
+        lock = ctx.Lock()
 
         procs = []
         for wid in range(self.config.num_workers):
-            p = mp.Process(
+            p = ctx.Process(
                 target=_decode_worker_cpu,
                 args=(
                     circuit,
@@ -294,6 +293,7 @@ class SimulationPipeline:
                     completed_counter,
                 ),
                 kwargs={
+                    "decoder_factories": factories,
                     "pre_decode_counter": pre_decode_counter,
                     "soft_postselection": self.config.soft_postselection,
                     "allow_gauge_detectors": self.config.allow_gauge_detectors,
@@ -363,17 +363,10 @@ class SimulationPipeline:
             **deepcopy(self.config.decoder.params),
         )
 
-        dem = circuit.flattened().detector_error_model(
-            decompose_errors=getattr(decoder_instance, "decompose_errors", False) or self.config.allow_gauge_detectors,
-            allow_gauge_detectors=self.config.allow_gauge_detectors,
-            ignore_decomposition_failures=self.config.allow_gauge_detectors,
-        )
-        compiled = decoder_instance.compile_decoder_for_dem(dem=dem)
+        context = DecoderContext(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
+        compiled = compile_decoder(decoder_instance, context)
         policy = self.config.soft_postselection
-        soft_filter = (
-            policy.compile(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
-            if policy is not None else None
-        )
+        soft_filter = policy.compile(context) if policy is not None else None
 
         total_shots = 0
         pre_decode_shots = 0
@@ -408,21 +401,14 @@ class SimulationPipeline:
                     )
                     continue
 
-                # sinter.Decoder expects little-endian bit packing.
-                det_packed = np.packbits(det_filtered, axis=1, bitorder="little")
-                pred_packed = compiled.decode_shots_bit_packed(
-                    bit_packed_detection_event_data=det_packed,
-                )
-
-                batch_kept, batch_errors = count_batch(
+                batch_kept, batch_errors = count_decoded_batch(
                     obs_filtered=obs_filtered,
-                    pred_packed=pred_packed,
+                    result=compiled.decode_batch(det_filtered),
                     post_select_corrected_observable_indices=(
                         self.config.post_select_corrected_observable_indices
                     ),
                     target_observable_indices=targets,
                     observable_failure_mode=self.config.observable_failure_mode,
-                    flags=getattr(compiled, "last_flags", None),
                     on_decode_failure=self.config.decoder.on_decode_failure,
                 )
                 post_selected_shots += batch_kept

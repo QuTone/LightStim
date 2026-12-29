@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from math import isfinite
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pymatching
 import stim
 
-from ._result import GapResult
+from ..decoder_backend.sector import SectorResult
 
 if TYPE_CHECKING:
     from ..decoder_backend.config import DecoderConfig
+    from ..decoder_backend.core import DecoderContext
 
 
 def _matching_graph(dem: stim.DetectorErrorModel) -> tuple[pymatching.Matching, np.ndarray]:
@@ -93,28 +94,20 @@ def _weights(matching: pymatching.Matching, rows: np.ndarray) -> np.ndarray:
     return weights
 
 
-def compile_mwpm(dem: stim.DetectorErrorModel, config: DecoderConfig) -> Callable[[np.ndarray], GapResult]:
-    """Compile the independent-edge approximation used by standard PyMatching.
+class MwpmSectorSolver:
+    """Solve both constraints on PyMatching's discretized independent-edge graph."""
 
-    Suggested components are independent and PyMatching combines equivalent
-    parallel edges. Exactness refers to the graph with PyMatching's
-    discretized weights. Near ties can change sector under discretization.
-    Gaps in natural log units are rounded to nine places after subtraction.
-    """
-    if config.params:
-        raise ValueError("MWPM gap does not accept decoder parameters")
-    matching, potentials = _matching_graph(dem)
+    decompose_errors = True
 
-    def compute(detectors: np.ndarray) -> GapResult:
+    def __init__(self, context: DecoderContext, config: DecoderConfig):
+        if config.params:
+            raise ValueError("MWPM gap does not accept decoder parameters")
+        self.matching, self.potentials = _matching_graph(context.dem)
+
+    def solve_sectors(self, syndromes: np.ndarray) -> SectorResult:
         # Undo the logical relabelling for each syndrome before comparing sectors.
-        rows = np.column_stack((detectors, (detectors @ potentials) & 1))
-        w0 = _weights(matching, rows)
+        rows = np.column_stack((syndromes, (syndromes @ self.potentials) & 1))
+        w0 = _weights(self.matching, rows)
         rows[:, -1] ^= 1
-        w1 = _weights(matching, rows)
-        valid = np.isfinite(w0) & np.isfinite(w1)
-        gap = np.zeros(len(detectors))
-        gap[valid] = np.round(np.abs(w1[valid] - w0[valid]), 9)
-        preferred = (valid & (w1 < w0)).astype(np.uint8)
-        return GapResult(gap, valid, valid.copy(), preferred)
-
-    return compute
+        w1 = _weights(self.matching, rows)
+        return SectorResult.from_costs(np.column_stack((w0, w1)), gap_decimals=9)

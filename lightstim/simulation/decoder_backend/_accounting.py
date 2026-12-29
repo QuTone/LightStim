@@ -16,6 +16,8 @@ from typing import List, Optional
 import numpy as np
 import stim
 
+from .core import DecodeResult
+
 
 def validate_indices(indices: Sequence[int] | None, declared: Collection[int], name: str) -> list[int]:
     """Check explicit columns before indexing the sampler's dense arrays."""
@@ -73,38 +75,36 @@ def count_batch(
     on_decode_failure: str = "error",
     observable_failure_mode: str = "any",
 ) -> tuple[int, int]:
-    """Return ``(kept, errors)`` for one decoded batch.
+    """Compatibility entry point for callers with little-endian Sinter output."""
+    predictions = np.unpackbits(pred_packed, axis=1, bitorder="little")[:, :obs_filtered.shape[1]]
+    return count_decoded_batch(
+        obs_filtered=obs_filtered,
+        result=DecodeResult(predictions, flags),
+        post_select_corrected_observable_indices=post_select_corrected_observable_indices,
+        target_observable_indices=target_observable_indices,
+        on_decode_failure=on_decode_failure,
+        observable_failure_mode=observable_failure_mode,
+    )
 
-    Args:
-        obs_filtered: uint8 ground-truth observables, shape ``(n_shots, n_obs)``
-            (already pre-decode post-selected).
-        pred_packed: bit-packed observable predictions from the decoder,
-            little-endian, one row per shot.
-        post_select_corrected_observable_indices: if set, post-decode
-            post-selection — keep only shots whose *corrected* observables at
-            these indices are all 0.
-        target_observable_indices: if set, only these observables count toward
-            a logical error.
-        flags: optional per-shot convergence flags from an external decoder,
-            shape ``(n_shots,)``; ``False`` marks a failed decode. ``None`` means
-            every shot converged.
-        on_decode_failure: policy for flagged-failed shots — ``"error"`` counts
-            them as logical errors, ``"discard"`` drops them from the
-            denominator, ``"ignore"`` leaves the prediction untouched.
-        observable_failure_mode: Count any target flip or the parity of all
-            target flips, after recovery.
 
-    Returns:
-        ``(kept, errors)`` deltas to add to the running denominator and error
-        count.
-    """
+def count_decoded_batch(
+    *,
+    obs_filtered: np.ndarray,
+    result: DecodeResult,
+    post_select_corrected_observable_indices: Optional[List[int]],
+    target_observable_indices: Optional[List[int]],
+    on_decode_failure: str = "error",
+    observable_failure_mode: str = "any",
+) -> tuple[int, int]:
+    """Count kept shots and errors from an aligned prediction batch."""
     n_shots, n_obs = obs_filtered.shape
-    pred_unpacked = np.unpackbits(pred_packed, axis=1, bitorder="little")[:, :n_obs]
-
+    if result.predictions.shape != obs_filtered.shape:
+        raise ValueError("Decoded and sampled observables must have the same shape")
+    flags = result.converged
     ps_corr = post_select_corrected_observable_indices
     target = validate_target_indices(target_observable_indices, n_obs)
 
-    corrected = obs_filtered ^ pred_unpacked
+    corrected = obs_filtered ^ result.predictions
     keep_mask = np.all(corrected[:, ps_corr] == 0, axis=1) if ps_corr else np.ones(n_shots, dtype=bool)
     selected = corrected[:, target] if target is not None else corrected
     if observable_failure_mode == "any":

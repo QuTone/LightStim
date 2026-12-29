@@ -58,7 +58,7 @@ def _ck_key(row: dict) -> tuple:
                 "p_idle": 0, "seed": 0, "on_decode_failure": "error"}
     if row.get("decoder") not in (None, "none") and not isinstance(row.get("decoder_params"), str):
         defaults["decoder_params"] = decoder_metadata(
-            benchmark_decoder(row["decoder"], row.get("backend"))
+            benchmark_decoder(row["decoder"], row.get("backend"), legacy=True)
         )["decoder_params"]
     return checkpoint_key(row, fields, defaults)
 

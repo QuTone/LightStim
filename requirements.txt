@@ -2,7 +2,6 @@
 jsonschema>=4.18
 numpy>=1.20.0
 stim>=1.15.0
-sinter>=1.15.0
 PyMatching>=2.3.1
 Pillow>=13
 pandas
@@ -12,12 +11,12 @@ scipy>=1.9.0
 fastapi>=0.110.0
 uvicorn>=0.29.0
 
-# Optional decoder back-ends (pyproject.toml extras: decoders, gpu)
-ldpc>=2,<3
-stimbposd
+# Optional decoder back-ends (pyproject.toml extras: sinter, decoders, gpu)
+sinter>=1.15.0
+ldpc>=3,<4
 mwpf
 frozendict
 frozenlist
-relay-bp[stim]
+relay-bp>=0.3
 # Tesseract: a prebuilt wheel may not match every CPU; build from source if it fails to import.
 tesseract-decoder

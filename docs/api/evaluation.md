@@ -137,6 +137,38 @@ It does not consume the observed logical bit. Final recovery can use **all**
 batch and checks the selection mask and error counts with a separate
 PyMatching decode.
 
+### Choosing a gap solver
+
+The [composition notebook](../../tutorials/how-to-combine-decoders.ipynb)
+uses the same D19 veto. It changes the gap solver while holding recovery
+fixed, then keeps the gap rule and switches to a BP → BP+LSD chain.
+
+The confidence model and final recovery can use different decoders. For a
+small reference experiment, compute exact minimum-error sector costs with
+SciPy and run matching only on the selected shots.
+
+```python
+from lightstim.evaluation import ComplementaryGap, GapRejection
+from lightstim.simulation.decoder_backend import DecoderConfig
+
+gap = ComplementaryGap(
+    decoder=DecoderConfig("mle-ilp", params={"time_limit": 1.0}),
+    detector_indices=selected.available_detector_indices,
+)
+result = selected.run(
+    shots=32, seed=817, decoder="pymatching",
+    soft_postselection=GapRejection(2, gap=gap, require_exact=True),
+)
+```
+
+The MLE time budget covers both sectors of each shot. If either solve
+times out without a certified optimum, selection rejects the shot.
+With MWPF, `require_exact=False` also accepts certified lower bounds
+meeting the inclusive threshold. A verified tie passes a threshold of
+zero. Inconclusive rows always fail. See
+[confidence and logical sectors](simulation.md#confidence-and-logical-sectors)
+for raw cost intervals and offline threshold scans.
+
 ### Read the trade-off
 
 | Policy | Accepted / attempted | Errors / scored | Conditional logical error rate | Qubit-ticks per acceptance |

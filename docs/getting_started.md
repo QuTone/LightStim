@@ -32,7 +32,7 @@ outcomes at millions of shots per second and produce detector error models for d
 - **Pluggable QEC codes**: Rotated Surface Code, Unrotated Surface Code, Toric Code, Repetition Code, BB codes, PQRM code, Kasai codes
 - **Protocol library**: Memory, Transversal CNOT, Lattice Surgery, GHZ, State Injection, Distillation, CrossLS
 - **Standardized noise injection**: Code-capacity, phenomenological, circuit-level, biased noise models, and configurable noise models
-- **Unified decoder backend**: PyMatching, BP+OSD (CPU/GPU), MWPF, Relay-BP, Tesseract, and plain BP decoders, plus multi-level decoder chains
+- **Decoding** with PyMatching, MLE-ILP, LDPC 3, MWPF and other solvers, with optional confidence scores and fallback chains
 
 ### Architecture
 
@@ -72,10 +72,15 @@ Choose only the extras you need. Platform support varies by dependency.
 | Purpose | Install in the active environment |
 | --- | --- |
 | Physical T sampling with Clifft 0.15.0 on Python 3.12 | `python -m pip install "lightstim[clifft]==1.0.0"` |
+| Sinter export and `sinter.collect` from this checkout | `python -m pip install -e ".[sinter]"` |
 | Additional CPU decoders | `python -m pip install "lightstim[decoders]==1.0.0"` |
 | Plotting helpers | `python -m pip install "lightstim[plot]==1.0.0"` |
 | Jupyter notebooks and development tools | `python -m pip install "lightstim[dev]==1.0.0"` |
 | NVIDIA GPU decoder on compatible CUDA 12.x systems | `python -m pip install "lightstim[gpu]==1.0.0"` |
+
+The core package supports sampling, PyMatching, MLE-ILP and complementary
+gap selection without Sinter. The `decoders` and `dev` extras include Sinter.
+Use the `sinter` extra if you only need Sinter integration alongside the core.
 
 On Python 3.11, the `clifft` extra skips the runtime. To run the optional
 example, use a separate Python 3.12 environment with `clifft==0.15.0` and
@@ -175,7 +180,12 @@ x86-64 with Stim 1.16.0 and PyMatching 2.4.0, one run gave 786 errors in
 10,000 attempts. Counts can vary across environments. The Wilson interval
 describes sampling uncertainty under the simulated model.
 
-Try the [evaluation tutorial](api/evaluation.md) next. It compares this
+Open [Combine decoders, confidence and postselection](../tutorials/how-to-combine-decoders.ipynb)
+to replay this memory experiment in Jupyter. It shows which detector data
+can enter a live decision and how to retry unresolved shots. Follow the
+[notebook setup](../tutorials/README.md) to run the examples from this checkout.
+
+The [evaluation tutorial](api/evaluation.md) covers the physical cost. It compares this
 baseline with a policy that rejects shots before final readout and follows
 a second protocol through physical T sampling and state fidelity.
 
@@ -248,6 +258,8 @@ observed flip. A run with no scored shots has an undefined rate.
 | Build a circuit for a custom protocol | [`skills/builder-tracker-api/`](../skills/builder-tracker-api/SKILL.md) |
 | Design a new lattice surgery coupler | [`skills/logical-coupler-design/`](../skills/logical-coupler-design/SKILL.md) |
 | Run a simulation and get LER | [`skills/simulate-decode/`](../skills/simulate-decode/SKILL.md) |
+| Combine a gap rule with a decoder chain | [Composition notebook](../tutorials/how-to-combine-decoders.ipynb) |
+| Implement a recovery stage or a sector solver | [Plugin notebook](../tutorials/how-to-add-new-decoders.ipynb) |
 | Configure noise models | [`skills/custom-noise/`](../skills/custom-noise/SKILL.md) |
 | Add a new QEC code | [`skills/extend-new-code/`](../skills/extend-new-code/SKILL.md) |
 | Write or update a protocol notebook | [`skills/notebook-workflow/`](../skills/notebook-workflow/SKILL.md) |

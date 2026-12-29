@@ -1,5 +1,6 @@
 """MWPF (Minimum-Weight Parity Factor) decoder for QEC, via mwpf package."""
 
+from ...complementary_gap._mwpf import MwpfSectorSolver
 from ..registry import register_decoder
 
 _MWPF_IMPORT_ERROR = None
@@ -30,4 +31,4 @@ def _create_mwpf_decoder(**kwargs):
 
 
 if _MWPF_AVAILABLE:
-    register_decoder("mwpf", SinterMWPFDecoder, aliases=[])
+    register_decoder("mwpf", SinterMWPFDecoder, sector_solver=MwpfSectorSolver)

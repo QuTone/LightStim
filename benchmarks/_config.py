@@ -72,15 +72,27 @@ def benchmark_noise(p, model="circuit_level", custom_params=None, **overrides):
 
 def benchmark_decoder(name, backend=None, *, mle_time_limit=0.0,
                       on_decode_failure="error", use_presets=True,
-                      osd_order=10, max_iterations=1000, ms_scaling_factor=0):
+                      osd_order=10, max_iterations=1000, ms_scaling_factor=None, legacy=False):
     name, backend = normalize_decoder(name, backend)
     params = {}
     if name in ("bposd", "nv-qldpc-decoder") and use_presets:
+        if ms_scaling_factor is None:
+            ms_scaling_factor = 0.875 if backend == "cpu" and not legacy else 0
         params = dict(max_iterations=max_iterations, osd_order=osd_order,
                       bp_method="min_sum", ms_scaling_factor=ms_scaling_factor,
                       osd_method="osd_cs")
         if backend == "gpu":
             params["use_osd"] = True
+        elif backend == "cpu" and not legacy:
+            params["precision"] = "f64"
+    elif name in ("ldpc-bp", "bposd") and backend == "cpu" and not legacy:
+        # Even without a benchmark preset (state injection), these are the
+        # native adapter's defaults. LDPC 2 used a different normalization.
+        params.update(min_sum_normalization=0.875, precision="f64")
+    elif name == "relay-bp" and backend == "cpu" and not legacy:
+        # The native adapter reports convergence and accepts its own RNG seed.
+        # Old prediction-only Sinter runs had no decoder seed in their key.
+        params["seed"] = 0
     elif name == "mwpf" and use_presets:
         params["cluster_node_limit"] = 50
     elif name == "mle-ilp":

@@ -6,6 +6,9 @@
 sample → post-select → decode → stats pipeline. The optional `ClifftSampler`
 below also accepts Clifford+T circuit text for standalone sampling.
 
+For an executable introduction, [combine a gap rule with a decoder chain](../../tutorials/how-to-combine-decoders.ipynb)
+or [implement a native plugin](../../tutorials/how-to-add-new-decoders.ipynb).
+
 ---
 
 ## `SimulationPipeline`
@@ -31,6 +34,7 @@ pipeline = SimulationPipeline(
     # None follows raw detector and observable tags. [] disables that filter.
     post_select_detector_indices=None,              # List[int] — raw detector indices
     post_select_observable_indices=None,            # List[int] — raw observable indices
+    soft_postselection=None,                        # Optional GapRejection before recovery
     post_select_corrected_observable_indices=None,  # List[int] — after decoding correction
     
     # ── Logical observable targeting ─────────────────────────────────────────
@@ -40,8 +44,17 @@ pipeline = SimulationPipeline(
     print_progress=True,
 )
 
-stats: SimulationStats = pipeline.run(circuit)
+if __name__ == "__main__":
+    stats: SimulationStats = pipeline.run(circuit)
 ```
+
+With `num_workers > 1`, the pipeline uses a local `spawn` context so each
+worker starts with its own native thread pools. Put calls to `run` and
+`run_batch` under the main guard in scripts. Decoder classes and parameters
+must be picklable. Define custom decoders at module scope in an importable
+file. Runtime registrations, including those used by chain stages, are
+forwarded to workers. Use `num_workers=1` for a decoder defined inside a
+function or an interactive session without an importable main module.
 
 ### Enumerate physical faults
 
@@ -233,7 +246,8 @@ pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("pymatching"),
     num_workers=2,
 )
-stats = pipeline.run(clifford_circuit)
+if __name__ == "__main__":
+    stats = pipeline.run(clifford_circuit)
 ```
 
 Samples follow the same model across worker counts. Work scheduling can change
@@ -248,6 +262,7 @@ use the standalone sampler below.
 |---|---|---|
 | `post_select_detector_indices` | Shots with any detection event at raw index *i* | State injection ancilla |
 | `post_select_observable_indices` | Shots with a raw (pre-decode) observable flip | Rarely used |
+| `soft_postselection` | Shots with invalid or insufficient confidence under a `GapRejection` rule | [Combine a gap with recovery](#combining-selection-and-recovery) |
 | `post_select_corrected_observable_indices` | Shots where decoder-corrected observable is 1 | Magic state distillation — post-select on output qubits |
 
 The two raw filters are independent. For each, `None` follows that kind of
@@ -351,36 +366,289 @@ from lightstim.simulation.decoder_backend import DecoderConfig
 config = DecoderConfig(
     name="pymatching",    # Decoder name — see table below
     backend="cpu",        # "cpu" | "gpu" | "fpga"
-    params={},            # Decoder-specific kwargs (e.g. {"max_bp_iters": 100})
+    params={},            # For ldpc-bp, try {"max_iterations": 100}
 )
 ```
+
+### Combining selection and recovery
+
+Choose a solver for the **acceptance decision** independently of the decoder
+for **logical recovery**. Start with an `Evaluation` named `selected` as in
+[the live memory example](evaluation.md#restrict-the-inputs-to-acceptance).
+The first two objects determine which shots reach the decoder. Changing the
+recovery configuration leaves that decision intact.
+
+```python
+from lightstim.evaluation import ComplementaryGap, GapRejection
+from lightstim.simulation.decoder_backend import DecoderConfig
+
+metric = ComplementaryGap(
+    decoder="mle-ilp", observable=0,
+    detector_indices=selected.available_detector_indices,
+)
+rule = GapRejection(2, gap=metric, require_exact=True)
+recovery = DecoderConfig("pymatching")
+assert selected.verify_causality(soft_postselection=rule).status == "ok"
+
+report = selected.run(
+    shots=128, seed=817, batch_size=128,
+    soft_postselection=rule, decoder=recovery,
+)
+print(report.metrics)
+```
+
+With LDPC 3 installed, replace just `recovery` and repeat the run.
+
+```python
+recovery = DecoderConfig.chain([
+    DecoderConfig("ldpc-bp", params={"max_iterations": 1}),
+    DecoderConfig("bplsd", on_decode_failure="error"),
+])
+```
+
+| Goal | Where to configure it |
+|---|---|
+| Keep only shots with a sufficient gap | `soft_postselection=rule` in `Evaluation.run` or `SimulationPipeline` |
+| Inspect confidence for every decoded row | `confidence=metric` in `compile_decoder` |
+| Retry a failed prediction | `DecoderConfig.chain` with explicit convergence flags before the last stage |
+| Score or discard unresolved rows | `on_decode_failure` on the last decoder configuration |
+
+The [composition notebook](../../tutorials/how-to-combine-decoders.ipynb)
+checks these choices against the same sampled rows. It also shows how
+to inspect `stage_attempts` and export recovery alone to Sinter.
+
+### Compiling a decoder outside the pipeline
+
+Use the same API for a LightStim plugin and a Sinter decoder. A context
+holds the original circuit and builds the DEM and sparse matrices on demand.
+Each stage can use the full model or request `context.graphlike`. When you
+pass `DecoderContext(dem=model)` the supplied model is authoritative. Supply
+a decomposed DEM for a decoder that requires one.
+
+```python
+from lightstim.simulation.decoder_backend import (
+    DecoderContext, as_sinter_decoder, compile_decoder, get_decoder,
+)
+
+context = DecoderContext(circuit)
+model = compile_decoder(get_decoder("pymatching"), context)
+det, obs = circuit.compile_detector_sampler(seed=7).sample(256, separate_observables=True)
+result = model.decode_batch(det)
+failed = (result.predictions != obs).any(axis=1)
+```
+
+Native plugins implement `compile(context)` and return a solver with
+`decode_batch(syndromes) -> DecodeResult`. Input and predictions are unpacked
+binary arrays, one row per shot, with all detector or observable columns in
+their original order. A solver sees only detector data. The pipeline applies
+selection, failure policy and logical scoring separately. A result may also
+contain corrections, iteration counts and per-stage attempt counts.
+
+### Sinter interoperability
+
+For `sinter.collect`, `as_sinter_decoder` and Sinter's file interface,
+run `python -m pip install -e ".[sinter]"` in a development checkout.
+For a built distribution, install the wheel with the `[sinter]` extra.
+The `decoders` and `dev` extras include this dependency. MWPF and Tesseract
+use upstream Sinter adapters. PyMatching, MLE-ILP and the native LDPC 3
+and Relay-BP paths work without Sinter when their own libraries are present.
+
+The registry accepts Sinter implementations of `compile_decoder_for_dem`.
+`compile_decoder` handles the little-endian conversion. Use
+`as_sinter_decoder(native_decoder)` to export a native plugin for
+`sinter.collect`. Pass `circuit=` to include reference circuit structure.
+Sinter's packed output contains predictions only. Run the LightStim pipeline
+when you need `on_decode_failure`, live acceptance or gap rejection.
+
+### Confidence and logical sectors
+
+A sector solver minimizes the model cost twice for each detector row, once
+with the chosen logical bit fixed to 0 and once with it fixed to 1. The
+complementary gap measures how strongly the lower-cost sector wins. Its unit
+is the natural logarithm of the odds. It compares individual minimum-cost
+explanations and does not sum the probabilities in each logical class.
+
+| Name | Cost model | Meaning of a reported gap |
+|---|---|---|
+| `pymatching` or `mwpm` | Independent graphlike components | Exact for the discretized matching graph, rounded to nine decimal places |
+| `mwpf` | Correlated hyperedges | Exact or a certified lower bound within solver precision |
+| `mle-ilp`, `mle` or `ilp` | Correlated hyperedges with one extra parity constraint | Exact minimum under the compiled model when both solves finish |
+
+```python
+import numpy as np
+import stim
+
+from lightstim.evaluation import ComplementaryGap, GapRejection
+from lightstim.simulation.complementary_gap import compute_gap
+from lightstim.simulation.decoder_backend import (
+    DecoderContext, compile_decoder, get_decoder, list_sector_solvers,
+)
+
+dem = stim.DetectorErrorModel("error(0.2) D0 L0\nerror(0.1) D0")
+context = DecoderContext(dem=dem)
+rows = np.array([[0], [1]], dtype=np.uint8)
+assert "mle-ilp" in list_sector_solvers()
+metric = ComplementaryGap(observable=0, decoder="mle-ilp")
+
+# Inspect both sectors and try multiple thresholds without solving again.
+costs = metric.compile(context).solve_sectors(rows)
+info = compute_gap(costs)
+np.testing.assert_allclose(info.gap, np.log([36, 9 / 4]))
+assert info.preferred_sector.tolist() == [0, 1]
+assert GapRejection(2, gap=metric).keep(info).tolist() == [True, False]
+
+# Alternatively request scores alongside an independent recovery.
+decoder = compile_decoder(get_decoder("mwpm"), context, confidence=metric)
+result = decoder.decode_batch(rows)
+np.testing.assert_allclose(result.confidence.values, info.gap)
+```
+
+Omit `confidence` to skip the extra solves. A score in `DecodeResult`
+never filters rows or changes recovery. Use
+[soft postselection](evaluation.md#choosing-a-gap-solver) to decide which
+shots to keep **before** recovery. Both interfaces accept the original,
+unpacked detector order. Only the projected columns go to the sector solver.
+
+`SectorResult.lower`, `upper`, `feasible` and `exact` have shape
+`(shots, 2)`. A false feasibility flag means no verified interval is
+available. For intervals `[L0, U0]` and `[L1, U1]`, the guaranteed
+separation is `max(0, L1 - U0, L0 - U1)`. Overlapping or touching inexact
+intervals do not identify a winner. A missing sector also invalidates the
+gap. An exact tie is valid, has gap zero and favors sector 0. Always check
+`valid` before interpreting `preferred_sector`.
+
+With `mle-ilp`, both sectors share the per-shot `time_limit` including
+LP, redundant checks and MILP fallback. The default of zero permits
+unlimited time. If either optimum is unavailable, the gap is invalid even
+at threshold zero. Unlimited solves reuse identical projected rows within
+a batch. The sector solver complements projected priors above one half and
+restores the original cost offset. A non-default `max_prior` caps residual
+priors. The ordinary MLE decoder retains its original prior checks.
+
+#### Registering a sector solver
+
+Pass `sector_solver=YourSectorSolver` to `register_decoder`. Its factory
+receives `(context, config)`. The projected context has only a DEM, with
+visible detectors renumbered in the requested order and the target mapped
+to `L0`. Hidden outcomes remain unknown. Logical-only errors survive.
+Declare `decompose_errors = True` on the factory for graphlike components.
+By default each fault remains a joint event. The solver implements
+`solve_sectors(rows) -> SectorResult`. Use `SectorResult.from_costs`
+for exact costs and `+inf` for unavailable sectors. Register the factory
+at module scope for multiple workers. Aliases share its capabilities.
+The [plugin notebook](../../tutorials/how-to-add-new-decoders.ipynb)
+builds a two-fault solver and checks its costs against an analytic answer.
+
+A different confidence metric can implement the `Confidence` protocol in
+`lightstim.simulation.confidence`. Its `compile(context)` method returns
+an object with `compute(detectors)` that produces one score (`values`) and
+boolean `valid` and `exact` flags per shot. Live selection continues to
+use the audited `GapRejection` interface.
 
 ### Available decoders
 
 | `name` | Backend | Notes |
 |---|---|---|
 | `"pymatching"` | cpu | MWPM. Always available. Use `decompose_errors=True` internally. |
-| `"bposd"` | cpu | BP+OSD via `stimbposd`. Good for LDPC. |
-| `"mwpf"` | cpu | Minimum-Weight Parity Factor. Handles hyperedges natively. Required for PQRM/CrossLS. |
+| `"bposd"` | cpu | BP+OSD via `ldpc.BpOsdDecoder`. Alias `bp_osd`. |
+| `"bplsd"` | cpu | BP with localized statistics decoding via `ldpc.BpLsdDecoder`. Alias `bp_lsd`. |
+| `"vibe"` | cpu | Ensemble decoding via `ldpc.Vibe`, with automatic sector selection. |
+| `"mwpf"` | cpu | Minimum-Weight Parity Factor. Handles hyperedges natively, including PQRM and CrossLS. |
+| `"mle-ilp"` | cpu | Exact most-likely-error reference using SciPy. Aliases `mle` and `ilp`. |
 | `"nv-qldpc-decoder"` | gpu | GPU BP+OSD via `cudaq_qec`. Use large `batch_size` (≥50 000). |
-| `"ldpc-bp"` | cpu | Plain BP (no OSD) via `ldpc.BpDecoder`. High LER floor alone; pair with `"bposd"` or chain into `"relay-bp"` for competitive accuracy on QLDPC codes. |
-| `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Handles DEM hyperedges natively (no `decompose_errors`). |
+| `"ldpc-bp"` | cpu | Plain BP via `ldpc.BpDecoder`. Aliases `bp` and `ldpc_bp`. |
+| `"relay-bp"` | cpu | Relay-BP via `relay_bp`. Reports per-shot convergence. |
 | `"tesseract"` | cpu | Beam-search MLE via `tesseract_decoder`. Lazy import — a mismatched prebuilt wheel only affects this decoder. |
-| `"ionq-beam-search"` | cpu | Optional IonQ BP-guided beam search; [installation, configuration, and reference](../decoder/ionq_beam_search.md). |
+| `"ionq-beam-search"` | cpu | The pinned IonQ extension needs a [separate LDPC 2 environment](../decoder/ionq_beam_search.md#install-the-upstream-extension). |
 | `"chain"` | cpu | Multi-level escalation over other registered decoders (see below). |
+
+### Migrating CPU decoders to LDPC 3
+
+Use a fresh Python 3.11+ environment and `python -m pip install -e '.[decoders]'`
+from the checkout. The extra now requests `ldpc>=3,<4` and `relay-bp>=0.3`.
+The CPU adapters call native batch APIs directly. The old `stimbposd` and
+`relay-bp[stim]` integrations can pull in LDPC 2 code. Keep the old environment
+if you need to reproduce earlier experiments. CUDA-Q still handles GPU BP+OSD.
+
+| Existing CPU option | LDPC 3 option and behavior |
+|---|---|
+| `max_iter` or `max_bp_iters` | `max_iterations`. A zero in either legacy option uses the matrix width. Native `max_iterations=0` skips BP. |
+| `bp_method="min_sum"` or `"minimum_sum"` | `check_update="MinSum"` |
+| `bp_method="product_sum"` or `"sum_product"` | `check_update="ProductSum"`, defaulting to `precision="f64"` |
+| `schedule="serial"` or `"parallel"` | `SerialVerticalBitwise` or `SingleScanFlooding` |
+| `ms_scaling_factor` | `min_sum_normalization`. A positive value sets a fixed factor. A legacy zero warns and selects `0.875`. |
+| `omp_thread_count` | `num_threads`, default `1` per LightStim worker |
+
+The former zero selected dynamic scaling in LDPC 2. **Fixed scaling changes
+decoding behavior.** Retune against the same shots and record the dependency
+version and parameters before comparing error rates. Use one spelling per
+option. Plain BP and CPU BP+OSD retain double precision (`precision="f64"`).
+Set `precision="f32"` to opt into single precision. Plain BP defaults
+to 100 iterations and a serial schedule. CPU BP+OSD defaults to 1000
+iterations and `llr_history="final"`. The precision, iteration limits and
+min-sum normalization (`0.875`) carry over to windows and sector passing.
+
+| CPU BP+OSD mode | Default schedule | OSD repair |
+|---|---|---|
+| Full matrix | `SingleScanFlooding` | `OSD_CS`, order 10 |
+| Sliding window | `SingleScanFlooding` | `OSD_0` |
+| Sector passing, with or without a window | `SerialHorizontalCheckwise` | Managed by LDPC |
+
+LDPC 3 sector passing partitions the decoding problem internally. The
+two logical hypotheses used for a complementary gap are a separate feature.
+Call `list_sector_solvers()` for solvers that can compute those costs.
+
+A `partition` selects `method="sector_passing"` for BP, BP+OSD and BP+LSD.
+For sector passing, omit whole-matrix options such as `check_update`,
+`osd_order` and `osd_method`. BP+LSD and Vibe use upstream algorithm defaults.
+
+```python
+from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+
+pipeline = SimulationPipeline(
+    decoder_config=[
+        DecoderConfig("ldpc-bp", params={"max_iterations": 10}),
+        DecoderConfig("bplsd", on_decode_failure="error"),
+    ],
+    num_workers=1,
+)
+```
+
+The LDPC 3 and Relay-BP adapters keep each `^`-separated Stim fault correlated
+by default. `context.correlated` caches this representation alongside the
+original task DEM. Set `decomposed_hyperedges=True` for Relay-BP if you need
+independent graph edges. When Vibe receives a circuit it can use the gates to
+identify X and Z checks. With Sinter, use
+`as_sinter_decoder(get_decoder("vibe"), circuit=circuit)` for that structure.
+An explicit task DEM always supplies the noise. A DEM alone may lead to a
+different automatic partition.
+
+To try sliding-window decoding on a circuit with time coordinates, pass
+`params={"window": 3, "commit": 1}`. For a segmented Sinter task the adapter
+reads detector rounds from the third DEM coordinate. You can supply
+`detector_rounds` explicitly when the circuit uses a different convention.
+For Vibe windows on a DEM without a sector split, also set `method="full"`.
+
+For matrix and sliding-window decoding, a fault with `p > 0.5` contributes
+a fixed detector and logical flip plus a residual fault of probability `1 - p`.
+Sector decoders handle these probabilities directly.
 
 ### Multi-level decoder chain (hierarchical decoding)
 
 Escalate non-converged shots from a fast decoder to a slower/more accurate
 one — e.g. plain BP → relay-BP → MLE — via the `"chain"` decoder. Stage
 *k+1* only re-decodes the shots stage *k* flagged as failed.
+Only the final stage can omit convergence information. A decoder that
+returns `converged=None` in an intermediate stage raises an error. An
+explicit all-true mask means every prediction was resolved. Convergence
+says nothing about whether a logical prediction was correct.
 
 ```python
 # Shorthand: a plain list of DecoderConfigs becomes a chain.
 # The *last* config's on_decode_failure is the chain-level policy.
 pipeline = SimulationPipeline(decoder_config=[
-    DecoderConfig("ldpc-bp", params={"max_iter": 200}),
-    DecoderConfig("relay-bp", params={"num_sets": 300}, on_decode_failure="error"),
+    DecoderConfig("ldpc-bp"),
+    DecoderConfig("relay-bp", on_decode_failure="error"),
 ])
 
 # Equivalent explicit form.
@@ -505,6 +773,9 @@ stats = pipeline.run(circuit)
 
 ### GPU decoding
 
+CUDA-Q receives unpacked batches directly through `compile(context)`.
+The Sinter adapter handles bit packing for `compile_decoder_for_dem`.
+
 ```python
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("nv-qldpc-decoder", backend="gpu"),
@@ -512,8 +783,7 @@ pipeline = SimulationPipeline(
     num_workers=1,        # GPU decoder uses one process
     max_errors=200,
 )
-# Always use venv/bin/python — system Python lacks cudaq_qec.
-# Check nvidia-smi before launching.
+# Use a Python environment with cudaq_qec and check nvidia-smi before launching.
 ```
 
 ---
@@ -562,9 +832,15 @@ with explicit `TICK` boundaries to avoid a large expansion.
 
 ## MWPF Decoder Configuration
 
-MWPF (Minimum-Weight Parity Factor, arXiv:2508.04969) handles hyperedges natively —
-required for fold-transversal gates, transversal CNOT, TG distillation, CrossLS, and
-color codes. Surface code / LS circuits without hyperedges should use `pymatching`.
+MWPF (Minimum-Weight Parity Factor, arXiv:2508.04969) handles hyperedges
+natively. It is one option for circuits with fold-transversal gates,
+transversal CNOT, TG distillation, CrossLS or color codes. For graphlike
+surface-code memory, start with `pymatching`.
+
+> **LDPC 3 compatibility** — Keep `bp=False` (the default) with MWPF 0.2.19.
+> Its optional BP preprocessor (`bp=True`) imports `ldpc.ckt_noise` from
+> LDPC 2 and fails during compilation with LDPC 3. Regular MWPF decoding
+> works with LDPC 3 installed.
 
 ### Key parameter: `cluster_node_limit` (c)
 
@@ -582,8 +858,8 @@ Controls the maximum number of dual variables per cluster. The most important tu
 |------|-----|-------------------|-------|
 | Rotated/Unrotated Surface Code | 50 | No | PyMatching faster for no-hyperedge circuits |
 | Toric Code | 50 | No | Same as surface |
-| Color Code (6-6-6) | **200** | No | Hyperedges essential — MWPF outperforms PyMatching significantly |
-| BB Code (qLDPC) | **200** | Optional | BP pre-processing can further improve accuracy |
+| Color Code (6-6-6) | **200** | No | Preserve correlated hyperedges |
+| BB Code (qLDPC) | **200** | No | Use standard MWPF with LDPC 3 |
 
 ### Configuration examples
 
@@ -596,16 +872,6 @@ config = DecoderConfig(name="mwpf")
 # Color code or BB code — larger clusters
 config = DecoderConfig(name="mwpf", params={"cluster_node_limit": 200})
 
-# qLDPC with BP pre-processing (requires ldpc package)
-config = DecoderConfig(name="mwpf", params={
-    "cluster_node_limit": 200,
-    "bp": True,
-    "max_iter": 100,
-    "bp_method": "ms",            # min-sum
-    "ms_scaling_factor": 0.625,
-    "bp_weight_mix_ratio": 1.0,
-})
-
 # Fast mode (Hypergraph Union-Find — lowest accuracy, fastest)
 config = DecoderConfig(name="mwpf", params={
     "decoder_type": "SolverSerialUnionFind",
@@ -613,9 +879,10 @@ config = DecoderConfig(name="mwpf", params={
 })
 ```
 
-**Critical**: always use `decompose_errors=False` with MWPF (LightStim's pipeline does
-this by default). `decompose_errors=True` destroys hyperedge information and degrades
-MWPF to MWPM-equivalent performance.
+Use the undecomposed detector error model for MWPF recovery so the solver
+sees joint faults. LightStim requests this by default. When supplying a DEM
+directly, preserve the hyperedges in that model.
 
 **Version requirement**: `mwpf >= 0.2.8`. Import via
-`from mwpf import SinterMWPFDecoder` rather than sinter's built-in decoder name.
+`from mwpf import SinterMWPFDecoder`. Install `lightstim[decoders]` for the
+complete CPU decoder set, or `lightstim[sinter]` and `mwpf[stim]` for MWPF.
