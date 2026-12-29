@@ -64,6 +64,21 @@ def test_mismatched_and_ambiguous_targets_fail_before_encoding():
         assert len(builder.circuit) == 0
 
 
+def test_global_view_rejected_as_template_for_a_second_block():
+    system = QECSystem()
+    template = PQRMPatch(rx=1, rz=2, m=4)
+    first = system.add_patch(template, name="first")
+    second = system.add_patch(first, name="second", offset=(20, 0))
+    builder = _builder(system)
+    ops = PQRMLogicalOpSet()
+    for patch in (second, system.patches["second"][0]):
+        with pytest.raises(ValueError, match="local PQRM template"):
+            ops.hypercube_encode(builder, patch, "X")
+        with pytest.raises(ValueError, match="local PQRM template"):
+            ops.transversal_s(builder, patch)
+    assert len(builder.circuit) == 0
+
+
 def test_a_stale_view_cannot_initialize_reassigned_sites():
     system = QECSystem()
     template = PQRMPatch(rx=1, rz=2, m=4)

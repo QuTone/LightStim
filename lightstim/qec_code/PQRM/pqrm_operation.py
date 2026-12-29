@@ -44,6 +44,10 @@ def _data_map(builder, patch, patch_name):
     mapping = system.local_to_global_map[name]
     if not isinstance(local, PQRMPatch) or not local.data_indices.issubset(mapping):
         raise ValueError("Expected a registered PQRM patch with a complete data mapping")
+    # If a global view was passed back into add_patch, the stored keys
+    # are already remapped. Their binary weights are not vertex labels.
+    if getattr(local, "_local_to_global_map", None) is not None:
+        raise ValueError("Register each block from a local PQRM template, not a global patch view")
     data = {i: mapping[i] for i in local.data_indices}
     view = getattr(patch, "_local_to_global_map", None)
     expected = local.data_indices if view is None else set(data.values())
