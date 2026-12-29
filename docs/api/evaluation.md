@@ -141,6 +141,64 @@ Negate the Y product for logical Y. Even with perfect gates a magic state
 can give a negative measurement. The notebook estimates the corrected
 means and uses a simulation-only expectation probe to count axis flips.
 
+### Measure logical target errors in the three T examples
+
+Use the single-block output of any of the experiments above. Keep the
+physical experiment and the target direction explicit. This example
+measures the original cultivation schedule. Compare its fully postselected
+result with the [true-T benchmark](https://arxiv.org/html/2609.18922v1#S1.E4).
+At this noise strength the conditional error is about nine in ten million.
+The small example below can easily observe zero errors.
+
+```python
+from lightstim.noise.config import NoiseConfig
+from lightstim.protocols.color_code_cultivation import ColorCodeCultivationExperiment
+from lightstim.protocols.magic_state import evaluate_magic_state
+
+p = 0.001
+result = evaluate_magic_state(
+    ColorCodeCultivationExperiment(), target="T_DAG",
+    noise=NoiseConfig(p_1q=p, p_2q=p, p_reset=p, p_meas=p, p_idle=p),
+    shots=5_000_000, seed=711201, batch_size=262144,
+)
+print(result.in_code_errors, result.in_code, result.in_code_error_rate, result.in_code_interval())
+print(result.accepted, result.logical_errors, result.logical_error_rate, result.ler_interval())
+```
+
+In cultivation and Steane, one- and two-qubit gates receive depolarizing
+noise, including the physical phases. Reset and readout can flip. Only
+cultivation supports idle noise here. For Steane use `NoiseConfig(p_meas=0.01)`
+to isolate the seven measurements in the
+[Clifft tutorial](https://github.com/unitaryfoundation/clifft/blob/v0.15.0/docs/guide/t-gate-teleportation.md#comparing-failure-rates-under-independent-readout-noise).
+In that model a wrong decision fails the target projection with probability
+one half. If `p_1q` is set, it affects both branches of the Steane correction
+slot. Classical control is ideal. For PQRM only `p_1q` on the phase layer
+is supported. These examples do not support custom channels.
+
+1. **Live acceptance A.** Cultivation requires both groups of checks to
+   pass. Steane uses its three checks for feedback. PQRM retains every
+   output. In the latter two examples acceptance is one by construction.
+2. **Ideal terminal checks C.** A separate diagnostic copy uses an ancilla
+   to measure every output stabilizer. `in_code` counts A and C together.
+   These later outcomes cannot affect A or the live feed-forward.
+3. **Ideal final recovery.** Correct X and Z independently using the
+   lightest data-qubit pattern consistent with each terminal syndrome.
+   Break ties lexicographically in data order. This fixed recovery ignores
+   earlier syndrome history.
+4. **Binary measurement.** Undo the requested logical phase and measure
+   logical X. A negative result is an error. `logical_error_rate` divides
+   the recovered errors by `accepted`. `in_code_error_rate` uses only the
+   subset with silent terminal checks, on which recovery is the identity.
+   A missing denominator yields `None`. Zero observed errors give a finite
+   upper confidence bound. `ler_interval()` and `in_code_interval()` give
+   Wilson intervals using the respective denominators.
+
+The diagnostic consumes a copy of the live output. Its ideal gates and
+measurements are excluded from protocol cost. The first rate estimates
+one minus the fidelity of the recovered state with a pure target on the
+specified input. It depends on the preparation, noise and recovery. For
+Steane, `reference=True` remains a separate joint verification test.
+
 ### Check the ideal predictions
 
 - **Signs.** Logical Z is the parity of the first three data readouts,
