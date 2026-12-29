@@ -2,11 +2,15 @@
 
 ## 1.0.0
 
-This is the first LightStim release prepared for PyPI. The earlier
-`v0.1.0` and `v0.1.1` Git tags remain available. Once published, install
-the release with `python -m pip install "lightstim==1.0.0"`. Record the
-software version with your results and use [CITATION.cff](CITATION.cff)
-for the paper citation.
+Released on December 29, 2026. [LightStim 1.0.0](https://github.com/QuTone/LightStim/releases/tag/v1.0.0)
+is the first release on [PyPI](https://pypi.org/project/lightstim/1.0.0/).
+Install it with `python -m pip install "lightstim==1.0.0"`. The earlier
+`v0.1.0` and `v0.1.1` Git tags remain available. Record the software version
+with your results and use [CITATION.cff](CITATION.cff) for the paper citation.
+
+If you are comparing published results, check the [decoder and selection changes](#simulation-and-decoding),
+[Clifft seeding changes](#physical-t-experiments) and [migration checklist](#migrate-existing-experiments)
+before deciding which runs to repeat.
 
 ### What you can run
 
@@ -110,7 +114,7 @@ for the paper citation.
 ### Installation and compatibility
 
 - Python 3.11 or newer is required. The release wheel targets are CPython
-  3.11–3.13 on Linux x86-64 (`manylinux_2_28`). The source distribution
+  3.11–3.13 on Linux x86-64 (`manylinux_2_27` and `manylinux_2_28`). The source distribution
   supports a reference implementation when optional native kernels cannot
   be built. Other platforms depend on available build tools and dependencies.
 - The core package requires PyMatching 2.3.1 or newer. For physical T

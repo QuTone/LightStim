@@ -1,13 +1,21 @@
 # LightStim
 
-LightStim is a modular Quantum Error Correction (QEC) framework built on [Stim](https://github.com/quantumlib/Stim). It provides high-level abstractions for constructing fault-tolerant circuits with **automatic detector generation**, running simulation and decoding pipelines, and comparing logical error rates across codes and protocols.
+LightStim is a quantum error correction (QEC) framework built on [Stim](https://github.com/quantumlib/Stim). Build circuits with **automatic detector generation** or bring an annotated Stim circuit. Verify the protocol, simulate it with a decoder and compare logical errors and resource costs.
+
+## What's new in 1.0
+
+[LightStim 1.0.0](https://github.com/QuTone/LightStim/releases/tag/v1.0.0) is our first [PyPI release](https://pypi.org/project/lightstim/1.0.0/).
+
+- **Verification.** Check that live decisions use only available measurement records. Run dedicated checks for [logical intent](docs/api/evaluation.md#verify-the-delivered-state), [fault distance and fault tolerance](docs/api/evaluation.md#distinguish-a-decoding-failure-from-a-silent-logical-flip).
+- **Simulation and metrics.** Compare logical error rates, acceptance and qubit-ticks per accepted output. The [memory example](docs/api/evaluation.md#read-the-trade-off) shows how postselection can lower the error rate while raising the cost.
+- **Experimental physical T protocols.** Use Clifft to study [Steane T teleportation](notebooks/LogicalOps/steane_t_teleportation.ipynb), [PQRM transversal T](notebooks/LogicalOps/pqrm_transversal_t.ipynb) and [color-code cultivation before escape](notebooks/LogicalOps/color_code_cultivation.ipynb).
+
+Upgrading an experiment? Check the [migration notes](CHANGELOG.md) for the LDPC 3 transition and the cases where earlier results need to be rerun.
 
 ## Quick start
 
-LightStim 1.0.0 targets CPython 3.11–3.13 on Linux x86-64 with
-`manylinux_2_28` wheels. In a fresh environment, install the pinned version
-once it is available on PyPI. For a local build, use the path to the wheel
-in place of the package requirement.
+LightStim 1.0.0 provides Linux x86-64 wheels for CPython 3.11–3.13.
+Install it from PyPI in a fresh environment.
 
 ```bash
 python3.12 -m venv .venv
@@ -77,6 +85,7 @@ or `result.metrics.in_code_infidelity` after also requiring silent terminal chec
 ```text
 LightStim/
 ├── lightstim/                  # Main library package
+│   ├── analysis/               # Fault enumeration and logical failure analysis
 │   ├── config/                 # Experiment JSON schema, compiler and local runner
 │   ├── evaluation/             # Verification, postselection, metrics and logical targets
 │   ├── ir/                     # Core abstractions (QECPatch, QECSystem, CircuitBuilder, SyndromeTracker)
@@ -89,7 +98,7 @@ LightStim/
 │   └── plot/                   # Plotting helpers
 ├── server/                     # Optional FastAPI HTTP server (powers the web UI)
 ├── docs/
-│   ├── api/                    # Library API reference (ir.md, simulation.md)
+│   ├── api/                    # Evaluation, simulation, IR and atomic operations
 │   ├── getting_started.md      # Installation, quick start, QEC concepts
 │   └── vision.md               # Design philosophy and LightStim + AI workflow
 ├── skills/                     # Claude Code skill definitions
@@ -264,14 +273,14 @@ your own solver, follow [Add a decoder to LightStim](tutorials/how-to-add-new-de
 | BP+LSD CPU | `DecoderConfig('bplsd')` | LDPC 3, localized post-processing. |
 | Vibe | `DecoderConfig('vibe')` | LDPC 3 ensemble with automatic sector selection. |
 | MWPF | `DecoderConfig('mwpf')` | Hyperedges (CrossLS, PQRM, color code). |
-| Relay-BP | `DecoderConfig('relay-bp')` | LDPC / hyperedge circuits. Needs `.[decoders]`. |
-| Tesseract | `DecoderConfig('tesseract', params={'det_beam': 50})` | Beam-search MLE. Needs `.[decoders]`. |
+| Relay-BP | `DecoderConfig('relay-bp')` | LDPC / hyperedge circuits. Requires the `decoders` extra. |
+| Tesseract | `DecoderConfig('tesseract', params={'det_beam': 50})` | Beam-search MLE. Requires the `decoders` extra. |
 | Exact MLE | `DecoderConfig('mle-ilp')` | Exact reference decoder; unlimited by default. |
 | GPU BP+OSD | `DecoderConfig('nv-qldpc-decoder', backend='gpu')` | NVIDIA GPU. Large d or high p. |
 
-Install optional CPU decoders with `python -m pip install -e '.[decoders]'`.
+Install optional CPU decoders with `python -m pip install "lightstim[decoders]==1.0.0"`.
 For [Sinter interoperability](docs/api/simulation.md#sinter-interoperability)
-alone, use `python -m pip install -e '.[sinter]'`. Core simulations,
+alone, use `python -m pip install "lightstim[sinter]==1.0.0"`. Core simulations,
 PyMatching, MLE-ILP and gap selection work without Sinter.
 See [migrating CPU decoders to LDPC 3](docs/api/simulation.md#migrating-cpu-decoders-to-ldpc-3)
 before comparing with LDPC 2 results.
@@ -501,7 +510,7 @@ simulation parameters — the same way a collaborator who knows the codebase wou
 - [Atomic Operation Trace](docs/api/atomic_operations.md) — gate ownership, detector dependencies, detector slice exports and code structure
 - [Simulation](docs/api/simulation.md) — `SimulationPipeline`, `DecoderConfig`, `SimulationStats`, MWPF configuration
 - [Getting started](docs/getting_started.md) — installation, quick start, and QEC concepts
-- `docs/vision.md` — design philosophy, key abstractions, and the LightStim + AI workflow
+- [Design and architecture](docs/vision.md) covers the main abstractions and the LightStim + AI workflow.
 - `lightstim/simulation/README.md` — decoder backend architecture
 - `skills/` — task-oriented instructions for AI-assisted development
 

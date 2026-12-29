@@ -14,10 +14,13 @@
 
 ## 1. Introduction
 
-**LightStim** is a modular Quantum Error Correction (QEC) simulator built on top of
-[Stim](https://github.com/quantumlib/Stim), Google's fast stabilizer circuit simulator developed by Craig Gidney.
-LightStim provides a high-level framework for constructing, simulating, and analyzing QEC
-experiments while Stim handles the low-level circuit simulation.
+**LightStim** is a quantum error correction (QEC) framework built on
+[Stim](https://github.com/quantumlib/Stim), the stabilizer circuit simulator
+developed by Craig Gidney. Build a protocol or start with
+an annotated circuit, then use [Evaluation](api/evaluation.md) to verify
+the annotations, run a simulation and inspect the metrics. Stim handles
+Clifford sampling. The [experimental physical T examples](api/evaluation.md#measure-logical-target-errors-in-the-three-t-examples)
+use the optional Clifft runtime.
 
 ### What Stim provides
 
@@ -48,11 +51,10 @@ for geometry; grid maps are derived from it at runtime.
 
 ### Install the core package
 
-The release targets CPython 3.11–3.13 on Linux x86-64. The
-`manylinux_2_28_x86_64` wheels require glibc 2.28 or newer and include
-the native kernels. Start in an empty directory. Once 1.0.0 is on PyPI,
-use the following commands. To test a local wheel, replace the package
-requirement with its file path.
+[LightStim 1.0.0 on PyPI](https://pypi.org/project/lightstim/1.0.0/)
+includes Linux x86-64 wheels for CPython 3.11–3.13. The wheels contain
+the native kernels and carry both `manylinux_2_27` and `manylinux_2_28`
+tags. Start in an empty directory. The commands below use Python 3.12.
 
 ```bash
 python3.12 -m venv .venv
@@ -72,7 +74,7 @@ Choose only the extras you need. Platform support varies by dependency.
 | Purpose | Install in the active environment |
 | --- | --- |
 | Physical T sampling with Clifft 0.15.0 on Python 3.12 | `python -m pip install "lightstim[clifft]==1.0.0"` |
-| Sinter export and `sinter.collect` from this checkout | `python -m pip install -e ".[sinter]"` |
+| Sinter export and `sinter.collect` | `python -m pip install "lightstim[sinter]==1.0.0"` |
 | Additional CPU decoders | `python -m pip install "lightstim[decoders]==1.0.0"` |
 | Plotting helpers | `python -m pip install "lightstim[plot]==1.0.0"` |
 | Jupyter notebooks and development tools | `python -m pip install "lightstim[dev]==1.0.0"` |
