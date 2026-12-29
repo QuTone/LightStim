@@ -85,6 +85,62 @@ check treats M/MX/MY as retiring a data qubit until reset. A Pauli product
 measurement (even a single-factor MPP) can be a nondestructive projection.
 Declare only outputs that survive in the intended physical schedule.
 
+### Verify a physical T delivery
+
+Install `lightstim[clifft]` on Python 3.12+ or set `CLIFFT_PYTHON` to a
+separate Python with Clifft 0.15.0. A string passed as the prefix of
+`DeliveryContext` holds literal, noiseless Clifft instructions up to
+delivery. The verifier appends physical Pauli probes. It reads each
+expectation and the corresponding measurement record from the same
+trajectory, including any conditional gate already executed.
+
+```python
+from lightstim.evaluation import LogicalIntent, verify_logical_intent
+from lightstim.protocols.steane_t_teleportation import SteaneTTeleportationExperiment
+from lightstim.protocols.pqrm_transversal_t import PQRMTransversalTExperiment
+from lightstim.protocols.color_code_cultivation import ColorCodeCultivationExperiment
+
+for experiment, target in (
+    (SteaneTTeleportationExperiment(), "T"),
+    (PQRMTransversalTExperiment(), "T"),
+    (ColorCodeCultivationExperiment(), "T_DAG"),
+    (ColorCodeCultivationExperiment(gate="T"), "T"),
+):
+    delivery = experiment.build_delivery()
+    result = verify_logical_intent(delivery, LogicalIntent(target), shots=32, seed=19)
+    assert result.status == "consistent" and result.accepted == 32
+```
+
+The [Steane example](../../notebooks/LogicalOps/steane_t_teleportation.ipynb)
+compares parity and [decoded feed-forward](simulation.md#compile-a-feedback-table). The
+[PQRM example](../../notebooks/LogicalOps/pqrm_transversal_t.ipynb)
+uses an ideal hypercube encoder and a single transversal phase layer,
+without intermediate extraction rounds. Both use a fixed logical plus
+input by default. The [cultivation example](../../notebooks/LogicalOps/color_code_cultivation.ipynb)
+stops after the distance-three double-check, before escape. In the patch's
+positive X and Z convention, the original schedule delivers T†|+⟩. Select
+`gate="T"` to conjugate every physical T and T† gate and prepare T|+⟩.
+The logical axes stay fixed. Neither variant needs a pending correction.
+
+To inspect the tracked schedule use
+`experiment.build_proxy().diagram("detslice-with-ops-svg")`. The diagram
+uses tagged Clifford placeholders. Execute the physical program in
+`delivery.prefix` with Clifft for the actual protocol. A retained output
+can have zero terminal observables. Its state check is separate from
+`Evaluation.run()`, which counts failures on measured target observables.
+These noiseless trajectory checks apply to the declared inputs. They do
+not establish a fault distance, logical error rate or a general channel
+equivalence.
+
+For direct PQRM readout, call `experiment.build_readout("X", p=0.001)`
+and use a separate copy for `"Y"`. These Clifft programs apply independent
+depolarization of probability `p` after each physical phase. All 15 data
+qubits are then read out ideally. Each of the four check rows has weight
+eight. Flip the total parity for any nonzero syndrome to correct one bit.
+Negate the Y product for logical Y. Even with perfect gates a magic state
+can give a negative measurement. The notebook estimates the corrected
+means and uses a simulation-only expectation probe to count axis flips.
+
 ### Check the ideal predictions
 
 - **Signs.** Logical Z is the parity of the first three data readouts,

@@ -14,7 +14,46 @@ from lightstim.ir.operation import CSSLogicalOpSet
 from lightstim.ir.qec_patch import QECPatch
 from lightstim.ir.builder import CircuitBuilder
 
-from .pqrm_patch import int2bin, bin_wt
+from .pqrm_patch import PQRMPatch, int2bin, bin_wt
+
+
+def _data_map(builder, patch, patch_name):
+    """Return original hypercube labels mapped to circuit indices exactly once."""
+    system = builder.system
+    name = getattr(patch, "_registered_patch_name", None)
+    if name is not None and patch_name is not None and name != patch_name:
+        raise ValueError("patch_name does not match the registered PQRM patch")
+    if name is None:
+        name = patch_name
+
+    # add_patch retains a local copy and returns a global view. Only the
+    # original template lacks a name, and several blocks may share it.
+    if name is None:
+        if not system.patches:
+            return {i: i for i in patch.data_indices}
+        matches = [
+            key for key, (local, _) in system.patches.items()
+            if isinstance(local, PQRMPatch) and local.data_indices == patch.data_indices
+        ]
+        if len(matches) != 1:
+            raise ValueError("Pass patch_name or the global PQRM patch returned by add_patch()")
+        name = matches[0]
+    if name not in system.patches:
+        raise ValueError(f"Unknown PQRM patch_name {name!r}")
+    local = system.patches[name][0]
+    mapping = system.local_to_global_map[name]
+    if not isinstance(local, PQRMPatch) or not local.data_indices.issubset(mapping):
+        raise ValueError("Expected a registered PQRM patch with a complete data mapping")
+    data = {i: mapping[i] for i in local.data_indices}
+    view = getattr(patch, "_local_to_global_map", None)
+    expected = local.data_indices if view is None else set(data.values())
+    if (
+        patch.data_indices != expected
+        or (view is not None and view != mapping)
+        or any(system.index_to_owner_map.get(q) != name for q in data.values())
+    ):
+        raise ValueError("PQRM data qubits do not match the registered patch")
+    return data
 
 
 # -----------------------------------------------------------------------------
@@ -49,9 +88,9 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
 
         Args:
             builder: CircuitBuilder to append gates.
-            patch: PQRMPatch instance.
+            patch: Original PQRMPatch or global view returned by add_patch().
             target_state: "Z" for |0⟩, "X" for |+⟩, "Y" for |i⟩ (encode |+⟩ then S on all data).
-            patch_name: If patch is in a QECSystem, the patch name for local→global index mapping.
+            patch_name: Required when several registrations match a local template.
         """
         if target_state == "Y":
             self.hypercube_encode(builder, patch, "X", patch_name)
@@ -61,19 +100,8 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
         m = patch.m
         rx, rz = patch.rx, patch.rz
         N = 2 ** m
-        local_data = sorted(patch.data_indices)
-
-        # Resolve to circuit (global) indices
-        system = builder.system
-        if patch_name and hasattr(system, "local_to_global_map") and patch_name in system.local_to_global_map:
-            l2g = system.local_to_global_map[patch_name]
-            data_indices = [l2g[i] for i in local_data if i in l2g]
-        else:
-            l2g = None
-            data_indices = local_data
-
-        n = system.num_qubits
-        local_valid = set(local_data)
+        l2g = _data_map(builder, patch, patch_name)
+        local_data = sorted(l2g)
 
         # --- 1. Diagonal initialization (matches pqrm_code.py 234-268) ---
         X_state_indices: list = []
@@ -93,21 +121,9 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
                     X_state_indices.append(i)
 
         # Map to global indices and build init_dict
-        init_dict = {}
-        if l2g is not None:
-            for i in X_state_indices:
-                if i in l2g:
-                    init_dict[l2g[i]] = "X"
-            for i in Z_state_indices:
-                if i in l2g:
-                    init_dict[l2g[i]] = "Z"
-        else:
-            for i in X_state_indices:
-                init_dict[i] = "X"
-            for i in Z_state_indices:
-                init_dict[i] = "Z"
-
-        builder.initialize(init_dict=init_dict, n=n)
+        init_dict = {l2g[i]: "X" for i in X_state_indices}
+        init_dict.update({l2g[i]: "Z" for i in Z_state_indices})
+        builder.initialize(init_dict=init_dict, n=builder.system.num_qubits)
 
         # TICK after init (matches pqrm_code.py line 269)
         builder.circuit.append("TICK")
@@ -124,22 +140,11 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
                         continue
                     if j >= N:
                         continue
-                    if j not in local_valid:
+                    if j not in l2g:
                         continue
 
-                    if l2g is not None:
-                        gi, gj = l2g.get(i), l2g.get(j)
-                        if gi is None or gj is None:
-                            continue
-                        if target_state == "Z":
-                            cnot_targets.extend([gi, gj])
-                        else:
-                            cnot_targets.extend([gj, gi])
-                    else:
-                        if target_state == "Z":
-                            cnot_targets.extend([i, j])
-                        else:
-                            cnot_targets.extend([j, i])
+                    gi, gj = l2g[i], l2g[j]
+                    cnot_targets.extend([gi, gj] if target_state == "Z" else [gj, gi])
 
                 if cnot_targets:
                     cnot_layer = stim.Circuit()
@@ -184,13 +189,8 @@ class PQRMLogicalOpSet(CSSLogicalOpSet):
         patch_name: Optional[str] = None
     ) -> None:
         """Apply a single-qubit gate transversally on all data qubits."""
-        system = builder.system
-        local_data = sorted(patch.data_indices)
-        if patch_name and hasattr(system, "local_to_global_map") and patch_name in system.local_to_global_map:
-            l2g = system.local_to_global_map[patch_name]
-            data_indices = [l2g[i] for i in local_data if i in l2g]
-        else:
-            data_indices = local_data
+        l2g = _data_map(builder, patch, patch_name)
+        data_indices = [l2g[i] for i in sorted(l2g)]
         if data_indices:
             gate_circuit = stim.Circuit()
             gate_circuit.append(gate, data_indices)

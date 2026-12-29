@@ -2,9 +2,17 @@
 
 ## Unreleased
 
-- Export physical T and T_DAG gates for Clifft, verify a physical delivery
-  and compile a stateless decoder into a feedback table.
-
+- Declare T and T_DAG in a unitary block and export the physical program
+  with `CircuitBuilder.to_clifft_text()`. The tracker follows tagged
+  Clifford proxies. [Verify the delivered state](docs/api/evaluation.md#verify-a-physical-t-delivery)
+  in Steane T teleportation, transversal T on the 15-qubit PQRM code and
+  distance-three color-code cultivation up to the double-check. The PQRM
+  example isolates the phase layer with direct transversal X or Y readout.
+- [Compile a feedback table](docs/api/simulation.md#compile-a-feedback-table)
+  from a stateless decoder for a small, fixed decision model. The Steane
+  example applies the predicted flip to the raw measurement parity in Clifft.
+- Fix PQRM hypercube encoding and transversal phase operations on patches
+  whose global data indices differ from the original hypercube labels.
 - Sinter is optional for core simulation, MLE-ILP and PyMatching. Use
   `lightstim[sinter]` for Sinter export and file-based decoding.
   The `decoders` and `dev` extras continue to install Sinter.
