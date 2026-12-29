@@ -7,6 +7,7 @@ import stim
 
 from lightstim import Evaluation
 from lightstim.analysis.faults import FaultEnumerator, evaluate_fixed_circuit
+from lightstim.config.runner import sample_full_postselection
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
@@ -100,7 +101,7 @@ def test_diagonal_layer_preserves_steane_z_readout_checks():
 @pytest.mark.parametrize("invalid", [
     "T", "T 999", "T[noiseless] 0", "S[true-T] 1", "RZ 0", "R_Z(0.125) 2",
     "M 1", "DEPOLARIZE1(0.1) 2", "REPEAT 3 {\nX 0\n}", "CX rec[-1] 0",
-    "CX sweep[0] 1", "CS_DAG rec[-1] 1",
+    "CX sweep[0] 1", "CS_DAG rec[-1] 1", "SPP X0*Z0", "SPP_DAG X0*Z0",
 ])
 def test_invalid_text_does_not_commit_a_prefix_or_tick(invalid):
     builder, _ = _builder()
@@ -165,6 +166,8 @@ def test_default_execution_cannot_score_a_proxy_as_a_physical_phase(gate):
     assert task.inspect().num_measurements == 1
     with pytest.raises(ValueError, match="true-T placeholder"):
         task.run(shots=8)
+    with pytest.raises(ValueError, match="true-T placeholder"):
+        sample_full_postselection(proxy * 2, max_shots=8, max_errors=8, batch_size=4)
     with pytest.raises(ValueError, match="true-T placeholder"):
         with compile_sampler(proxy * 2):
             pytest.fail("Stim must not sample a repeated proxy")
