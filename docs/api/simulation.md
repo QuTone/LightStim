@@ -321,7 +321,8 @@ Supply one record per detector, in order, with its reference bit already
 removed. These records must be available at the decision point. Detector 0
 is the most significant index bit. The emitted `MCONTROL` appends one
 predicted flip per target in request order. XOR a prediction with the raw
-logical parity once to obtain the control bit.
+logical parity once to obtain the control bit. The [Steane notebook](../../notebooks/LogicalOps/steane_t_teleportation.ipynb)
+shows each record and compares the resulting branches.
 
 This requires a deterministic, stateless decoder defined on all input
 patterns. One table accepts 1 to 16 inputs and 1 to 32 targets. Preparation
