@@ -1,5 +1,9 @@
 # LightStim
 
+[![PyPI version](https://img.shields.io/pypi/v/lightstim)](https://pypi.org/project/lightstim/)
+[![CI](https://github.com/QuTone/LightStim/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/QuTone/LightStim/actions/workflows/ci.yml)
+[![arXiv: 2604.21472](https://img.shields.io/badge/arXiv-2604.21472-b31b1b.svg)](https://arxiv.org/abs/2604.21472)
+
 LightStim is a quantum error correction (QEC) framework built on [Stim](https://github.com/quantumlib/Stim). Build circuits with **automatic detector generation** or bring an annotated Stim circuit. Verify the protocol, simulate it with a decoder and compare logical errors and resource costs.
 
 ## What's new in 1.0
