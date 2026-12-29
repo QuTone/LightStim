@@ -78,6 +78,7 @@ jobs:
             tests/test_clifft_backend.py tests/test_clifft_pipeline.py \
             tests/test_evaluation_intent_clifft.py tests/test_pqrm_transversal_t.py \
             tests/test_steane_t_teleportation.py tests/test_color_code_cultivation.py \
+            tests/test_magic_readout.py tests/test_magic_recovery.py tests/test_magic_state.py \
             tests/test_feedback_table.py tests/test_physical_unitary.py \
             tests/test_evaluation_pipeline.py::test_clifft_scores_flips_relative_to_the_noiseless_reference \
             tests/color_code/test_color_rzz_injection.py::test_injected_state_is_exact

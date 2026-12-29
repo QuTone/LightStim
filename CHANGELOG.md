@@ -8,6 +8,10 @@
   in Steane T teleportation, transversal T on the 15-qubit PQRM code and
   distance-three color-code cultivation up to the double-check. The PQRM
   example isolates the phase layer with direct transversal X or Y readout.
+- [Measure a noisy logical target error](docs/api/evaluation.md#measure-logical-target-errors-in-the-three-t-examples)
+  on each example with a specified ideal terminal recovery. Live acceptance
+  and full postselection have separate counts and confidence intervals.
+  The cultivation benchmark includes idle depolarization.
 - [Compile a feedback table](docs/api/simulation.md#compile-a-feedback-table)
   from a stateless decoder for a small, fixed decision model. The Steane
   example applies the predicted flip to the raw measurement parity in Clifft.

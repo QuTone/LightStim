@@ -67,7 +67,7 @@ notebooks/
 |---|---|---|
 | [steane_t_teleportation.ipynb](LogicalOps/steane_t_teleportation.ipynb) | `protocols/steane_t_teleportation/experiment.py` | Teleport a logical T with Clifft feed-forward and compare lookup and parity under a flipped readout bit |
 | [pqrm_transversal_t.ipynb](LogicalOps/pqrm_transversal_t.ipynb) | `protocols/pqrm_transversal_t/experiment.py` | Isolate the transversal phase layer and check distance-three X and Y readout against exact predictions |
-| [color_code_cultivation.ipynb](LogicalOps/color_code_cultivation.ipynb) | `protocols/color_code_cultivation/experiment.py` | Check both phase directions and stage acceptance before escape |
+| [color_code_cultivation.ipynb](LogicalOps/color_code_cultivation.ipynb) | `protocols/color_code_cultivation/experiment.py` | Check both phase directions, stage acceptance and noisy output errors before escape |
 | `logical_CNOT_LS.ipynb` | `protocols/cnot_ls.py` | Logical CNOT via lattice surgery (ZZ + XX) |
 | `logical_CNOT_trans.ipynb` | `protocols/cnot_trans.py` | Transversal CNOT between two surface-code patches |
 | `logical_H_S.ipynb` | `protocols/fold_transversal.py` | Fold-transversal H and S gates |
