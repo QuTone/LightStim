@@ -1,6 +1,6 @@
 import logging
 import stim
-from typing import Type, Literal, Optional, Any, Dict
+from typing import Type, Literal, Optional, Any, Dict, Sequence
 
 from lightstim.ir._recording import _HasAtomicOperations
 from lightstim.ir.builder import CircuitBuilder
@@ -32,7 +32,9 @@ class MemoryExperiment(_HasAtomicOperations):
                  qec_patch: Optional[Any] = None,
                  patch_name: str = 'memory',
                  *,
-                 live_boundary: bool = False):
+                 live_boundary: bool = False,
+                 round_end_tags: Optional[Sequence[Optional[str]]] = None,
+                 postselect_groups: Optional[Sequence[Optional[str]]] = None):
         """
         Args:
             qec_system: An existing system configuration. Mutually exclusive with
@@ -42,6 +44,11 @@ class MemoryExperiment(_HasAtomicOperations):
             patch_name: Name used when placing `qec_patch` into the new system.
             live_boundary: Mark the TICK before final data readout for a
                 postselection audit. The default preserves the original circuit.
+            round_end_tags: One optional TICK name per standard extraction
+                round. With live_boundary, the last entry must be None or
+                "live-boundary". No time layers are added.
+            postselect_groups: One optional detector group name per standard
+                extraction round. None entries leave the original tags intact.
             extraction_block_class: The class used to generate the SE circuit chunk.
                 If omitted, a patch-provided default is used when present,
                 otherwise GenericCSSColorationExtractionBlock is used.
@@ -119,6 +126,13 @@ class MemoryExperiment(_HasAtomicOperations):
         self.data_basis_map = data_basis_map
         self.rounds = rounds
         self.live_boundary = live_boundary
+        for name, labels in (("round_end_tags", round_end_tags),
+                             ("postselect_groups", postselect_groups)):
+            if labels is not None and (not isinstance(labels, Sequence)
+                                       or isinstance(labels, str) or len(labels) != rounds):
+                raise ValueError(f"{name} requires one name per round")
+        self.round_end_tags = None if round_end_tags is None else tuple(round_end_tags)
+        self.postselect_groups = None if postselect_groups is None else tuple(postselect_groups)
         self.noise_params = noise_params
         self.noise_model = noise_model
         self.se_block_kwargs = se_block_kwargs or {}
@@ -203,6 +217,8 @@ class MemoryExperiment(_HasAtomicOperations):
         # the joint data readout and supply the corresponding basis map.
         apply_memory_rounds = getattr(se_block, "apply_memory_rounds", None)
         if apply_memory_rounds is not None:
+            if self.round_end_tags is not None or self.postselect_groups is not None:
+                raise ValueError("Round annotations require a standard extraction schedule")
             measurements = apply_memory_rounds(
                 self.builder, rounds=self.rounds, data_basis=data_basis,
             )
@@ -212,6 +228,8 @@ class MemoryExperiment(_HasAtomicOperations):
                 rounds=self.rounds,
                 z_only=self.z_only,
                 measurement_blocks=getattr(se_block, "measurement_blocks", None),
+                end_tag=self.round_end_tags,
+                postselect_group=self.postselect_groups,
             )
             measurements = dict(data_basis)
 

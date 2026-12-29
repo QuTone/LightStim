@@ -1,6 +1,7 @@
 import stim
 import warnings
 import numpy as np
+from .._postselection_tags import POST_SELECT_TAG
 from ..utils.linear_algebra import (
     check_commutativity, kernel_gf2, row_echelon, solve_linear_decomposition,
 )
@@ -18,9 +19,6 @@ from .tableau import PauliTableau
 from .tracker_roles import BareDressedRoles
 from .tracker_readout import V2ReadoutMixin
 from typing import List, Dict, Tuple, Optional, Set, FrozenSet, Any
-
-# A raw postselection check can be a detector or a logical observable.
-POST_SELECT_TAG = "post-select"
 
 # Sentinel for unmeasured stabilizer rows: treated as has_record (stays stabilizer), excluded from detector construction
 UNMEASURED_STAB_RECORD = -1

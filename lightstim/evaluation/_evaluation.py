@@ -6,7 +6,7 @@ import hashlib
 import warnings
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from reprlib import repr as short_repr
 from types import EllipsisType
@@ -16,21 +16,24 @@ import numpy as np
 import stim
 
 from lightstim.analysis.faults._enumeration import FaultBackend
+from lightstim.ir import LIVE_BOUNDARY_TAG
 from lightstim.noise import NoiseInjector
 from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejection
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_decoded_batch
 from lightstim.simulation.decoder_backend.core import DecodeResult
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
+from lightstim.simulation.decoder_backend.config import _wilson_interval
 
 from ._classification import ClassificationReport, check_classification
 from ._completeness import CompletenessReport, check_completeness
-from ._delivery_prefix import delivery_prefix
+from ._delivery_prefix import resolve_delivery_tick
 from ._fault_tolerance import FaultToleranceReport, check_faults
 from ._intent import LogicalIntent
 from ._spaces import EquivalenceReport, compare_spaces
 from ._records import AcceptanceAudit, RecordIndex, analyze_records, validate_indices
 from ._resources import ResourceEstimate, estimate_resources
+from ._stages import DecisionStage, StageAudit, StageCounter, StageCounts, measured_rates, resolve_stages
 
 if TYPE_CHECKING:
     from lightstim.ir.experiment import QECExperiment
@@ -94,7 +97,7 @@ def _inject_noise(clean: stim.Circuit, injector: NoiseInjector) -> tuple[stim.Ci
 
 @dataclass(frozen=True)
 class CausalityReport:
-    """Record availability for one acceptance decision, independent of recovery."""
+    """Record availability at each acceptance decision, independent of recovery."""
 
     direct_postselection: AcceptanceAudit
     gap_inputs: AcceptanceAudit | None
@@ -103,9 +106,12 @@ class CausalityReport:
     delivery_measurements: int | None
     available_measurements: int | None
     available_records: tuple[int, ...] | None
+    stages: tuple[StageAudit, ...] = ()
 
     @property
     def status(self) -> Literal["ok", "violation", "unknown"]:
+        if any(stage.status == "violation" for stage in self.stages):
+            return "violation"
         if self.direct_postselection.status != "ok":
             return self.direct_postselection.status
         return self.gap_inputs.status if self.gap_inputs is not None else "ok"
@@ -121,7 +127,7 @@ class VerificationReport:
     num_detectors: int
     observable_references: dict[int, bool]
     tagged_detectors: tuple[int, ...]
-    postselect_source: Literal["tagged", "all", "explicit"]
+    postselect_source: Literal["tagged", "all", "explicit", "stages", "group"]
     postselect_detectors: tuple[int, ...]
     overrides_tags: bool
     postselect_observables: tuple[int, ...]
@@ -138,6 +144,7 @@ class VerificationReport:
     delivery_tick: int | str | None = None
     delivery_measurements: int | None = None
     available_records: tuple[int, ...] | None = None
+    stages: tuple[StageAudit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -167,6 +174,10 @@ class EvaluationMetrics:
     def logical_error_rate(self) -> float | None:
         return self.errors / self.scored if self.scored else None
 
+    def ler_interval(self, z: float = 1.96) -> tuple[float, float] | None:
+        """Wilson interval among accepted shots with a prediction, for fixed independent trials."""
+        return _wilson_interval(self.errors, self.scored, z)
+
 
 @dataclass(frozen=True)
 class EvaluationResult:
@@ -176,6 +187,34 @@ class EvaluationResult:
     seed: int
     batch_size: int
     metrics: EvaluationMetrics
+    stages: tuple[StageCounts, ...] = ()
+
+    @property
+    def details(self) -> dict:
+        """Counts and dependencies, without storing individual sampled shots."""
+        verification = asdict(self.verification)
+        verification["stages"] = [stage.to_dict() for stage in self.verification.stages]
+        return {"stages": [row.to_dict() for row in self.stages], "verification": verification}
+
+    @property
+    def provenance(self) -> dict:
+        """Inputs needed to interpret this particular sampling run."""
+        return {
+            "source_sha256": self.verification.source_sha256,
+            "stim_version": self.verification.stim_version,
+            "sampler": self.sampler, "seed": self.seed, "batch_size": self.batch_size,
+            "decoder": asdict(self.decoder) if self.decoder is not None else None,
+        }
+
+    def report(self) -> dict:
+        """Summarize the existing run without sampling or enumerating more faults."""
+        m = self.metrics
+        return {
+            "metrics": dict(asdict(m), scored=m.scored, acceptance_rate=m.acceptance_rate,
+                            logical_error_rate=m.logical_error_rate, ler_interval_95=m.ler_interval()),
+            "details": self.details,
+            "provenance": self.provenance,
+        }
 
 
 class Evaluation:
@@ -186,7 +225,11 @@ class Evaluation:
     tags for that kind of check. Without tags this selects no checks.
     A tag on any fragment selects the final XOR for that observable ID.
     An explicit sequence replaces tags of its own kind, even when empty.
-    'all' selects every detector. Set target_observables independently.
+    'all' selects every detector. A detector group name selects its
+    DETECTOR[post-select:<name>] annotations. Alternatively, pass ordered
+    DecisionStage objects to count nested selections at their own deadlines.
+    Raw observable checks and optional gap rejection run at the last stage.
+    Set target_observables independently.
     A TICK[live-boundary] marks the records available for hard postselection.
     For unmarked circuits, available_measurements supplies the count starting
     with record zero. Alternatively, available_records specifies the exact
@@ -217,7 +260,8 @@ class Evaluation:
         self,
         source: stim.Circuit | str | Path,
         *,
-        postselect_detectors: Literal["tagged", "all"] | Sequence[int] | None = None,
+        postselect_detectors: str | Sequence[int] | None = None,
+        stages: Sequence[DecisionStage] = (),
         postselect_observables: Literal["tagged"] | Sequence[int] | None = None,
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
@@ -260,28 +304,34 @@ class Evaluation:
         if isinstance(logical_intent, Mapping):
             logical_intent = LogicalIntent(**logical_intent)
         self._delivery_measurements = None
+        delivery = None
         if logical_intent is not None:
             if not isinstance(logical_intent, LogicalIntent):
                 raise TypeError("logical_intent must be a LogicalIntent or a mapping")
             tick = logical_intent.delivery_tick
             if tick is not None:
-                prefix, _ = delivery_prefix(self._circuit, tick)
-                self._delivery_measurements = prefix.num_measurements
+                delivery = resolve_delivery_tick(self._circuit, tick)
+                self._delivery_measurements = index.resolve_boundary(delivery).available_measurements
         self._logical_intent = logical_intent
+        if stages and postselect_detectors is not None:
+            raise ValueError("Specify either stages or postselect_detectors, not both")
         if postselect_detectors is None:
             postselect_detectors = "tagged"
         if postselect_observables is None:
             postselect_observables = "tagged"
         detectors = range(len(index.detector_records))
-        self._selection_source: Literal["tagged", "all", "explicit"] = "explicit"
+        self._selection_source = "explicit"
         if isinstance(postselect_detectors, str):
             self._selection_source = postselect_detectors
             if postselect_detectors == "tagged":
                 postselect_detectors = index.tagged_detectors
             elif postselect_detectors == "all":
                 postselect_detectors = detectors
+            elif postselect_detectors in index.detector_groups:
+                self._selection_source = "group"
+                postselect_detectors = index.detector_groups[postselect_detectors]
             else:
-                raise ValueError("postselect_detectors must be 'tagged', 'all' or detector indices")
+                raise ValueError("postselect_detectors must be 'tagged', 'all', a detector group or detector indices")
         self._detectors = validate_indices("postselect_detectors", postselect_detectors, detectors)
         self._observable_source: Literal["tagged", "explicit"] = "explicit"
         if isinstance(postselect_observables, str):
@@ -303,6 +353,12 @@ class Evaluation:
             available_records=available_records,
             delivery_measurements=self._delivery_measurements,
         )
+        self._stages, self._visible = resolve_stages(
+            index, stages, visible=self._visible, delivery=delivery, observables=self._observables,
+        )
+        if self._stages:
+            self._selection_source = "stages"
+            self._detectors = tuple(d for stage in self._stages for d in stage.postselect_detectors)
         self._audit = index._audit_for_records(
             detector_indices=self._detectors, observable_indices=self._observables,
             available_records=self._visible,
@@ -358,11 +414,12 @@ class Evaluation:
         )
 
     def estimate_resources(
-        self, *, until: Literal["end", "live_boundary"] = "end",
+        self, *, until: str | int = "end",
         active_qubits: int | Sequence[int] | None = None,
-        seconds_per_tick: float | Sequence[float] | None = None,
         acceptance_rate: float | None = None,
         stage_acceptance: Sequence[tuple[int, float]] | None = None,
+        result: EvaluationResult | None = None,
+        stop_on_rejection: Literal["end", "immediate"] = "end",
     ) -> ResourceEstimate:
         """Estimate time and space-time volume without sampling.
 
@@ -370,21 +427,65 @@ class Evaluation:
         layer without a trailing TICK also costs one tick. An explicit
         TICK[live-boundary] can end the accounting before diagnostic readout.
 
-        Supply occupied qubit counts (including idle allocations) and tick
-        durations as constants or one value per counted moment. Omitting
-        either leaves the corresponding quantities unknown.
+        Select a unique TICK tag, its zero-based index, or "delivery" to use
+        the declared logical handoff. Supply occupied qubit counts (including
+        idle allocations) as a constant or one value per counted moment.
+        Without these counts the qubit-time volume is unknown.
 
         Use acceptance_rate for selection after a full run. For early stops,
         supply (cumulative ticks, conditional pass probability) pairs through
         the last counted moment. A rejection restarts the whole attempt.
         The caller defines success, e.g. a retained shot or a live delivery.
         Missing or zero success probability leaves per_output undefined.
+
+        Pass a staged live result instead of manual rates to use the measured
+        delivery frequency. By default charge the full path on every attempt.
+        "immediate" models a controller that stops on each rejected stage
+        with no additional delay. The sampler always runs the whole circuit.
         """
+        delivery = self._logical_intent.delivery_tick if self._logical_intent else None
+        if until == "delivery":
+            if delivery is None:
+                raise ValueError("The delivery cutoff requires a declared logical delivery tick")
+            until = self._index.resolve_boundary(delivery).tick
+        if stop_on_rejection not in ("end", "immediate"):
+            raise ValueError("stop_on_rejection must be 'end' or 'immediate'")
+        if result is None and stop_on_rejection != "end":
+            raise ValueError("Immediate stops require a staged live result")
+        if result is not None:
+            if acceptance_rate is not None or stage_acceptance is not None:
+                raise ValueError("Specify either a result or manual acceptance rates")
+            rates = self._result_rates(result)
+            if until != "end":
+                cutoff = self._index.resolve_boundary(LIVE_BOUNDARY_TAG if until == "live_boundary" else until)
+                if cutoff.tick < self._stages[-1].boundary.tick:
+                    raise ValueError("Resource cutoff precedes the last decision")
+                if delivery is not None and cutoff.tick < self._index.resolve_boundary(delivery).tick:
+                    raise ValueError("Resource cutoff precedes logical delivery")
+            if stop_on_rejection == "end":
+                acceptance_rate = result.metrics.acceptance_rate
+            else:
+                stage_acceptance = rates
         return estimate_resources(
             self._circuit, until=until, active_qubits=active_qubits,
-            seconds_per_tick=seconds_per_tick, acceptance_rate=acceptance_rate,
-            stage_acceptance=stage_acceptance,
+            acceptance_rate=acceptance_rate,
+            stage_acceptance=stage_acceptance, include_tail=result is not None,
         )
+
+    def _result_rates(self, result: EvaluationResult) -> list[tuple[int, float]]:
+        v = result.verification
+        if not self._stages or self._declared_mode == "diagnostic" or v.evaluation_mode != "live":
+            raise ValueError("Expected a staged live result")
+        # Check the actual policy and record restrictions without rebuilding a DEM
+        # or rerunning the sampler. Final recovery cannot alter live acceptance.
+        audit = self.verify_causality(soft_postselection=v.soft_postselection)
+        if (v.source_sha256 != self._sha256 or v.stages != self._stages
+                or v.postselect_detectors != self._detectors or v.postselect_observables != self._observables
+                or v.target_observables != self._targets or v.observable_failure_mode != self._failure_mode
+                or v.available_records != audit.available_records or v.available_measurements != audit.available_measurements
+                or v.delivery_tick != audit.delivery_tick or audit.status != "ok"):
+            raise ValueError("Result and evaluation settings do not match")
+        return measured_rates(self._stages, result.stages, result.metrics)
 
     def audit_acceptance(self) -> AcceptanceAudit:
         """Check direct record availability without sampling or decoding."""
@@ -418,6 +519,7 @@ class Evaluation:
             delivery_measurements=self._delivery_measurements,
             available_measurements=len(self._visible) if isinstance(self._visible, range) else None,
             available_records=tuple(sorted(self._visible)) if isinstance(self._visible, frozenset) else None,
+            stages=self._stages,
         )
 
     def verify(
@@ -446,6 +548,19 @@ class Evaluation:
             )
         causality = self.verify_causality(soft_postselection=soft_postselection)
         audit, gap_inputs = causality.direct_postselection, causality.gap_inputs
+        for stage in causality.stages:
+            if stage.status != "violation":
+                continue
+            if stage.after_delivery:
+                problem = "decision after logical delivery"
+            elif stage.after_live_boundary:
+                problem = "decision after the live boundary"
+            else:
+                problem = f"{stage.direct_postselection.violations[0]} before it is available"
+            message = f"Decision stage {stage.decision_tick!r}: {problem}"
+            if evaluation_mode == "live":
+                raise ValueError(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
         visibility = (f"available_measurements={causality.available_measurements}"
                       if causality.available_records is None else
                       f"available_records={short_repr(causality.available_records)}")
@@ -515,7 +630,7 @@ class Evaluation:
             available_records=causality.available_records, delivery_tick=causality.delivery_tick,
             delivery_measurements=causality.delivery_measurements,
             soft_postselection=deepcopy(soft_postselection), gap_inputs=gap_inputs,
-            evaluation_mode=evaluation_mode,
+            evaluation_mode=evaluation_mode, stages=self._stages,
         )
 
     def verify_fault_tolerance(
@@ -601,7 +716,7 @@ class Evaluation:
 
     def _sample_raw(
         self, shots: int, sampler: SamplerBackend, seed: int, batch_size: int,
-        soft_postselection: GapRejection | None,
+        soft_postselection: GapRejection | None, *, select_batch=apply_post_selection,
     ) -> EvaluationMetrics:
         """Score reference-relative flips using identity recovery."""
         accepted = errors = 0
@@ -609,7 +724,7 @@ class Evaluation:
         with compile_sampler(self._circuit, backend=sampler, seed=seed) as sample:
             for start in range(0, shots, batch_size):
                 det, obs = sample(min(batch_size, shots - start))
-                _, kept = apply_post_selection(
+                _, kept = select_batch(
                     det, obs, list(self._detectors), list(self._observables), soft_filter=soft_filter,
                 )
                 # Apply the pipeline's target predicate with a zero prediction.
@@ -651,8 +766,10 @@ class Evaluation:
         verification = self.verify(evaluation_mode=evaluation_mode, soft_postselection=soft_postselection)
         policy = verification.soft_postselection
         decoder = self.decoder if decoder is ... else _decoder_config(decoder)
+        counter = StageCounter(self._stages) if self._stages else None
+        select_batch = counter.select if counter else apply_post_selection
         if decoder is None:
-            metrics = self._sample_raw(shots, sampler, seed, batch_size, policy)
+            metrics = self._sample_raw(shots, sampler, seed, batch_size, policy, select_batch=select_batch)
         else:
             pipeline = SimulationPipeline(
                 max_shots=shots, max_errors=shots, batch_size=batch_size, num_workers=1, seed=seed,
@@ -662,7 +779,8 @@ class Evaluation:
                 post_select_observable_indices=list(self._observables),
                 soft_postselection=policy,
             )
-            stats = pipeline.run(self._circuit)
+            stats = (pipeline._run(self._circuit, select_batch=select_batch)
+                     if counter else pipeline.run(self._circuit))
             scored = stats.post_selected_shots
             accepted = scored
             if verification.evaluation_mode == "live":
@@ -676,4 +794,5 @@ class Evaluation:
                         UserWarning, stacklevel=2,
                     )
             metrics = EvaluationMetrics(stats.shots, accepted, stats.errors, unscored=accepted - scored)
-        return EvaluationResult(verification, sampler, decoder, seed, batch_size, metrics)
+        rows = counter.counts() if counter else ()
+        return EvaluationResult(verification, sampler, decoder, seed, batch_size, metrics, rows)

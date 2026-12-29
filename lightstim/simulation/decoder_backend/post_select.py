@@ -6,8 +6,9 @@ from typing import Callable, List, Optional
 import numpy as np
 import stim
 
-# Must match tracker.POST_SELECT_TAG
-DEFAULT_POST_SELECT_TAG = "post-select"
+from lightstim._postselection_tags import (
+    POST_SELECT_TAG as DEFAULT_POST_SELECT_TAG, is_postselect_detector_tag,
+)
 
 
 def get_post_select_detector_indices(
@@ -23,7 +24,8 @@ def get_post_select_detector_indices(
 
     Args:
         circuit: Stim circuit with DETECTOR instructions.
-        tag: Tag string to look for (default "post-select").
+        tag: The default "post-select" includes named "post-select:<group>"
+            detectors. Any other value selects only an exact tag match.
 
     Returns:
         List of detector indices to use for post-selection.
@@ -38,8 +40,8 @@ def get_post_select_detector_indices(
                 for _ in range(instruction.repeat_count):
                     _scan(body)
             elif instruction.name == "DETECTOR":
-                inst_tag = getattr(instruction, "tag", None)
-                if inst_tag == tag or (isinstance(inst_tag, (list, tuple)) and tag in inst_tag):
+                inst_tag = instruction.tag
+                if inst_tag == tag or (tag == DEFAULT_POST_SELECT_TAG and is_postselect_detector_tag(inst_tag)):
                     indices.append(det_count[0])
                 det_count[0] += 1
 

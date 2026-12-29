@@ -1,4 +1,4 @@
-"""Time and occupied qubit-time for serial attempts with optional early rejection."""
+"""Circuit ticks and occupied qubit-ticks for serial attempts with optional early rejection."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from math import fsum, isfinite
 from numbers import Integral, Real
-from typing import Literal
 
 import numpy as np
 import stim
@@ -14,43 +13,42 @@ import stim
 from lightstim.ir import LIVE_BOUNDARY_TAG
 from lightstim.noise import MomentIdling
 
+from ._delivery_prefix import resolve_delivery_tick
+
 
 @dataclass(frozen=True)
 class ResourceCost:
-    """Elapsed time and its integral weighted by occupied qubit count."""
+    """Elapsed layers and their sum weighted by the number of occupied qubits."""
 
     ticks: float
-    seconds: float | None
     qubit_ticks: float | None
-    qubit_seconds: float | None
 
 
 @dataclass(frozen=True)
 class ResourceEstimate:
     """Full path, mean cost of one attempt and expected cost per success."""
 
-    until: Literal["end", "live_boundary"]
+    until: str | int
     acceptance_rate: float | None
     full_run: ResourceCost
     per_attempt: ResourceCost
     per_output: ResourceCost | None
 
 
-def _moment_sizes(circuit, until):
+def _moment_sizes(circuit, last_tick):
     """Minimum occupied qubits per moment, using the idle-noise convention."""
-    if until not in ("end", "live_boundary"):
-        raise ValueError("until must be 'end' or 'live_boundary'")
+    tick = 0
     operated = set()
     for op in circuit.flattened():
         if op.name == "TICK":
+            # The selected separator closes a charged layer, even if it is idle.
             yield len(operated)
-            if until == "live_boundary" and op.tag == LIVE_BOUNDARY_TAG:
+            if tick == last_tick:
                 return
+            tick += 1
             operated.clear()
         else:
             operated.update(MomentIdling._operated_qubits(op))
-    if until == "live_boundary":
-        raise ValueError("until='live_boundary' requires a TICK[live-boundary] marker")
     if operated:
         yield len(operated)
 
@@ -74,21 +72,21 @@ def _probability(value):
     return rate
 
 
-def _profile(value, ticks, name):
+def _occupancy(value, ticks):
     if value is None:
         return None
 
     def check(v):
-        if name == "active_qubits" and not isinstance(v, Integral):
+        if not isinstance(v, Integral):
             raise ValueError("active_qubits requires integer counts")
-        return _number(v, name)
+        return _number(v, "active_qubits")
 
     if isinstance(value, Real):
         return [check(value)] * ticks
     if isinstance(value, np.ndarray) and value.ndim == 1:
         value = value.tolist()
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != ticks:
-        raise ValueError(f"{name} requires a scalar or one value for each of {ticks} ticks")
+        raise ValueError(f"active_qubits requires a scalar or one value for each of {ticks} ticks")
     return [check(v) for v in value]
 
 
@@ -126,16 +124,25 @@ def _finite_sum(values, divisor=1.0):
 
 
 def estimate_resources(
-    circuit: stim.Circuit, *, until: Literal["end", "live_boundary"],
+    circuit: stim.Circuit, *, until: str | int,
     active_qubits: int | Sequence[int] | None,
-    seconds_per_tick: float | Sequence[float] | None,
     acceptance_rate: float | None,
     stage_acceptance: Sequence[tuple[int, float]] | None,
+    include_tail: bool = False,
 ) -> ResourceEstimate:
-    sizes = list(_moment_sizes(circuit, until))
+    last_tick = None
+    if until != "end":
+        boundary = LIVE_BOUNDARY_TAG if until == "live_boundary" else until
+        last_tick = resolve_delivery_tick(circuit, boundary)
+        if not isinstance(until, str):
+            until = last_tick
+    sizes = list(_moment_sizes(circuit, last_tick))
     ticks = len(sizes)
-    qubits = _profile(active_qubits, ticks, "active_qubits")
-    seconds = _profile(seconds_per_tick, ticks, "seconds_per_tick")
+    # Measured decisions may finish before the counted path does. Only
+    # surviving attempts pay for the remaining layers, with no new selection.
+    if include_tail and stage_acceptance and stage_acceptance[-1][0] < ticks:
+        stage_acceptance = [*stage_acceptance, (ticks, 1.0)]
+    qubits = _occupancy(active_qubits, ticks)
     if qubits is not None:
         for i, (allocated, used) in enumerate(zip(qubits, sizes)):
             if allocated < used:
@@ -151,12 +158,7 @@ def estimate_resources(
         span = range(start, end)
         costs.append(ResourceCost(
             ticks=end - start,
-            seconds=None if seconds is None else _finite_sum(seconds[i] for i in span),
             qubit_ticks=None if qubits is None else _finite_sum(qubits[i] for i in span),
-            qubit_seconds=(
-                None if qubits is None or seconds is None
-                else _finite_sum(qubits[i] * seconds[i] for i in span)
-            ),
         ))
         reach.append(survival)
         if rate is not None:
@@ -171,10 +173,7 @@ def estimate_resources(
                 return None
             return _finite_sum((w * getattr(c, field) for w, c in zip(weights, costs)), divisor)
 
-        return ResourceCost(
-            ticks=total("ticks"), seconds=total("seconds"),
-            qubit_ticks=total("qubit_ticks"), qubit_seconds=total("qubit_seconds"),
-        )
+        return ResourceCost(ticks=total("ticks"), qubit_ticks=total("qubit_ticks"))
 
     success = None if stages[-1][1] is None else survival
     return ResourceEstimate(

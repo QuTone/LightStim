@@ -8,14 +8,15 @@ from pathlib import Path
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SAMPLER_BACKENDS
 
 from . import Evaluation
+from ._stages import DecisionStage
 
 
 def _indices(text: str):
     return [int(i) for i in text.split(",")]
 
 
-def _profile(text, convert):
-    return [convert(v) for v in text.split(",")] if "," in text else convert(text)
+def _qubit_counts(text):
+    return _indices(text) if "," in text else int(text)
 
 
 def _stage(text):
@@ -23,8 +24,26 @@ def _stage(text):
     return int(end), float(rate)
 
 
+def _decision_stage(text):
+    tag, separator, group = text.partition("=")
+    if not tag.strip() or (separator and not group.strip()):
+        raise argparse.ArgumentTypeError("expected TICK_TAG or TICK_TAG=GROUP")
+    return DecisionStage(tag, postselect_detectors=group or None)
+
+
+def _stage_audits(data, report):
+    if not report.stages:
+        data.pop("stages")
+        return
+    data["stages"] = [stage.to_dict() for stage in report.stages]
+
+
 def _detectors(text: str):
-    return text if text == "all" else _observables(text)
+    try:
+        return _observables(text)
+    except ValueError:
+        # Evaluation validates the "all" selector and named groups against the circuit.
+        return text
 
 
 def _observables(text: str):
@@ -41,8 +60,12 @@ def main(argv=None):
     common.add_argument("circuit", type=Path)
     common.add_argument("--evaluation-mode", choices=("diagnostic", "live"), default="diagnostic",
                         help="live requires a known boundary and enforces it for postselection only")
-    common.add_argument("--postselect-detectors", type=_detectors, default="tagged",
-                        metavar="tagged|all|none|IDS", help="tagged (default), all, none or comma-separated IDs")
+    selection = common.add_mutually_exclusive_group()
+    selection.add_argument("--postselect-detectors", type=_detectors, metavar="tagged|all|none|GROUP|IDS",
+                           help="tagged (default), all, none, a group name or comma-separated IDs")
+    selection.add_argument("--decision-stage", action="append", type=_decision_stage, metavar="TICK_TAG[=GROUP]",
+                           help="repeat in circuit order to check post-select groups at named TICKs. "
+                                "The group defaults to the TICK tag.")
     common.add_argument("--postselect-observables", type=_observables, default="tagged",
                         metavar="tagged|none|IDS", help="tagged (default), none or comma-separated raw observable IDs")
     visibility = common.add_mutually_exclusive_group()
@@ -67,13 +90,15 @@ def main(argv=None):
     run.add_argument("--decoder", default="pymatching", help="decoder name, or none to count raw flips")
     run.add_argument("--seed", type=int, default=0)
     run.add_argument("--batch-size", type=int, default=10_000)
-    resources = actions.add_parser("resources", help="estimate time and space-time volume without sampling")
+    resources = actions.add_parser("resources", help="estimate ticks and occupied qubit-ticks without sampling")
     resources.add_argument("circuit", type=Path)
-    resources.add_argument("--until", choices=("end", "live_boundary"), default="end")
-    resources.add_argument("--active-qubits", type=lambda s: _profile(s, int), metavar="COUNTS",
+    cutoff = resources.add_mutually_exclusive_group()
+    cutoff.add_argument("--until", metavar="end|live_boundary|TAG",
+                        help="stop at the circuit end (default), the live marker or a unique TICK tag")
+    cutoff.add_argument("--until-tick", type=int, dest="until", metavar="INDEX",
+                        help="stop at a zero-based TICK index in execution order")
+    resources.add_argument("--active-qubits", type=_qubit_counts, metavar="COUNTS",
                            help="occupied qubits, constant or comma-separated counts per tick")
-    resources.add_argument("--seconds-per-tick", type=lambda s: _profile(s, float), metavar="SECONDS",
-                           help="duration, constant or comma-separated durations per tick")
     rates = resources.add_mutually_exclusive_group()
     rates.add_argument("--acceptance-rate", type=float, help="probability of success after a full run")
     rates.add_argument("--stage-acceptance", action="append", type=_stage, metavar="END=RATE",
@@ -82,7 +107,7 @@ def main(argv=None):
     if args.action == "resources":
         try:
             report = Evaluation.from_stim(args.circuit).estimate_resources(
-                until=args.until, active_qubits=args.active_qubits, seconds_per_tick=args.seconds_per_tick,
+                until="end" if args.until is None else args.until, active_qubits=args.active_qubits,
                 acceptance_rate=args.acceptance_rate, stage_acceptance=args.stage_acceptance,
             )
         except (ValueError, OSError, OverflowError) as exc:
@@ -111,16 +136,25 @@ def main(argv=None):
             observable_failure_mode=args.observable_failure_mode,
             evaluation_mode=args.evaluation_mode,
             available_measurements=args.available_measurements, available_records=args.available_records,
+            stages=tuple(args.decision_stage or ()),
         )
         if args.action == "verify":
             report = evaluation.verify()
-            print(json.dumps(asdict(report), allow_nan=False))
-            return int(report.direct_postselection.status == "violation")
+            data = asdict(report)
+            _stage_audits(data, report)
+            print(json.dumps(data, allow_nan=False))
+            return int(report.direct_postselection.status == "violation"
+                       or any(stage.status == "violation" for stage in report.stages))
         result = evaluation.run(
             shots=args.shots, seed=args.seed, batch_size=args.batch_size,
             decoder=None if args.decoder == "none" else args.decoder, sampler=args.sampler,
         )
         data = asdict(result)
+        _stage_audits(data["verification"], result.verification)
+        if result.stages:
+            data["stages"] = [stage.to_dict() for stage in result.stages]
+        else:
+            data.pop("stages")
         if result.verification.evaluation_mode == "live":
             data["metrics"]["scored"] = result.metrics.scored
         else:

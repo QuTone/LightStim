@@ -4,16 +4,97 @@ import stim
 import numpy as np
 from typing import List, Dict, Any, Optional, Union, Literal, Set, Tuple, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 
 _log = logging.getLogger(__name__)
 
 from ..ir import LIVE_BOUNDARY_TAG
+from .._postselection_tags import postselect_detector_tag
 from ._recording import _Journal, _record
 from .trace import AtomicOperationTrace
 from ..ir.tracker import POST_SELECT_TAG, SyndromeTracker, _append_detector
 from ..ir.tracker_readout import _contains_parity, _insert_parity, _parity_mask
 from ..noise.config import NoiseConfig
 from ..noise.injector import NoiseInjector
+
+
+def _boundary_tag(tag: str) -> str:
+    if not isinstance(tag, str) or not tag.strip():
+        raise ValueError("A boundary tag must be a nonempty string")
+    if tag in ("SE_start", "noiseless"):
+        raise ValueError(f"TICK[{tag}] is reserved for noise injection")
+    if tag in ("end", "live_boundary", "delivery") or "=" in tag:
+        raise ValueError(f"TICK[{tag}] conflicts with a resource or decision selector")
+    return tag
+
+
+def _tick_tags(circuit):
+    for op in circuit:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            yield from _tick_tags(op.body_copy())
+        elif op.name == "TICK" and op.tag:
+            yield op.tag
+
+
+def _round_labels(value, rounds, validate, name):
+    if value is None or isinstance(value, str):
+        return validate(value) if value is not None else None
+    if not isinstance(value, Sequence) or len(value) != rounds:
+        raise ValueError(f"{name} requires one name per round")
+    labels = tuple(validate(v) if v is not None else None for v in value)
+    return labels if any(labels) else None
+
+
+def _label_extraction(body, ticks_per_round, end_tags, groups):
+    """Decorate the committed rounds, leaving tracker trials and compression untouched.
+
+    The builder emits one extra leading TICK for each round after the first.
+    Equal labels in a compressed run share a single copy of its Stim body.
+    """
+    stride = ticks_per_round + 1
+
+    def labels(i):
+        leading = end_tags[i - 1] if i and isinstance(end_tags, tuple) else None
+        return leading, groups[i] if isinstance(groups, tuple) else groups
+
+    def decorate(op, tag):
+        if not tag or tag == op.tag:
+            return op
+        if op.tag and not (op.name == "DETECTOR" and op.tag == POST_SELECT_TAG):
+            raise ValueError(f"Cannot replace {op.name}[{op.tag}] with {op.name}[{tag}]")
+        return stim.CircuitInstruction(op.name, op.targets_copy(), op.gate_args_copy(), tag=tag)
+
+    result = stim.Circuit()
+    ticks = 0
+    for op in body:
+        if isinstance(op, stim.CircuitRepeatBlock):
+            unit = op.body_copy()
+            start = (ticks + 1) // stride
+            if ((ticks + 1) % stride or unit.num_ticks != stride or unit[0].name != "TICK"
+                    or any(isinstance(x, stim.CircuitRepeatBlock) for x in unit)):
+                raise ValueError("Round tagging requires a REPEAT of complete extraction rounds")
+            if isinstance(end_tags, tuple) or isinstance(groups, tuple):
+                runs = ((key, sum(1 for _ in items)) for key, items in
+                        groupby(map(labels, range(start, start + op.repeat_count))))
+            else:
+                runs = [(labels(start), op.repeat_count)]
+            for (boundary, group), count in runs:
+                tagged = stim.Circuit()
+                tagged.append(decorate(unit[0], boundary))
+                for inst in unit[1:]:
+                    tagged.append(decorate(inst, group) if inst.name == "DETECTOR" else inst)
+                result.append(stim.CircuitRepeatBlock(count, tagged, tag=op.tag))
+            ticks += stride * op.repeat_count
+        else:
+            if op.name == "TICK":
+                ticks += 1
+                if ticks % stride == 0:
+                    op = decorate(op, labels(ticks // stride)[0])
+            elif op.name == "DETECTOR":
+                op = decorate(op, labels(ticks // stride)[1])
+            result.append(op)
+    return result
+
 
 def _make_noiseless(circuit: stim.Circuit) -> stim.Circuit:
     """Return a copy of circuit with all gate instructions tagged 'noiseless'.
@@ -86,6 +167,7 @@ class CircuitBuilder:
         self._circuit = stim.Circuit()
         self.if_detector = if_detector
         self._journal = _Journal(self)
+        self._pending_boundary = None
         # Deformation can release data from the live registry. Preserve their
         # earlier data role for post-hoc noise injection on the circuit prefix.
         self._retired_data_qubit_indices: Set[int] = set()
@@ -257,7 +339,10 @@ class CircuitBuilder:
                                   rounds: int = 1,
                                   noiseless: bool = False,
                                   z_only: bool = False,
-                                  measurement_blocks: Optional[Tuple[stim.Circuit, ...]] = None):
+                                  measurement_blocks: Optional[Tuple[stim.Circuit, ...]] = None,
+                                  *,
+                                  end_tag: Optional[Union[str, Sequence[Optional[str]]]] = None,
+                                  postselect_group: Optional[Union[str, Sequence[Optional[str]]]] = None):
         """
         Applies syndrome extraction with automated Tracker integration.
 
@@ -270,13 +355,22 @@ class CircuitBuilder:
             z_only: If True, only Z-ancilla measurements emit DETECTOR instructions.
                 X-ancilla are still measured (so the tableau update is correct) but
                 suppressed from the DEM. State is stored for apply_data_readout(z_only=True).
+            end_tag: Name the existing TICK after the final round, or provide
+                one name per round. The next readout or unitary supplies the
+                final separator. A missing separator is an error at export.
+            postselect_group: Mark all detectors emitted here with one
+                postselection group or provide a name per round. In either
+                sequence, None leaves a round unchanged.
         """
         # ONE engine: every round goes through the measurement-block path
         # (the engine on main).  A call without explicit blocks treats the
         # whole chunk as a single block; the legacy single-block engine is
         # gone (review: do not maintain two syndrome-extraction engines).
         if rounds < 1:
+            if end_tag is not None or postselect_group is not None:
+                raise ValueError("Round annotations require at least one extraction round")
             return
+        self._check_boundary_resolved()
         if z_only and self.if_detector and getattr(self.system, "active_gauges", ()):
             raise ValueError("z_only readout is not supported for subsystem gauges; use the full detector pipeline.")
 
@@ -286,6 +380,19 @@ class CircuitBuilder:
         if noiseless:
             blocks = tuple(_make_noiseless(block) for block in blocks)
 
+        end_tags = _round_labels(end_tag, rounds, _boundary_tag, "end_tag")
+        groups = _round_labels(postselect_group, rounds, postselect_detector_tag, "postselect_group")
+        final_tag = end_tags[-1] if isinstance(end_tags, tuple) else end_tags
+        if end_tags is not None:
+            names = [v for v in end_tags if v] if isinstance(end_tags, tuple) else [end_tags]
+            occupied = set(_tick_tags(self._circuit))
+            for block in blocks:
+                occupied.update(_tick_tags(block))
+            if len(names) != len(set(names)) or occupied.intersection(names):
+                raise ValueError("Each end_tag must identify a unique TICK")
+        if not self.if_detector and groups is not None:
+            raise ValueError("postselect_group requires detector generation")
+        ticks = sum(block.num_ticks for block in blocks)
         params = dict(rounds=rounds, noiseless=bool(noiseless), z_only=bool(z_only))
         if not self.if_detector:
             # Use the actual emitted block as the delta. Stim may fuse its
@@ -298,12 +405,23 @@ class CircuitBuilder:
                 body += steady_round_body
                 if rounds > 2:
                     body.append(stim.CircuitRepeatBlock(rounds - 2, steady_round_body))
+            if isinstance(end_tags, tuple):
+                body = _label_extraction(body, ticks, end_tags, groups)
             with self._journal.operation(self, "syndrome_extraction", body=body, **params):
                 self._circuit += body
-            return
-
-        with self._journal.operation(self, "syndrome_extraction", **params):
-            return self._apply_syndrome_extraction_blocks(blocks, rounds, z_only)
+        else:
+            with self._journal.operation(self, "syndrome_extraction", **params):
+                start = len(self._circuit)
+                self._apply_syndrome_extraction_blocks(blocks, rounds, z_only)
+                if groups is not None or isinstance(end_tags, tuple):
+                    tagged = _label_extraction(self._circuit[start:], ticks, end_tags, groups)
+                    self._circuit = self._circuit[:start] + tagged
+        if final_tag and len(self._circuit) and self._circuit[-1].name == "TICK":
+            self.mark_boundary(final_tag)
+        elif final_tag:
+            # The following layer owns this separator. Inserting a TICK
+            # here could change idle noise or separate shared operations.
+            self._pending_boundary = (len(self._circuit), final_tag)
 
     def _apply_syndrome_extraction_blocks(
         self, blocks: Tuple[stim.Circuit, ...], rounds: int, z_only: bool,
@@ -1259,8 +1377,7 @@ class CircuitBuilder:
                        noise injection rules skip them.
         """
         # Append the unitary block to the circuit
-        if self._circuit[-1].name != "TICK":
-            self._circuit.append("TICK")
+        self._start_layer()
 
         if noiseless:
             # Re-emit each instruction with the noiseless tag
@@ -1373,8 +1490,7 @@ class CircuitBuilder:
                 f"indices {sorted(inactive)}."
             )
 
-        if len(self._circuit) > 0 and self._circuit[-1].name != "TICK":
-            self._circuit.append("TICK")
+        self._start_layer()
 
         block = stim.Circuit()
         tag = "noiseless" if noiseless else ""
@@ -1446,33 +1562,60 @@ class CircuitBuilder:
         active = active[independent_row_indices(active)]
         return {"active_stabilizers": active}
 
-    def mark_live_boundary(self) -> None:
-        """Tag the trailing TICK without adding a moment or changing the tracker.
+    def _check_boundary_resolved(self):
+        if self._pending_boundary is not None:
+            offset, tag = self._pending_boundary
+            if len(self._circuit) == offset + 1 and self._circuit[-1].name == "TICK":
+                self.mark_boundary(tag)
+                return
+            raise ValueError(f"end_tag={tag!r} requires a following TICK separator")
 
-        Use apply_data_readout(live_boundary=True) to mark its leading separator.
-        If a separator already has another purpose, keep the circuit unchanged
-        and supply available_measurements when evaluating it.
+    def _start_layer(self, *, live_boundary=False):
+        tag = LIVE_BOUNDARY_TAG if live_boundary else ""
+        if self._pending_boundary is not None:
+            offset, pending = self._pending_boundary
+            if tag and pending != tag:
+                raise ValueError(f"Cannot mark TICK[{pending}] as a live boundary")
+            if len(self._circuit) != offset:
+                self._check_boundary_resolved()
+            tag = pending
+        if len(self._circuit) and self._circuit[-1].name != "TICK":
+            if tag and tag in _tick_tags(self._circuit):
+                raise ValueError(f"Duplicate boundary TICK[{tag}]")
+            self._circuit.append("TICK", tag=tag)
+        elif tag:
+            self.mark_boundary(tag)
+        self._pending_boundary = None
+
+    def mark_boundary(self, tag: str) -> None:
+        """Name an existing trailing TICK without adding an idle layer.
+
+        A name identifies one boundary. Calling again at the same TICK
+        with the same name is safe. Existing tags are never overwritten.
         """
+        tag = _boundary_tag(tag)
         if len(self._circuit) == 0 or self._circuit[-1].name != "TICK":
-            raise ValueError("A live boundary requires an existing trailing TICK")
+            raise ValueError("A boundary requires an existing trailing TICK")
+        if self._pending_boundary not in (None, (len(self._circuit) - 1, tag)):
+            raise ValueError("Conflicting TICK for the pending extraction boundary")
         tick = self._circuit[-1]
-        if tick.tag == LIVE_BOUNDARY_TAG:
-            return
-        if tick.tag:
-            raise ValueError(
-                f"Cannot replace TICK[{tick.tag}] with a live boundary. "
-                "Preserve the tag and supply available_measurements instead."
-            )
-        self._circuit.pop()
-        self._circuit.append("TICK", tag=LIVE_BOUNDARY_TAG)
-        self._journal.retag_boundary(self._circuit)
+        if tick.tag and tick.tag != tag:
+            raise ValueError(f"Cannot replace TICK[{tick.tag}] with TICK[{tag}]")
+        if tag in _tick_tags(self._circuit[:-1]):
+            raise ValueError(f"Duplicate boundary TICK[{tag}]")
+        if not tick.tag:
+            self._circuit.pop()
+            self._circuit.append("TICK", tag=tag)
+            self._journal.retag_boundary(self._circuit)
+        self._pending_boundary = None
+
+    def mark_live_boundary(self) -> None:
+        """Equivalent to mark_boundary("live-boundary")."""
+        self.mark_boundary(LIVE_BOUNDARY_TAG)
 
     def _append_data_readout_layer(self, final_measurements, *, noiseless=False, live_boundary=False):
         """Emit the original one-call XYZ layer and return its physical order."""
-        if len(self._circuit) > 0 and self._circuit[-1].name != "TICK":
-            self._circuit.append("TICK")
-        if live_boundary:
-            self.mark_live_boundary()
+        self._start_layer(live_boundary=live_boundary)
         n = self.tracker.num_qubits
         sorted_indices = []
         tag = "noiseless" if noiseless else ""
@@ -1690,6 +1833,7 @@ class CircuitBuilder:
                 stream as the tracker. Its historical targets are finalized
                 before noise injection; the builder's buffer is not replaced.
         """
+        self._check_boundary_resolved()
         # 1. Construct the expected factory method name
         method_name = f"from_{noise_model}"
 
@@ -1770,6 +1914,7 @@ class CircuitBuilder:
         native readout observables, preserving their IDs. A false option leaves
         the current buffer unchanged (it does not retract earlier exports).
         """
+        self._check_boundary_resolved()
         if self.if_detector and include_logical_history:
             self._finalize_logical_history(self._circuit)
         return self.circuit

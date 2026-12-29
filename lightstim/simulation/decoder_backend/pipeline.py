@@ -150,6 +150,12 @@ class SimulationPipeline:
         Targets default to all declared observable IDs. Explicit targets must
         be distinct and declared, including when the IDs have gaps.
         """
+        return self._run(circuit, json_metadata)
+
+    def _run(self, circuit, json_metadata=None, *, select_batch=apply_post_selection) -> SimulationStats:
+        """Allow a single-worker evaluation to count stages during selection."""
+        if select_batch is not apply_post_selection and self.config.num_workers != 1:
+            raise ValueError("Custom batch selection requires one worker")
         if self.config.batch_size <= 0:
             raise ValueError("batch_size must be positive")
         declared = set(observable_ids(circuit))
@@ -160,7 +166,7 @@ class SimulationPipeline:
                 validate_indices(values, declared, name)
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
-        return self._run_custom(circuit, meta, post_indices, targets)
+        return self._run_custom(circuit, meta, post_indices, targets, select_batch=select_batch)
 
     def enumerate_faults(
         self,
@@ -220,6 +226,7 @@ class SimulationPipeline:
         json_metadata: Dict[str, Any],
         post_select_indices: List[int],
         targets: Optional[List[int]],
+        *, select_batch=apply_post_selection,
     ) -> SimulationStats:
         """Custom sampling loop with post-selection (single or multi-process)."""
         decoder_name = self.config.decoder.name
@@ -239,6 +246,7 @@ class SimulationPipeline:
                 start,
                 reporter,
                 targets,
+                select_batch=select_batch,
             )
 
         # Resolve names and validate parameters before starting any workers.
@@ -346,6 +354,7 @@ class SimulationPipeline:
         start: float,
         reporter: ProgressReporter,
         targets: Optional[List[int]],
+        *, select_batch=apply_post_selection,
     ) -> SimulationStats:
         """Single-threaded custom loop."""
         decoder_instance = get_decoder(
@@ -374,7 +383,7 @@ class SimulationPipeline:
                 det_data, obs_data = sample(min(batch_size, self.config.max_shots - total_shots))
                 total_shots += det_data.shape[0]
 
-                det_filtered, obs_filtered = apply_post_selection(
+                det_filtered, obs_filtered = select_batch(
                     det_data, obs_data, post_select_indices,
                     post_select_observable_indices=post_observables,
                     soft_filter=soft_filter,

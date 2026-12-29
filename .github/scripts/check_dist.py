@@ -23,7 +23,7 @@ SOURCE_FILES = {
     "docs/pypi.md", "docs/getting_started.md", "docs/api/evaluation.md", "docs/api/simulation.md",
     "examples/config/lattice-surgery-cnot.json",
     "examples/config/rotated-surface-memory.json",
-    "examples/evaluation/memory.py", "examples/evaluation/true_t.py",
+    "examples/evaluation/memory.py", "examples/evaluation/stages.py", "examples/evaluation/true_t.py",
     "third_party/stim/LICENSE", "third_party/color_encoders/LICENSE",
     "third_party/stim/src/stim/stabilizers/tableau.h",
 }
