@@ -42,6 +42,11 @@ call `builder.to_stim_circuit()` before reading `builder.atomic_operations`
 so the trace includes finalized observables. Discard partial state after
 a failed build.
 
+For a [physical T or T_DAG block](ir.md#3-circuitbuilder--circuit-construction),
+the trace counts the corresponding tagged S or S_DAG gates in the tracking
+circuit. Use `builder.to_clifft_text()` to get the physical instructions.
+Calling Stim directly on the drawing executes the Clifford placeholders.
+
 ## Inspect a shared tick
 
 The last two SWAPs of this logical Hadamard share tick 19 with the first

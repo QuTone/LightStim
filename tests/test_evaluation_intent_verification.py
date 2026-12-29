@@ -132,6 +132,19 @@ def test_reject_invalid_record_indices_and_invalid_codes():
             verify_logical_intent(context, LogicalIntent("+Z"))
 
 
+@pytest.mark.parametrize("gate, target", [("S", "+Y"), ("S_DAG", "-Y")])
+@pytest.mark.parametrize("tag", ["true-T", "ENUM_T", "ENUM_T_DAG", "RZ_STANDIN"])
+def test_drawing_a_phase_cannot_certify_its_clifford_substitute(gate, target, tag):
+    program = f"RX 0\n{gate}[{tag}] 0"
+    for prefix in (stim.Circuit(program), program):
+        context = DeliveryContext(
+            prefix, data_qubits=(0,), checks=(), postselect=(),
+            logical_xz=((FramedPauli("X0", ()), FramedPauli("Z0", ())),),
+        )
+        result = verify_logical_intent(context, LogicalIntent(target), shots=2)
+        assert result.status == "inconclusive"
+
+
 def test_placeholder_expectation_is_not_a_projective_measurement():
     ctx = _qubit("R 0\nMPP[ENUM_EXP_VAL] X0", x=(0,))
     assert verify_logical_intent(ctx, LogicalIntent("+X"), shots=2).status == "inconclusive"

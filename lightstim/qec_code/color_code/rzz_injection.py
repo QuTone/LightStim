@@ -24,6 +24,7 @@ from typing import Dict, Optional, Tuple
 
 import stim
 
+from lightstim.ir._physical_unitary import is_placeholder
 from lightstim.qec_code.color_code.code_patch import ColorCode
 
 RZZ_STANDIN_TAG = "RZZ_STANDIN"
@@ -173,6 +174,11 @@ def to_clifft_text(circuit: stim.Circuit, theta: float) -> str:
         elif instruction.name == "S" and instruction.tag == RZ_STANDIN_TAG:
             targets = " ".join(str(t.value) for t in instruction.targets_copy())
             lines.append(f"R_Z({theta / 3.141592653589793:.16g}) {targets}")
+        elif is_placeholder(instruction):
+            raise ValueError(
+                f"Unresolved physical gate placeholder {instruction.name}[{instruction.tag}]. "
+                "Use the originating builder or protocol to export the physical circuit."
+            )
         else:
             lines.append(str(stim.CircuitInstruction(
                 instruction.name, instruction.targets_copy(), instruction.gate_args_copy())))

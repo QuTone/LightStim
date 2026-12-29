@@ -11,6 +11,7 @@ from time import perf_counter
 
 import numpy as np
 
+from lightstim.ir._physical_unitary import reject_t_proxy
 from lightstim.noise.config import NoiseConfig
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, get_decoder
 from lightstim.simulation.decoder_backend._accounting import validate_targets
@@ -26,6 +27,7 @@ from .results import append_result_row, canonical_json, config_digest, point_con
 def sample_full_postselection(circuit, *, max_shots, max_errors, batch_size, seed=0,
                               num_workers=1, target_observable_indices=None, observable_failure_mode="any"):
     """Count raw failures on declared targets. The rate is NaN if no shot survives."""
+    reject_t_proxy(circuit)
     if min(batch_size, max_errors, max_shots, num_workers) < 1:
         raise ValueError("Shot, error, worker and batch limits must be positive")
     if type(seed) is not int or not 0 <= seed < 2**64:

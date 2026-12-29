@@ -8,6 +8,7 @@ from .core import (
     DecodeResult,
     compile_decoder,
 )
+from .feedback import FeedbackTable, compile_feedback_table
 from .pcm import dem_to_check_matrices
 from .pipeline import ExperimentTask, SimulationPipeline
 from .post_select import (
@@ -32,6 +33,7 @@ __all__ = [
     "DecoderConfig",
     "DecoderContext",
     "ExperimentTask",
+    "FeedbackTable",
     "PipelineConfig",
     "SectorResult",
     "SectorSolver",
@@ -41,6 +43,7 @@ __all__ = [
     "apply_post_selection",
     "as_sinter_decoder",
     "compile_decoder",
+    "compile_feedback_table",
     "compile_sector_solver",
     "dem_to_check_matrices",
     "get_decoder",

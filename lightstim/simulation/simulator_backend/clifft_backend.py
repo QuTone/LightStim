@@ -20,6 +20,8 @@ from typing import Literal, TextIO
 import numpy as np
 import stim
 
+from lightstim.ir._physical_unitary import clifft_lines, has_placeholder_text
+
 
 # Brackets on these Clifft instructions identify tables or transitions.
 _TAG = re.compile(
@@ -46,6 +48,8 @@ class ClifftSampler:
     ``seed + batch_index`` modulo 2**64, starting with batch index zero.
     ``runtime_frame="auto"`` enables record-controlled Clifford gates such as
     conditional S. ``clifft_version`` reports the worker's actual runtime.
+    Set ``inspect_circuit=True`` to also obtain ``active_qubits`` and
+    ``has_noise`` from Clifft. By default these attributes are None.
     """
 
     def __init__(
@@ -58,9 +62,12 @@ class ClifftSampler:
         runtime_frame: bool | Literal["auto"] = "auto",
         max_peak_rank: int = 24,
         timeout: float = 300.0,
+        inspect_circuit: bool = False,
     ) -> None:
         if not isinstance(circuit_text, str):
             raise TypeError("circuit_text must be Clifford+T circuit text")
+        if has_placeholder_text(circuit_text):
+            raise ValueError("Replace each placeholder with its physical gate before Clifft sampling")
         if not isinstance(runtime_frame, bool) and runtime_frame != "auto":
             raise ValueError("runtime_frame must be True, False, or 'auto'")
         for name, value, minimum in (
@@ -94,6 +101,7 @@ class ClifftSampler:
                 "threads": threads,
                 "runtime_frame": runtime_frame,
                 "max_peak_rank": max_peak_rank,
+                "inspect_circuit": inspect_circuit,
             }), encoding="utf-8")
             worker = Path(__file__).with_name("_clifft_worker.py")
             with self._stderr_path.open("wb") as stderr:
@@ -114,6 +122,9 @@ class ClifftSampler:
             response = self._receive("compilation", "widths")
             self.clifft_version: str = response["clifft_version"]
             self._widths = response["widths"]
+            self.num_measurements: int = self._widths["measurements"]
+            self.active_qubits = frozenset(response["active_qubits"]) if inspect_circuit else None
+            self.has_noise: bool | None = response.get("has_noise")
         except BaseException:
             self.close()
             raise
@@ -201,21 +212,7 @@ class ClifftSampler:
 
 def _clifft_lines(circuit: stim.Circuit) -> Iterator[str]:
     """Keep full probability precision when passing a Stim circuit as text."""
-    for op in circuit:
-        if isinstance(op, stim.CircuitRepeatBlock):
-            # Clifft consumes untagged instructions. Keep repetitions compact.
-            yield f"REPEAT {op.repeat_count} {{"
-            yield from _clifft_lines(op.body_copy())
-            yield "}"
-            continue
-        text = str(op)
-        args = op.gate_args_copy()
-        if args and stim.gate_data(op.name).is_noisy_gate:
-            # Stim display text rounds to six significant digits. The last
-            # opening parenthesis follows any parentheses in an instruction tag.
-            prefix, _, rest = text.rpartition("(")
-            text = prefix + "(" + ",".join(map(repr, args)) + ")" + rest.partition(")")[2]
-        yield text
+    yield from clifft_lines(circuit, {}, strip_tags=False)
 
 
 def _validate_record_observables(circuit: stim.Circuit) -> None:

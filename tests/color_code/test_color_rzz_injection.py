@@ -32,6 +32,12 @@ from lightstim.qec_code.color_code import (
 pytestmark = pytest.mark.smoke
 
 
+@pytest.mark.parametrize("gate", ["S", "S_DAG"])
+def test_rotation_export_rejects_unrelated_physical_proxy(gate):
+    with pytest.raises(ValueError, match="Unresolved physical gate placeholder"):
+        to_clifft_text(stim.Circuit(f"{gate}[true-T] 0"), math.pi / 4)
+
+
 def build(distance, **kwargs):
     return build_quiet(ColorRZZInjectionExperiment(distance=distance, **kwargs).build)
 

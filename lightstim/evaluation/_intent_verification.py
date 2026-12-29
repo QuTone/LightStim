@@ -4,20 +4,17 @@ from itertools import chain
 from numbers import Real
 from random import Random
 
+import numpy as np
 import stim
 
-from lightstim.analysis.faults._phase import ROTATION_STANDINS
+from lightstim.ir._physical_unitary import has_placeholder_text, is_placeholder
+from lightstim.simulation.simulator_backend import ClifftSampler
 
 from ._completeness import _Basis, _MAX_COLUMNS, _pauli_mask
 from ._delivery import DeliveryContext, LogicalIntentReport
 from ._intent import LogicalIntent, _index
 from ._pauli_products import _BLOCH
 from ._records import _expanded_work
-
-
-_PROXIES = ROTATION_STANDINS | {
-    ("S", "ENUM_T"), ("S", "ENUM_T_DAG"), ("MPP", "ENUM_EXP_VAL"),
-}
 
 
 class _Unavailable(Exception):
@@ -35,7 +32,7 @@ def _check_prefix(circuit, data, paulis):
     active = set()
     retired = set()
     for op in circuit.flattened():
-        if (op.name, op.tag) in _PROXIES:
+        if is_placeholder(op):
             raise _Unavailable(f"Cannot verify the physical state from a {op.tag} placeholder")
         gate = stim.gate_data(op.name)
         if op.name == "MPAD" or not (gate.is_unitary or gate.is_reset or gate.produces_measurements):
@@ -152,6 +149,36 @@ def _stim_rows(context, prefix, paulis, shots, seed):
         yield sim.current_measurement_record(), (sim.peek_observable_expectation(p) for p in paulis)
 
 
+def _clifft_rows(context, text, paulis, shots, seed):
+    # The sampler normally removes Stim tags before compiling. Catch known
+    # placeholders first so a tagged S never stands in for a physical T.
+    if has_placeholder_text(text):
+        raise _Unavailable("Supply the physical Clifft program without proxy gates")
+    # Clifft accepts unsigned products. Restore signs including the phase of iXZ.
+    words = ["*".join(f"{'IXYZ'[p[q]]}{q}" for q in p.pauli_indices()) for p in paulis]
+    signs = np.array([p.sign.real for p in paulis])
+    program = text + "\nEXP_VAL " + " ".join(words) + "\n"
+    with ClifftSampler(program, seed=seed, inspect_circuit=True) as sampler:
+        if sampler.has_noise:
+            raise ValueError("Supply a noiseless Clifft program ending at delivery")
+        missing = set(context.data_qubits) - sampler.active_qubits
+        if missing:
+            raise _Unavailable(f"Output data qubits absent or already read out: {sorted(missing)}")
+        _check_records(context, sampler.num_measurements)
+        remaining = shots
+        while remaining:
+            count = min(remaining, 4096)
+            batch = sampler.sample_batch(count)
+            # Earlier EXP_VAL instructions retain their original columns.
+            if batch.expectations.shape[1] < len(words):
+                raise RuntimeError("Missing Clifft delivery expectations")
+            values = batch.expectations[:, -len(words):] * signs
+            if not np.isfinite(values).all() or (np.abs(values) > 1 + 1e-9).any():
+                raise RuntimeError("Invalid Clifft Pauli expectation")
+            yield from zip(batch.measurements, values)
+            remaining -= count
+
+
 def _parity(record, indices):
     return sum(int(record[i]) for i in indices) % 2
 
@@ -179,7 +206,9 @@ def verify_logical_intent(
 
     Use DeliveryContext(prefix, ...) for an already truncated circuit or
     DeliveryContext.from_stim(circuit, delivery_tick=..., ...) for an existing
-    separator. A tick declared on the intent must match the context.
+    separator. A tick declared on the intent must match the context. Supply
+    literal noiseless Clifft text ending at delivery for physical Clifford+T
+    circuits. Existing EXP_VAL probes may precede the handoff.
     Each accepted trajectory is checked first against the code and then
     against signed target generators or single-output Bloch directions.
     Consistency applies only to sampled accepted trajectories.
@@ -204,9 +233,10 @@ def verify_logical_intent(
         probes = tuple(_probes(context, intent))
         paulis = [p for _, terms in probes for _, p, _ in terms]
         prefix = context.prefix
+        sample = _stim_rows if isinstance(prefix, stim.Circuit) else _clifft_rows
         accepted = mismatches = 0
         first = detail = None
-        for shot, (record, values) in enumerate(_stim_rows(context, prefix, paulis, int(shots), int(seed))):
+        for shot, (record, values) in enumerate(sample(context, prefix, paulis, int(shots), int(seed))):
             if any(_parity(record, row) != bit for row, bit in context.postselect):
                 continue
             accepted += 1
