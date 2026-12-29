@@ -29,6 +29,7 @@ from lightstim.qec_code.surface_code.unrotated import (
     UnrotatedSurfaceCodeLogicalOpSet,
 )
 from lightstim.qec_code.surface_code.unrotated.operation import _get_fold_yx_pairs
+from lightstim.ir._physical_unitary import reject_t_proxy
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.tracker import SyndromeTracker
@@ -298,6 +299,7 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     paths, including for timeout flags emitted by ``mle-ilp``.
     """
 
+    reject_t_proxy(circuit)
     decoder_params = decoder_params or {}
     decoder_config = DecoderConfig(
         decoder_name,
