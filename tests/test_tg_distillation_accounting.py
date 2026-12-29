@@ -92,6 +92,16 @@ def test_calibration_propagates_decoder_failure_policy(monkeypatch, protocol, ro
     assert captured["config"].on_decode_failure == "discard"
 
 
+def test_transformed_tg_loop_rejects_a_physical_t_proxy():
+    circuit = stim.Circuit("S[true-T] 0") + _two_observable_circuit()
+    with pytest.raises(ValueError, match="true-T placeholder"):
+        run_simulation(
+            circuit=circuit, magic_qubits=set(), p=0.0, p_injected=0.0, mode="injection",
+            T=[[0, 1], [1, 0]], ps_indices=[], target_indices=[0], decoder_name="mle-ilp",
+            max_shots=4, num_workers=1,
+        )
+
+
 def test_transformed_tg_loop_does_not_overshoot_max_shots():
     transform = np.array([[0, 1], [1, 0]], dtype=np.uint8)
     stats = run_simulation(

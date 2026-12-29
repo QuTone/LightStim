@@ -33,6 +33,12 @@ def has_t_proxy(circuit: stim.Circuit) -> bool:
     return False
 
 
+def reject_t_proxy(circuit: stim.Circuit) -> None:
+    """Guard direct Clifford execution before a tag can be lost."""
+    if has_t_proxy(circuit):
+        raise ValueError(T_PROXY_ERROR)
+
+
 def is_placeholder(op: stim.CircuitInstruction) -> bool:
     return (op.name, op.tag.upper()) in PHYSICAL_PLACEHOLDERS
 
@@ -68,6 +74,10 @@ def physical_block(text: str, width: int) -> stim.Circuit:
         circuit.append(op)
     if not len(circuit) or circuit.num_qubits > width:
         raise ValueError("Expected a non-empty block on qubits in the tracker")
+    # Stim parses anti-Hermitian products such as SPP X0*Z0 but rejects
+    # them at tableau construction. Check before committing a TICK or proxy.
+    if any(op.name in ("SPP", "SPP_DAG") for op in circuit):
+        stim.Tableau.from_circuit(circuit)
     return circuit
 
 
