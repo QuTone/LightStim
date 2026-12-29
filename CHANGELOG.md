@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Export physical T and T_DAG gates for Clifft, verify a physical delivery
+  and compile a stateless decoder into a feedback table.
+
 - Sinter is optional for core simulation, MLE-ILP and PyMatching. Use
   `lightstim[sinter]` for Sinter export and file-based decoding.
   The `decoders` and `dev` extras continue to install Sinter.

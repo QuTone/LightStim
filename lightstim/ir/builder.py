@@ -10,6 +10,7 @@ _log = logging.getLogger(__name__)
 
 from ..ir import LIVE_BOUNDARY_TAG
 from .._postselection_tags import postselect_detector_tag
+from ._physical_unitary import check_noiseless_tags, clifft_lines, phase_positions, physical_block
 from ._recording import _Journal, _record
 from .trace import AtomicOperationTrace
 from ..ir.tracker import POST_SELECT_TAG, SyndromeTracker, _append_detector
@@ -165,6 +166,7 @@ class CircuitBuilder:
         self.tracker = tracker
         self.system = system_config
         self._circuit = stim.Circuit()
+        self._phase_proxies: dict[int, stim.CircuitInstruction] = {}
         self.if_detector = if_detector
         self._journal = _Journal(self)
         self._pending_boundary = None
@@ -260,6 +262,11 @@ class CircuitBuilder:
         # Insert at position start_index (first n_old instructions are existing coords)
         if start_index < self._journal.offset:
             self._journal.offset += len(new_coords_circuit)
+        if self._phase_proxies:
+            self._phase_proxies = {
+                (i + len(new_coords_circuit) if i >= start_index else i): op
+                for i, op in self._phase_proxies.items()
+            }
         self._circuit = self._circuit[:start_index] + new_coords_circuit + self._circuit[start_index:]
 
     def initialize(self, init_dict: Dict[int, str], n: int, noiseless: bool = False):
@@ -378,6 +385,8 @@ class CircuitBuilder:
         if not blocks:
             raise ValueError("measurement_blocks must not be empty.")
         if noiseless:
+            for block in blocks:
+                check_noiseless_tags(block)
             blocks = tuple(_make_noiseless(block) for block in blocks)
 
         end_tags = _round_labels(end_tag, rounds, _boundary_tag, "end_tag")
@@ -1364,7 +1373,7 @@ class CircuitBuilder:
 
 
     @_record
-    def apply_unitary_block(self, unitary_block: stim.Circuit, noiseless: bool = False):
+    def apply_unitary_block(self, unitary_block: stim.Circuit | str, noiseless: bool = False):
         """
         Applies a unitary circuit block and updates the tracker's tableau.
 
@@ -1372,12 +1381,23 @@ class CircuitBuilder:
         need to update the stabilizer tableau to reflect the unitary transformation.
 
         Args:
-            unitary_block: A Stim circuit containing only unitary operations (no measurements/resets).
+            unitary_block: A unitary Stim circuit or one instruction per line
+                of physical text, e.g. ``"H 0\nT 0\nT_DAG 1"``. Text supports
+                untagged Stim unitaries, TICK, T and T_DAG on quantum targets.
+                T and T_DAG appear as tagged S and S_DAG in the Stim circuit
+                and atomic trace. Use to_clifft_text() for the physical gates.
+                Check detector validity separately on the physical protocol.
             noiseless: If True, tag all gate instructions with 'noiseless' so that
-                       noise injection rules skip them.
+                       noise injection rules skip them. Incompatible with T tags.
         """
-        # Append the unitary block to the circuit
+        physical = isinstance(unitary_block, str)
+        if physical:
+            unitary_block = physical_block(unitary_block, self.tracker.num_qubits)
+        if noiseless:
+            check_noiseless_tags(unitary_block)
         self._start_layer()
+        if physical:
+            self._phase_proxies.update(phase_positions(unitary_block, len(self._circuit)))
 
         if noiseless:
             # Re-emit each instruction with the noiseless tag
@@ -1909,6 +1929,9 @@ class CircuitBuilder:
     def to_stim_circuit(self, *, include_logical_history: bool = True) -> stim.Circuit:
         """Return the finished circuit, including historical targets by default.
 
+        Physical T and T_DAG gates use tagged Clifford proxies in this view.
+        Call to_clifft_text() to execute those physical gates.
+
         ``circuit`` remains the mutable construction buffer. Call this method
         only after constructing the protocol; it appends new targets after the
         native readout observables, preserving their IDs. A false option leaves
@@ -1918,3 +1941,15 @@ class CircuitBuilder:
         if self.if_detector and include_logical_history:
             self._finalize_logical_history(self._circuit)
         return self.circuit
+
+    def to_clifft_text(self, *, include_logical_history: bool = True) -> str:
+        """Export physical program text without importing Clifft.
+
+        Restore T and T_DAG from physical unitary blocks. Keep the current
+        measurements, detectors and observables, stripping Stim tags. Retain
+        the Stim circuit for postselection tags and boundary names. Detector
+        annotations from the tracker remain candidates until independently
+        verified. Clifft checks backend gate support when compiling the text.
+        """
+        proxy = self.to_stim_circuit(include_logical_history=include_logical_history)
+        return "\n".join(clifft_lines(proxy, self._phase_proxies))

@@ -46,7 +46,7 @@ class DeliveryContext:
     """Snapshot of one protocol handoff, independent of the requested state.
 
     The prefix ends at delivery, before destructive readout. Stim verification
-    removes noise.
+    removes noise. A string holds literal Clifft program text, never a path.
     Qubits use global numbering.
     The supplied encoding defines how to interpret the output. This snapshot
     alone cannot establish whether the protocol built the intended code.
@@ -57,7 +57,7 @@ class DeliveryContext:
     must hold. Use () for unconditional delivery and None for an unknown rule.
     """
 
-    _prefix: stim.Circuit = field(repr=False)
+    _prefix: stim.Circuit | str = field(repr=False)
     delivery_tick: int | str | None = field(default=None, init=False)
     _tick_alias: int | str | None = field(default=None, init=False, repr=False)
     data_qubits: tuple[int, ...]
@@ -67,12 +67,12 @@ class DeliveryContext:
     postselect: tuple[_Condition, ...] | None
 
     def __init__(
-        self, prefix: stim.Circuit, *, data_qubits: tuple[int, ...],
+        self, prefix: stim.Circuit | str, *, data_qubits: tuple[int, ...],
         checks: tuple[FramedPauli, ...], logical_xz: tuple[_XZ, ...],
         postselect: tuple[_Condition, ...] | None, outputs: tuple[_Address, ...] | None = None,
     ):
-        if not isinstance(prefix, stim.Circuit):
-            raise TypeError("Expected a Stim circuit")
+        if not isinstance(prefix, (stim.Circuit, str)):
+            raise TypeError("Expected a Stim circuit or Clifft program text")
         checks = tuple(checks)
         pairs = tuple((x, z) for x, z in logical_xz)
         if not all(isinstance(p, FramedPauli) for p in chain(checks, *pairs)):
@@ -81,7 +81,7 @@ class DeliveryContext:
             postselect = tuple((_indices(row), index(bit)) for row, bit in postselect)
             if any(bit not in (0, 1) for _, bit in postselect):
                 raise ValueError("Expected a postselection bit of 0 or 1")
-        object.__setattr__(self, "_prefix", prefix.copy())
+        object.__setattr__(self, "_prefix", prefix.copy() if isinstance(prefix, stim.Circuit) else prefix)
         object.__setattr__(self, "data_qubits", _indices(data_qubits))
         object.__setattr__(self, "checks", checks)
         object.__setattr__(self, "logical_xz", pairs)
@@ -106,8 +106,8 @@ class DeliveryContext:
         return context
 
     @property
-    def prefix(self) -> stim.Circuit:
-        return self._prefix.copy()
+    def prefix(self) -> stim.Circuit | str:
+        return self._prefix.copy() if isinstance(self._prefix, stim.Circuit) else self._prefix
 
 
 @dataclass(frozen=True, kw_only=True)

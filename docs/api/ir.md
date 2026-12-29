@@ -470,12 +470,34 @@ and decoder-specific color coordinates.
 
 ```python
 builder.apply_unitary_block(
-    unitary_block,  # stim.Circuit — unitary gates only (no measurements/resets)
+    unitary_block,  # stim.Circuit or physical unitary text
     noiseless=False,
 )
 # Emits: TICK (if not already present) + the unitary block.
 # Tracker: conjugates stabilizer/logical tableau by the unitary's symplectic matrix.
 ```
+
+For a physical phase layer, write one instruction per line on qubits
+already allocated in the system. This example assumes qubits 0 and 1.
+
+```python
+builder.apply_unitary_block("T 0\nT_DAG 1")
+proxy = builder.to_stim_circuit()
+physical_text = builder.to_clifft_text()
+```
+
+Text accepts Stim unitary gates on quantum targets, TICK, T and T_DAG.
+The tracker follows `S[true-T]` and `S_DAG[true-T]` respectively. This is
+a structural proxy convention. It makes no prediction about the nearest
+Clifford for an arbitrary angle. Keep the original builder to export the
+physical text. Editing a recorded phase or stripping its tag can break
+that correspondence. For an ideal T layer omit the noise injector.
+The option `noiseless=True` would replace these tags and is rejected.
+
+Check candidate detectors and observable signs on the physical program.
+If a detector is removed, rebuild or remap any decoder model to the same
+ordered check set. A proxy completeness check alone cannot validate that
+model for physical non-Clifford faults.
 
 ### E. Coupler activation
 

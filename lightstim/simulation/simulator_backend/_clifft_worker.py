@@ -5,6 +5,40 @@ from pathlib import Path
 import sys
 
 
+def _inspect(clifft, text, program):
+    """Read the physical schedule using the same parser that compiled it."""
+    circuit = clifft.parse(text, max_ops=2_000_000)
+    if circuit.num_measurements != program.num_measurements:
+        raise ValueError("Clifft measurement layout changed during compilation")
+    active, retired = set(), set()
+    noise = any(program.noise_site_probabilities)
+    probes = 0
+    for op in circuit.nodes:
+        gate = op.gate.name
+        if gate == "EXP_VAL":
+            probes += 1
+            continue
+        if gate in ("MPAD", "MPARITY", "MCONTROL", "CONTROL_TABLE", "DETECTOR", "OBSERVABLE_INCLUDE"):
+            continue
+        if (gate.endswith("_ERROR") or gate.startswith(("DEPOLARIZE", "PAULI_CHANNEL_"))
+                or gate == "READOUT_NOISE"):
+            continue
+        if gate.startswith(("HERALD_", "LOSS", "LEAKAGE", "LEVEL_TRANSITION")):
+            noise = True
+        for target in op.targets:
+            if target.is_rec:
+                continue
+            q = target.value
+            if gate in ("M", "MX", "MY"):
+                retired.add(q)
+            elif gate in ("R", "RX", "RY", "MR", "MRX", "MRY"):
+                retired.discard(q)
+            active.add(q)
+    if probes != program.num_exp_vals:
+        raise ValueError("Clifft expectation layout changed during compilation")
+    return {"active_qubits": sorted(active - retired), "has_noise": noise}
+
+
 def main(config_path: Path) -> None:
     try:
         import clifft
@@ -32,7 +66,8 @@ def main(config_path: Path) -> None:
         raise ValueError(
             f"Circuit peak active width {width} exceeds max_peak_rank={config['max_peak_rank']}"
         )
-    print(json.dumps({"clifft_version": clifft.__version__, "widths": {
+    info = _inspect(clifft, config["circuit_text"], program) if config["inspect_circuit"] else {}
+    print(json.dumps({"clifft_version": clifft.__version__, **info, "widths": {
         "detectors": program.num_detectors,
         "observables": program.num_observables,
         "measurements": program.num_measurements,

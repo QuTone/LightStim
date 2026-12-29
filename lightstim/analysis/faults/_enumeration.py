@@ -11,6 +11,7 @@ from typing import Literal
 
 import stim
 
+from lightstim.ir._physical_unitary import T_PROXY_ERROR, has_t_proxy, is_placeholder
 from lightstim.simulation.decoder_backend.config import DecoderConfig
 from lightstim.simulation.decoder_backend.post_select import (
     get_post_select_detector_indices,
@@ -21,7 +22,7 @@ from ._catalogue import FaultLocation, catalogue
 from ._clifford import clifford_signatures
 from ._nonclifford import BornEvaluator
 from ._phase import (
-    EXP_VAL_TAG, ROTATION_STANDINS, T_DAG_TAG, T_TAG,
+    EXP_VAL_TAG, T_DAG_TAG, T_TAG,
     QuantumEnumerationLimitError, QuantumLimits, _Budget, parse_quantum_circuit,
 )
 from ._scoring import BranchLoss, BranchScorer, reference_bits
@@ -202,10 +203,13 @@ class FaultEnumerator:
         if flat.num_observables > limits.max_work:
             raise QuantumEnumerationLimitError("Observable width exceeds max_work")
         tags = {op.tag for op in flat}
+        # The parser reserves these tags for real gates in extended input.
+        physical_tags = {T_TAG, T_DAG_TAG, EXP_VAL_TAG}
         self.rotation_standin = next(
-            (op.tag for op in flat if (op.name, op.tag) in ROTATION_STANDINS), None
+            (op.tag for op in flat if op.tag not in physical_tags and is_placeholder(op)), None
         )
-        extended = not tags.isdisjoint((T_TAG, T_DAG_TAG, EXP_VAL_TAG))
+        self._has_t_proxy = self.rotation_standin is not None and has_t_proxy(flat)
+        extended = not tags.isdisjoint(physical_tags)
         if backend == "auto":
             backend = "born" if extended else "clifford"
         if backend == "clifford" and extended:
@@ -302,6 +306,8 @@ class FaultEnumerator:
 
     def evaluate(self, faults: Sequence[tuple[int, int]]) -> FaultResponse:
         """Replay (location index, alternative index) pairs with all other sites ideal."""
+        if self._has_t_proxy:
+            raise ValueError(T_PROXY_ERROR)
         chosen = tuple(faults)
         sites = set()
         for site, alt in chosen:
@@ -366,6 +372,8 @@ class FaultEnumerator:
         including the no-fault set. witness_limit is per order. If a budget is
         exceeded the call raises and returns no partial report.
         """
+        if self._has_t_proxy:
+            raise ValueError(T_PROXY_ERROR)
         _validate_limits(max_order, max_configurations, witness_limit)
         order = min(len(self.locations), max_order)
         counts, masses, tail = _order_masses(self.locations, order, max_configurations)

@@ -31,8 +31,8 @@ def test_handoff_keeps_the_prefix_and_frame_at_delivery():
     assert delivery.postselect == (((0,), 1),)
 
 
-def test_unknown_rules_are_preserved():
-    program = stim.Circuit("H 0")
+@pytest.mark.parametrize("program", [stim.Circuit("H 0"), "H 0\nR_Z(0.25) 0\n"])
+def test_unknown_rules_are_preserved(program):
     delivery = DeliveryContext(
         program, data_qubits=(0,), checks=(), postselect=None,
         logical_xz=((FramedPauli("X0", None), FramedPauli("Z0", ())),),

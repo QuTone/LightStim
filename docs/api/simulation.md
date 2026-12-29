@@ -297,6 +297,37 @@ pipeline emits a warning when this option is enabled.
 
 ---
 
+## Compile a feedback table
+
+For a small, fixed decision model, tabulate the existing decoder before
+running the quantum circuit. Here each of two checks predicts a different
+logical flip. Only the first logical measurement needs a correction.
+
+```python
+import stim
+from lightstim.simulation.decoder_backend import (
+    DecoderContext, compile_feedback_table, get_decoder,
+)
+
+model = stim.DetectorErrorModel("error(0.1) D0 L0\nerror(0.2) D1 L1")
+table = compile_feedback_table(
+    get_decoder("pymatching"), DecoderContext(dem=model), target_observables=(0,),
+)
+assert table.entries == (0, 0, 1, 1)
+print(table.to_clifft("flips", rec_offsets=(-2, -1)))
+```
+
+Supply one record per detector, in order, with its reference bit already
+removed. These records must be available at the decision point. Detector 0
+is the most significant index bit. The emitted `MCONTROL` appends one
+predicted flip per target in request order. XOR a prediction with the raw
+logical parity once to obtain the control bit.
+
+This requires a deterministic, stateless decoder defined on all input
+patterns. One table accepts 1 to 16 inputs and 1 to 32 targets. Preparation
+cost grows as `2**n` for n checks. Clifft can run this table without a host
+callback. A changing model or unbounded history needs a different approach.
+
 ## `ClifftSampler`
 
 `lightstim.simulation.clifft_backend.ClifftSampler` samples physical Clifford+T
