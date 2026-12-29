@@ -326,12 +326,16 @@ def export_benchmarks_json(csv_path, config, output=None):
             try:
                 row = normalize_result_row({k: v for k, v in raw.items() if v != ""})
                 overrides = _json_object(row, "config_overrides")
+                implementation = _json_object(row, "decoder_implementation")
                 if effective is None:
                     effective = ExperimentConfig.from_dict({**config.spec, **overrides}) if overrides else config
                     effective_overrides = overrides
+                    recorded_implementation = implementation
                     run_digest = config_digest(effective.spec)
                 elif overrides != effective_overrides:
                     raise ValueError("Export one effective run configuration per benchmarks.json")
+                elif implementation != recorded_implementation:
+                    raise ValueError("Export one decoder implementation per benchmarks.json")
                 if (effective["protocol_id"] != config["protocol_id"] or
                         row["protocol_id"] and row["protocol_id"] != effective["protocol_id"]):
                     raise ValueError("Row belongs to another protocol")
@@ -372,6 +376,8 @@ def export_benchmarks_json(csv_path, config, output=None):
     if not groups:
         raise ValueError("Benchmark CSV contains no measured points")
     provenance = {"kind": "measured", "config": effective.spec}
+    if recorded_implementation:
+        provenance["decoder_implementation"] = recorded_implementation
     if has_legacy:
         provenance["note"] = "The supplied config describes legacy CSV rows whose run configuration digest was not recorded."
     document = {

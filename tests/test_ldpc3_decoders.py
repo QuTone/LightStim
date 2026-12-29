@@ -100,6 +100,32 @@ def test_vibe_uses_original_circuit_and_respects_supplied_dem():
     assert not model.decode_batch(rows).predictions.any()
 
 
+@pytest.mark.parametrize("name,options", [
+    ("vibe", {"ensemble_size": 1}),
+    ("vibe", {"method": "full", "ensemble_size": 1}),
+    ("bposd", {"method": "sector_passing"}),
+])
+def test_disjoint_errors_require_explicit_opt_in(name, options):
+    # Isolate the adapter's DEM policy with two mutually exclusive faults.
+    circuit = stim.Circuit("""
+        R 0 1
+        CORRELATED_ERROR(0.29) X0
+        ELSE_CORRELATED_ERROR(0.30) X1
+        M 0 1
+        DETECTOR rec[-2]
+        DETECTOR rec[-1]
+        OBSERVABLE_INCLUDE(0) rec[-2]
+    """)
+    decoder = get_decoder(name, **options)
+    with pytest.raises(ValueError, match="approximate_disjoint_errors"):
+        compile_decoder(decoder, DecoderContext(circuit))
+
+    ctx = DecoderContext(circuit, approximate_disjoint_errors=True)
+    for task in (ctx, DecoderContext(circuit, dem=ctx.dem)):
+        result = compile_decoder(decoder, task).decode_batch([[0, 0], [1, 0], [0, 1]])
+        assert result.predictions.tolist() == [[0], [1], [0]]
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_zero_width_models_and_noiseless_syndromes(name):
     decoder = get_decoder(name)

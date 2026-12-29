@@ -32,6 +32,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from lightstim.config.runner import check_decoder_checkpoint, decoder_checkpoint
 from lightstim.protocols.fold_transversal import (
     build_gate_verification_circuit,
     build_s_oneway_circuit,
@@ -73,7 +74,7 @@ PYMATCHING_DECODER = DecoderConfig(name="pymatching", backend="cpu")
 # Checkpoint result columns — excluded from deduplication key
 _CK_RESULT_COLS = frozenset({
     "shots", "post_selected_shots", "post_selection_rate",
-    "errors", "logical_error_rate", "seconds", "decoder",
+    "errors", "logical_error_rate", "seconds", "decoder", "decoder_implementation",
 })
 
 
@@ -91,10 +92,12 @@ def _run_tasks(task_list, max_shots, max_errors, num_workers, checkpoint_path, d
     existing_records = []
     done_keys = set()
     cp = Path(checkpoint_path)
+    implementation = decoder_checkpoint(decoder_config)
     if cp.exists():
         df_ck = pd.read_csv(cp)
         existing_records = df_ck.to_dict("records")
         for rec in existing_records:
+            check_decoder_checkpoint(rec, implementation, cp)
             done_keys.add(_ck_key(rec))
         print(f"  Checkpoint: {len(done_keys)} tasks already done, skipping.")
 
@@ -132,6 +135,8 @@ def _run_tasks(task_list, max_shots, max_errors, num_workers, checkpoint_path, d
             "seconds": stats.seconds,
             "decoder": stats.decoder,
         }
+        if implementation:
+            row["decoder_implementation"] = implementation
         new_records.append(row)
 
         # Persist immediately — a kill/OOM never loses this result

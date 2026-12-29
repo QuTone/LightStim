@@ -9,6 +9,7 @@ import stim
 
 from lightstim.config import ExperimentConfig, expand_sweep, export_benchmarks_json, load_config
 from lightstim.config.cli import run_cli
+from lightstim.config.results import append_result_row
 from lightstim.config.runner import _sample, run_experiment, sample_full_postselection
 
 
@@ -47,6 +48,72 @@ def test_numeric_override_preserves_digest_on_export(tmp_path):
     distance = exported["provenance"]["config"]["parameters"]["distance"]
     assert type(distance) is float and distance == 3.0
     assert exported["series"][0]["points"][0]["shots"] == 2
+
+
+@pytest.mark.parametrize("decoder", [
+    {"name": "bposd"},
+    {"chain": [{"name": "ldpc-bp"}, {"name": "bposd", "on_decode_failure": "discard"}]},
+])
+def test_cpu_bp_checkpoint_requires_matching_implementation(tmp_path, monkeypatch, decoder):
+    pytest.importorskip("ldpc", minversion="3")
+    spec = load_config(MEMORY).spec
+    del spec["sweep"]
+    config = ExperimentConfig({**spec, "decoder": decoder})
+    monkeypatch.setattr("lightstim.config.runner._sample", lambda *args, **kwargs: {
+        "shots": 10, "accepted": 10, "errors": 1, "logical_error_rate": 0.1,
+    })
+    path = run_experiment(config, tmp_path / "result.csv")
+    initial = path.read_bytes()
+    run_experiment(config, path)
+    assert path.read_bytes() == initial
+    with path.open(newline="") as src:
+        row, = csv.DictReader(src)
+    identity = json.loads(row["decoder_implementation"])
+    last = identity["stages"][-1]
+    assert last["options"]["min_sum_normalization"] == 0.875
+    assert last["on_decode_failure"] == ("discard" if "chain" in decoder else "error")
+    monkeypatch.setattr("lightstim.config.runner.version", lambda name: "different")
+    with pytest.raises(ValueError, match="decoder implementation"):
+        run_experiment(config, path)
+    assert export_benchmarks_json(path, config)["provenance"]["decoder_implementation"] == identity
+
+    # Older runs have the same config hash and no implementation column.
+    legacy = tmp_path / "legacy.csv"
+    del row["decoder_implementation"]
+    append_result_row(legacy, row)
+    old = legacy.read_bytes()
+    with pytest.raises(ValueError, match="decoder implementation"):
+        run_experiment(config, legacy)
+    assert legacy.read_bytes() == old
+    assert "decoder_implementation" not in export_benchmarks_json(legacy, config)["provenance"]
+    append_result_row(path, row)
+    with pytest.raises(ValueError, match="decoder implementation"):
+        export_benchmarks_json(path, config)
+
+
+def test_checkpoint_recognizes_replaced_bp_adapter(monkeypatch):
+    from lightstim.config.runner import decoder_checkpoint
+    from lightstim.simulation.decoder_backend import DecoderConfig, registry
+
+    class Plugin:
+        pass
+
+    monkeypatch.setitem(registry._decoder_registry, "bposd", {"cpu": Plugin})
+    stage, = json.loads(decoder_checkpoint(DecoderConfig("bposd")))["stages"]
+    assert stage["implementation"].endswith(".Plugin")
+    assert "package" not in stage
+
+
+def test_paper_checkpoint_cannot_reuse_legacy_cpu_bp(tmp_path):
+    pytest.importorskip("ldpc", minversion="3")
+    from paper_artifact.logical_ops import run_all
+
+    path = tmp_path / "fig5_s.csv"
+    old = "gate,shots,errors,decoder\nS,512,15,bposd\n"
+    path.write_text(old)
+    with pytest.raises(ValueError, match="decoder implementation"):
+        run_all._run_tasks([], 512, 512, 1, path, run_all.BPOSD_DECODER)
+    assert path.read_text() == old
 
 
 @pytest.mark.parametrize("cycles", [6, 0])

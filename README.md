@@ -158,7 +158,10 @@ Each CSV row records a finished sweep point, its resolved parameters, the
 number of shots accepted, and its logical error rate. `config_sha256`
 identifies the compile inputs at that point. `run_config_sha256` identifies
 the effective config including the decoder, simulation settings, and sweep.
-Repeating the command with the same output file skips completed points.
+Repeating the command with the same output file skips compatible completed
+points. CPU BP and Relay-BP runs also check `decoder_implementation`, including
+the native package version and adapter settings. Keep older CSVs for analysis
+and use a fresh output path if this field is missing or differs.
 Use a separate CSV for each configuration you want to export to JSON.
 
 All five repository benchmark runners also accept `--config`. Passing it

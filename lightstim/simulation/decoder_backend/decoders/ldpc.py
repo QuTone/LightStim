@@ -102,10 +102,12 @@ def _residual_dem(dem: stim.DetectorErrorModel) -> stim.DetectorErrorModel:
 
 def _structured_problem(context: DecoderContext, options: dict):
     """Keep circuit structure for Vibe and sector passing, respecting task overrides."""
+    # LDPC enables disjoint-error approximation on circuit inputs. Validate
+    # the context's policy before handing over the circuit for sector inference.
+    dem = context.dem
     if context.circuit_defines_dem:
         return context.circuit
 
-    dem = context.dem
     if context.circuit is not None and options.get("partition") is None:
         try:
             from ldpc.sector import SectorModel
@@ -190,12 +192,7 @@ class _LdpcDecoder(SinterCompatibleDecoder):
                     raise
                 from ldpc.dem import compile_dem
 
-                # Match LDPC's direct Circuit conversion. Explicit task DEMs
-                # already carry their own noise and take precedence.
-                dem = (
-                    problem.detector_error_model(approximate_disjoint_errors=True)
-                    if isinstance(problem, stim.Circuit) else problem
-                )
+                dem = context.dem
                 frame = compile_dem(dem)
                 if not frame.detector_offset.any() and not frame.logical_offset.any():
                     raise
