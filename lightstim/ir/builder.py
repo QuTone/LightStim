@@ -97,20 +97,22 @@ def _label_extraction(body, ticks_per_round, end_tags, groups):
     return result
 
 
-def _make_noiseless(circuit: stim.Circuit) -> stim.Circuit:
-    """Return a copy of circuit with all gate instructions tagged 'noiseless'.
+def _make_noiseless(circuit: stim.Circuit, *, tag_ticks: bool = False) -> stim.Circuit:
+    """Tag gates recursively while preserving repeat structure and labels.
 
-    Structural instructions (TICK, SHIFT_COORDS, DETECTOR, etc.) are preserved
-    as-is so that detector generation and time-shift logic are unaffected.
+    Unitary blocks also tag ticks to suppress idle noise in empty moments.
+    Syndrome extraction keeps its original tick labels.
     """
-    structural = {'TICK', 'SHIFT_COORDS', 'QUBIT_COORDS', 'DETECTOR', 'OBSERVABLE_INCLUDE'}
+    structural = {"SHIFT_COORDS", "QUBIT_COORDS", "DETECTOR", "OBSERVABLE_INCLUDE"}
+    if not tag_ticks:
+        structural.add("TICK")
     result = stim.Circuit()
     for inst in circuit:
         if isinstance(inst, stim.CircuitRepeatBlock):
-            result.append(stim.CircuitRepeatBlock(inst.repeat_count, _make_noiseless(inst.body_copy())))
+            body = _make_noiseless(inst.body_copy(), tag_ticks=tag_ticks)
+            result.append(stim.CircuitRepeatBlock(inst.repeat_count, body, tag=inst.tag))
         elif inst.name in structural:
-            args = inst.gate_args_copy() or None
-            result.append(inst.name, inst.targets_copy(), args, tag=inst.tag)
+            result.append(inst)
         else:
             args = inst.gate_args_copy() or None
             result.append(inst.name, inst.targets_copy(), args, tag="noiseless")
@@ -1399,16 +1401,7 @@ class CircuitBuilder:
         if physical:
             self._phase_proxies.update(phase_positions(unitary_block, len(self._circuit)))
 
-        if noiseless:
-            # Re-emit each instruction with the noiseless tag
-            for inst in unitary_block:
-                if isinstance(inst, stim.CircuitInstruction):
-                    self._circuit.append(
-                        inst.name, inst.targets_copy(), inst.gate_args_copy(),
-                        tag="noiseless",
-                    )
-        else:
-            self._circuit += unitary_block
+        self._circuit += _make_noiseless(unitary_block, tag_ticks=True) if noiseless else unitary_block
 
         # Update the tracker's tableau to reflect the unitary transformation
         self.tracker.process_unitary_block(unitary_block)

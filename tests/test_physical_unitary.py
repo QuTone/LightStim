@@ -11,6 +11,8 @@ from lightstim.config.runner import sample_full_postselection
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
+from lightstim.noise.config import NoiseConfig
+from lightstim.noise.injector import NoiseInjector
 from lightstim.qec_code.color_code import ColorCode, ColorCodeLogicalOpSet
 from lightstim.simulation.simulator_backend import ClifftSampler, compile_sampler
 
@@ -118,6 +120,36 @@ def test_noiseless_cannot_erase_the_marker(block):
     with pytest.raises(ValueError, match="noiseless"):
         builder.apply_unitary_block(block, noiseless=True)
     assert len(builder.atomic_operations) == len(builder.circuit) == 0
+
+
+def test_noiseless_repeated_gate_preserves_physical_state_and_repeat_labels():
+    builder, _ = _builder()
+    builder.initialize({0: "X"}, builder.system.num_qubits)
+    block = stim.Circuit("REPEAT[outer] 3 {\nREPEAT[inner] 3 {\nH 0\n}\n}")
+    builder.apply_unitary_block(block, noiseless=True)
+    builder.apply_unitary_block("T 0")
+    proxy = builder.to_stim_circuit()
+    builder.atomic_operations.validate(proxy)
+    assert "REPEAT[outer] 3" in str(proxy) and "REPEAT[inner] 3" in str(proxy)
+    hadamards = [op for op in proxy.flattened() if op.name == "H"]
+    assert sum(len(op.targets_copy()) for op in hadamards) == 9
+    assert all(op.tag == "noiseless" for op in hadamards)
+    program = builder.to_clifft_text()
+    branch, = evaluate_fixed_circuit(program + "\nEXP_VAL Z0")
+    assert branch.expectations == pytest.approx((1,))
+
+
+@pytest.mark.parametrize("repetitions", [1, 3])
+def test_noiseless_unitary_suppresses_idle_noise_in_empty_moments(repetitions):
+    builder, _ = _builder()
+    block = stim.Circuit("H 0\nTICK\nTICK") * repetitions
+    builder.apply_unitary_block(block, noiseless=True)
+    clean = builder.to_stim_circuit()
+    assert clean.num_ticks == 2 * repetitions
+    injector = NoiseInjector.from_circuit_level_with_idling(
+        NoiseConfig(p_1q=0.01, p_idle=0.125), [0, 1],
+    )
+    assert injector.inject_noise(clean) == clean
 
 
 def test_noiseless_extraction_cannot_erase_the_marker():
