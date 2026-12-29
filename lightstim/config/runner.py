@@ -15,7 +15,7 @@ from lightstim.ir._physical_unitary import reject_t_proxy
 from lightstim.noise.config import NoiseConfig
 from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, get_decoder
 from lightstim.simulation.decoder_backend._accounting import validate_targets
-from lightstim.simulation.decoder_backend.config import PipelineConfig
+from lightstim.simulation.decoder_backend.config import PipelineConfig, _budget_int
 from lightstim.simulation.decoder_backend.post_select import (
     get_post_select_detector_indices,
     get_post_select_observable_indices,
@@ -28,8 +28,10 @@ def sample_full_postselection(circuit, *, max_shots, max_errors, batch_size, see
                               num_workers=1, target_observable_indices=None, observable_failure_mode="any"):
     """Count raw failures on declared targets. The rate is NaN if no shot survives."""
     reject_t_proxy(circuit)
-    if min(batch_size, max_errors, max_shots, num_workers) < 1:
-        raise ValueError("Shot, error, worker and batch limits must be positive")
+    max_shots = _budget_int("max_shots", max_shots)
+    max_errors = _budget_int("max_errors", max_errors)
+    batch_size = _budget_int("batch_size", batch_size)
+    num_workers = _budget_int("num_workers", num_workers)
     if type(seed) is not int or not 0 <= seed < 2**64:
         raise ValueError("seed must be an unsigned 64-bit integer")
     if observable_failure_mode not in {"any", "parity"}:

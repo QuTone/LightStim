@@ -235,7 +235,91 @@ def test_idling_repeat_without_tick_falls_back_to_exact_flattened_semantics():
     ) == 1
 
 
-def test_idling_model_with_zero_idle_preserves_nested_repeat_blocks():
+@pytest.fixture
+def clean_memory():
+    from lightstim.protocols import MemoryExperiment
+    from lightstim.qec_code.surface_code.rotated import (
+        RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
+    )
+
+    return MemoryExperiment(
+        qec_patch=RotatedSurfaceCode(distance=3),
+        extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+        rounds=3,
+        live_boundary=True,
+    ).build()
+
+
+def test_idle_sweep_uses_the_current_rate_for_each_evaluation(clean_memory):
+    from lightstim import Evaluation
+
+    clean = clean_memory
+    qubits = list(range(clean.num_qubits))
+    config = NoiseConfig()
+    injector = NoiseInjector.from_circuit_level_with_idling(config, qubits)
+    ideal = Evaluation(clean, noise_injector=injector)
+    config.p_idle = 0.125
+    noisy = Evaluation(clean, noise_injector=injector)
+    fresh = NoiseInjector.from_circuit_level_with_idling(config, qubits)
+    assert noisy.circuit == fresh.inject_noise(clean)
+    assert sum(op.name == "DEPOLARIZE1" for op in noisy.circuit.flattened()) == 24
+    config.p_idle = 0
+    assert injector.inject_noise(clean) == ideal.circuit == clean
+    assert noisy.circuit != clean
+
+
+def test_xz_idle_sweep_switches_between_biased_channels_and_fallback(clean_memory):
+    config = NoiseConfig(p_idle=0.125)
+    qubits = list(range(clean_memory.num_qubits))
+    injector = NoiseInjector.from_XZ_biased(config, qubits)
+    depolarizing = injector.inject_noise(clean_memory)
+    assert sum(op.name == "DEPOLARIZE1" for op in depolarizing.flattened()) == 3
+    config.custom_params.update(p_idle_x=0.05, p_idle_z=0.03)
+    biased = injector.inject_noise(clean_memory)
+    assert biased == NoiseInjector.from_XZ_biased(config, qubits).inject_noise(clean_memory)
+    names = [op.name for op in biased.flattened()]
+    assert names.count("X_ERROR") == names.count("Z_ERROR") == 3
+    assert "DEPOLARIZE1" not in names
+    config.custom_params.clear()
+    assert injector.inject_noise(clean_memory) == depolarizing
+
+
+@pytest.mark.parametrize("name,value", [
+    ("p_1q", -0.1), ("p_2q", 1.1), ("p_idle", float("nan")),
+    ("p_meas", True), ("p_reset", -0.1), ("eta", -1), ("eta", float("inf")),
+])
+def test_invalid_xz_inputs_cannot_silently_disable_channels(name, value):
+    settings = dict(p_1q=0.1, p_2q=0.1, p_meas=0, p_reset=0, eta=0)
+    settings[name] = value
+    with pytest.raises(ValueError, match=name):
+        NoiseInjector.compute_XZ_biased_params(**settings)
+
+
+def test_xz_split_preserves_small_rates_with_numpy_bias():
+    import numpy as np
+
+    rates = NoiseInjector.compute_XZ_biased_params(
+        1e-6, 1e-6, None, None, eta=np.float16(100), p_idle=1e-6,
+    )
+    for name, budget in (("p_1q", 1e-6), ("p_2q", 5e-7), ("p_idle", 1e-6)):
+        assert rates.get(name + "_x") == pytest.approx(budget * 100 / 101)
+        assert rates.get(name + "_z") == pytest.approx(budget / 101)
+    assert rates.get("p_meas") == rates.get("p_reset") == 0
+
+
+def test_xz_rates_are_validated_even_after_construction(clean_memory):
+    config = NoiseInjector.compute_XZ_biased_params(0.1, 0.1, 0, 0, eta=0)
+    assert config.get("p_1q_x") == 0 and config.get("p_1q_z") == 0.1
+    config.custom_params["other"] = -1  # Not interpreted by the built-in model.
+    injector = NoiseInjector.from_XZ_biased(config, [0])
+    assert injector.inject_noise(clean_memory) != clean_memory
+    config.custom_params["p_2q_x"] = -0.1
+    with pytest.raises(ValueError, match="p_2q_x"):
+        injector.inject_noise(clean_memory)
+
+
+@pytest.mark.parametrize("initial_idle", [0, 0.125])
+def test_idling_model_with_zero_idle_preserves_nested_repeat_blocks(initial_idle):
     clean = stim.Circuit(
         """
         REPEAT 2 {
@@ -247,10 +331,10 @@ def test_idling_model_with_zero_idle_preserves_nested_repeat_blocks():
         """
     )
 
-    noisy = NoiseInjector.from_circuit_level_with_idling(
-        NoiseConfig(p_1q=0.125, p_idle=0),
-        [0],
-    ).inject_noise(clean)
+    config = NoiseConfig(p_1q=0.125, p_idle=initial_idle)
+    injector = NoiseInjector.from_circuit_level_with_idling(config, [0])
+    config.p_idle = 0
+    noisy = injector.inject_noise(clean)
 
     assert isinstance(noisy[0], stim.CircuitRepeatBlock)
     outer_body = noisy[0].body_copy()

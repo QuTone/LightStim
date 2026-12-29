@@ -38,9 +38,9 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/QuTone/LightStim"
-Documentation = "https://github.com/QuTone/LightStim/blob/main/docs/getting_started.md"
+Documentation = "https://github.com/QuTone/LightStim/blob/v1.0.0/docs/getting_started.md"
 Issues = "https://github.com/QuTone/LightStim/issues"
-Changelog = "https://github.com/QuTone/LightStim/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/QuTone/LightStim/blob/v1.0.0/CHANGELOG.md"
 
 [project.optional-dependencies]
 sinter = [

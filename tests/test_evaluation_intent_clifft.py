@@ -90,7 +90,9 @@ def test_conditional_s_corrects_exactly_the_odd_branch():
     for count in (0, 1, 2):
         program = prefix + feedback * count
         # Keep the earlier probes. They record T or T_DAG before feedback.
-        with ClifftSampler(program, seed=19) as sampler:
+        # Reproduce the verifier's physical stream independently of its helper.
+        first_seed = int(np.random.SeedSequence(19).generate_state(1, dtype=np.uint64)[0])
+        with ClifftSampler(program, seed=first_seed) as sampler:
             batch = sampler.sample_batch(128)
         odd = int(batch.measurements[:, 0].sum())
         assert 0 < odd < 128
@@ -148,3 +150,29 @@ def test_nonfinite_probe_is_a_backend_error(monkeypatch):
     monkeypatch.setattr(ClifftSampler, "sample_batch", invalid)
     with pytest.raises(RuntimeError, match="expectation"):
         verify_logical_intent(_qubit("RX 0\nT 0"), LogicalIntent("T"), shots=2)
+
+
+def test_adjacent_verification_seeds_do_not_reuse_trajectories(monkeypatch):
+    from lightstim.protocols import SteaneTTeleportationExperiment
+
+    delivery = SteaneTTeleportationExperiment().build_delivery()
+    batches = []
+    sample_batch = ClifftSampler.sample_batch
+
+    def capture(sampler, shots):
+        batch = sample_batch(sampler, shots)
+        batches.append(batch.measurements.tobytes())
+        return batch
+
+    monkeypatch.setattr(ClifftSampler, "sample_batch", capture)
+
+    def run(seed):
+        batches.clear()
+        result = verify_logical_intent(delivery, LogicalIntent("T"), shots=8192, seed=seed)
+        assert result.status == "consistent" and result.accepted == 8192
+        assert len(batches) == 2
+        return tuple(batches)
+
+    first = run(21)
+    assert first == run(21)
+    assert set(first).isdisjoint(run(22))

@@ -4,6 +4,7 @@ import math
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from numbers import Integral, Real
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence
 
 from .. import complementary_gap
@@ -30,7 +31,12 @@ def normalize_decoder(name: str, backend: str | None = None) -> tuple[str, str]:
 
 @dataclass
 class DecoderConfig:
-    """Configuration for a decoder (algorithm + backend)."""
+    """Choose a registered recovery algorithm, backend and failure policy.
+
+    For a decoder that flags unresolved predictions, "error" counts them as
+    errors, "discard" excludes them from scoring and "ignore" trusts them.
+    Use DecoderConfig.chain for retries before applying the last policy.
+    """
 
     name: str  # e.g. 'pymatching', 'bposd', 'nv-qldpc-decoder'
     backend: Literal["cpu", "gpu", "fpga"] = "cpu"
@@ -55,6 +61,15 @@ class DecoderConfig:
     def _validated_copy(self) -> "DecoderConfig":
         """Snapshot mutable settings and recheck the current failure policy."""
         return replace(self, params=deepcopy(self.params))
+
+    @classmethod
+    def _from_value(cls, decoder: "str | DecoderConfig") -> "DecoderConfig":
+        """Resolve a named decoder or snapshot a config for a task or gap."""
+        if isinstance(decoder, str):
+            return cls(decoder)
+        if not isinstance(decoder, cls):
+            raise TypeError("decoder must be a name or DecoderConfig")
+        return decoder._validated_copy()
 
     @classmethod
     def from_spec(cls, decoder: Mapping[str, Any]) -> "DecoderConfig":
@@ -101,6 +116,14 @@ class DecoderConfig:
         return cls("chain", params={"stages": configs}, on_decode_failure=policy)
 
 
+def _budget_int(name: str, value: int, *, allow_zero: bool = False) -> int:
+    """Accept integer counts, including NumPy integers, without truncation."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < (0 if allow_zero else 1):
+        limit = "nonnegative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be a {limit} integer")
+    return int(value)
+
+
 @dataclass
 class PipelineConfig:
     """Configuration for the simulation pipeline."""
@@ -134,7 +157,18 @@ class PipelineConfig:
     observable_failure_mode: Literal["any", "parity"] = field(default="any", kw_only=True)
     soft_postselection: Optional["complementary_gap.GapRejection"] = field(default=None, kw_only=True)
 
+    def _validate_budget(self) -> None:
+        self.max_shots = _budget_int("max_shots", self.max_shots, allow_zero=True)
+        self.max_errors = _budget_int("max_errors", self.max_errors, allow_zero=True)
+        self.batch_size = _budget_int("batch_size", self.batch_size)
+        self.num_workers = _budget_int("num_workers", self.num_workers)
+        for name in ("progress_interval_sec", "progress_poll_interval_sec"):
+            value = getattr(self, name)
+            if not isinstance(value, Real) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+
     def __post_init__(self):
+        self._validate_budget()
         if self.soft_postselection is not None:
             if not isinstance(self.soft_postselection, complementary_gap.GapRejection):
                 raise TypeError("soft_postselection must be a GapRejection")
@@ -146,7 +180,15 @@ class PipelineConfig:
             choices = " or ".join(map(repr, SAMPLER_BACKENDS))
             raise ValueError(f"sampler_backend must be {choices}, got {self.sampler_backend!r}")
         if self.decoder is None:
-            self.decoder = DecoderConfig("pymatching", backend="cpu")
+            self.decoder = DecoderConfig("pymatching")
+        elif not isinstance(self.decoder, DecoderConfig):
+            raise TypeError("decoder must be a DecoderConfig or None")
+        if self.save_resume_filepath is not None:
+            warnings.warn(
+                "save_resume_filepath is ignored. SimulationPipeline starts a fresh run "
+                "and does not write checkpoints.",
+                UserWarning, stacklevel=2,
+            )
         if self.output_filename is None and self.output_dir is not None:
             self.output_filename = "sim_{timestamp}.csv"
         if not self.print_progress:
@@ -159,10 +201,6 @@ class PipelineConfig:
                 "progress_output must be 'print', 'logging', or 'both', "
                 f"got {self.progress_output!r}"
             )
-        if self.progress_interval_sec <= 0:
-            raise ValueError("progress_interval_sec must be > 0")
-        if self.progress_poll_interval_sec <= 0:
-            raise ValueError("progress_poll_interval_sec must be > 0")
 
 
 @dataclass

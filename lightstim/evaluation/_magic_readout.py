@@ -2,8 +2,8 @@
 
 import stim
 
-from lightstim.evaluation import DeliveryContext
-from lightstim.evaluation._intent_verification import _validate_encoding
+from ._delivery import DeliveryContext
+from ._intent_verification import _validate_encoding
 
 
 def magic_readout(

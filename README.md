@@ -16,7 +16,15 @@ python -m pip install "lightstim==1.0.0"
 python -m pip check
 ```
 
-Build a distance-3 memory and check the outcome of three noiseless rounds.
+Have an annotated Stim circuit or file already? Start with
+`from lightstim import Evaluation` and
+`result = Evaluation("memory.stim").run(shots=256)`. Pass a
+`stim.Circuit` in place of the path for an in-memory circuit.
+Read `result.verification` for the automatic checks and `result.metrics`
+for counts and rates. Logical error rates require a measured target observable.
+
+To build a circuit from scratch, try three noiseless rounds of a distance-3
+memory. Here the acceptance decision must precede data readout.
 
 ```python
 from lightstim import Evaluation
@@ -25,12 +33,13 @@ from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )
 
-memory = MemoryExperiment(
+experiment = MemoryExperiment(
     qec_patch=RotatedSurfaceCode(distance=3),
     extraction_block_class=RotatedSurfaceCodeExtractionBlock,
-    basis="Z", rounds=3, live_boundary=True,
+    rounds=3, basis="Z", live_boundary=True,
 )
-task = Evaluation(memory.build(), postselect_detectors=[19], evaluation_mode="live")
+circuit = experiment.build()
+task = Evaluation(circuit, evaluation_mode="live", postselect_detectors=[19])
 result = task.run(shots=256)
 print(result.metrics)
 ```
@@ -45,6 +54,14 @@ accepted block. With optional Clifft 0.15.0 on Python 3.12, it shows how a
 Z fault after a physical T gate can leave every detector quiet while the
 encoded state is orthogonal to its target. See [installation options](docs/getting_started.md) for the
 source fallback and [release notes](CHANGELOG.md) for migration guidance.
+
+Find experiments by task in the [protocol index](lightstim/protocols/README.md).
+Import experiment classes from `lightstim.protocols`. Existing imports from
+individual protocol modules also work. For a fixed input in the three
+[physical T examples](docs/api/evaluation.md#measure-logical-target-errors-in-the-three-t-examples),
+use `from lightstim.evaluation import evaluate_magic_state`. Read
+`result.metrics.logical_infidelity` after ideal recovery on live acceptances,
+or `result.metrics.in_code_infidelity` after also requiring silent terminal checks.
 
 ## What this repo is for
 
@@ -172,17 +189,21 @@ runs share the pipeline defaults of 1,000,000 shots, 100 errors, batches of
 `--backend cpu` or `--backend gpu`. The earlier `cpu_bposd` and `gpu_bposd`
 spellings are deprecated aliases.
 
-### Build and simulate a memory experiment
+### Inspect a custom memory schedule
+
+Use the lower-level builder when you need to control each operation or
+inspect its trace. Evaluate the resulting circuit with the same `Evaluation`
+call as above.
 
 ```python
+from lightstim import Evaluation
+from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.tracker import SyndromeTracker
-from lightstim.ir.builder import CircuitBuilder
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )
-from lightstim.noise.config import NoiseConfig
-from lightstim.simulation.decoder_backend import SimulationPipeline, DecoderConfig
+from lightstim.noise import NoiseConfig
 
 # Build circuit
 system = QECSystem()
@@ -201,22 +222,13 @@ noisy = builder.build_noisy_circuit(
     noise_model='circuit_level',
 )
 
-# Simulate and decode
-pipeline = SimulationPipeline(
-    decoder_config=DecoderConfig('pymatching'),
-    max_shots=100_000,
-    max_errors=100_000,  # Use a fixed number of attempts.
-    num_workers=1,
-    print_progress=False,
-)
-stats = pipeline.run(noisy)
-interval = stats.ler_interval()
-if interval is None:
-    print("No shots scored. The logical error rate is undefined.")
-else:
-    low, high = interval
-    print(f"LER {stats.logical_error_rate:.3e}, 95% Wilson interval [{low:.3e}, {high:.3e}]")
+result = Evaluation(noisy).run(shots=100_000)
+print(result.metrics, result.metrics.ler_interval())
 ```
+
+For simulation alone, import [SimulationPipeline](docs/api/simulation.md#simulationpipeline)
+from `lightstim.simulation`. It supports parallel workers, stopping after a
+given error count and running sweeps.
 
 ### Inspect the atomic operations
 
@@ -234,6 +246,11 @@ assert ops[1].gate_counts()["CX"] == 400
 
 ### Decoder options
 
+PyMatching is the default. Pass a name to change recovery, for example
+`Evaluation(circuit, decoder="mle-ilp")`. For solver settings, import
+`DecoderConfig` from `lightstim.simulation` and pass
+`decoder=config`. Use `decoder=None` on `Evaluation` to count raw flips.
+
 [Combine decoders, confidence and postselection](tutorials/how-to-combine-decoders.ipynb)
 walks through one noisy memory experiment. Decide which shots to accept with
 an MLE gap, then use PyMatching or an LDPC 3 chain for recovery. To implement
@@ -250,7 +267,7 @@ your own solver, follow [Add a decoder to LightStim](tutorials/how-to-add-new-de
 | Relay-BP | `DecoderConfig('relay-bp')` | LDPC / hyperedge circuits. Needs `.[decoders]`. |
 | Tesseract | `DecoderConfig('tesseract', params={'det_beam': 50})` | Beam-search MLE. Needs `.[decoders]`. |
 | Exact MLE | `DecoderConfig('mle-ilp')` | Exact reference decoder; unlimited by default. |
-| GPU BP+OSD | `DecoderConfig('nv-qldpc-decoder')` | NVIDIA GPU. Large d or high p. |
+| GPU BP+OSD | `DecoderConfig('nv-qldpc-decoder', backend='gpu')` | NVIDIA GPU. Large d or high p. |
 
 Install optional CPU decoders with `python -m pip install -e '.[decoders]'`.
 For [Sinter interoperability](docs/api/simulation.md#sinter-interoperability)
@@ -318,7 +335,7 @@ ancilla arrangement. Omitting both keeps the original 6.6.6 superdense patch.
 
 ```python
 from lightstim.qec_code.color_code import ColorCode
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim.protocols import MemoryExperiment
 
 # Standard 17-site triangular patch for inspecting checks and logicals.
 patch = ColorCode(distance=5, lattice_family="488")

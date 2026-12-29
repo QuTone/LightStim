@@ -12,7 +12,7 @@ import numpy as np
 
 from lightstim import Evaluation
 from lightstim.evaluation import LogicalIntent
-from lightstim.protocols.color_rzz_injection import ColorRZZInjectionExperiment
+from lightstim.protocols import ColorRZZInjectionExperiment
 from lightstim.qec_code.color_code import to_clifft_text
 from lightstim.simulation.simulator_backend import ClifftSampler
 

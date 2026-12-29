@@ -12,7 +12,7 @@ import pymatching
 from lightstim import Evaluation
 from lightstim.evaluation import ComplementaryGap, GapRejection
 from lightstim.noise import NoiseConfig, NoiseInjector
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim.protocols import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode,
     RotatedSurfaceCodeExtractionBlock,
@@ -23,12 +23,13 @@ SEED = 817
 SHOTS = 10_000
 
 
-def summarize(evaluation, metrics):
+def summarize(evaluation, result):
+    metrics = result.metrics
     # Assume all 17 qubits stay allocated until the decision, including idles.
     costs = evaluation.estimate_resources(
-        until="live_boundary",
+        until="live-boundary",
         active_qubits=evaluation.circuit.num_qubits,
-        acceptance_rate=metrics.acceptance_rate,
+        result=result,
     )
     return {
         "shots": metrics.shots,
@@ -50,7 +51,8 @@ def main():
     )
     circuit = experiment.build()
     clean = Evaluation(circuit, evaluation_mode="live")
-    report = clean.verify()
+    ideal = clean.run(shots=256)
+    report = ideal.verification
     coverage = clean.verify_completeness()
     roles = clean.verify_classification(experiment)
     assert roles.complete, roles
@@ -60,8 +62,7 @@ def main():
     assert not any(bits.any() for bits in circuit.reference_detector_and_observable_signs())
     assert report.observable_references == {0: False}
     assert clean.inspect().observable_records == {0: (24, 25, 26)}  # top row, logical Z
-    ideal = clean.run(shots=256).metrics
-    assert (ideal.accepted, ideal.scored, ideal.errors) == (256, 256, 0)
+    assert (ideal.metrics.accepted, ideal.metrics.scored, ideal.metrics.errors) == (256, 256, 0)
 
     noise = NoiseInjector.from_circuit_level_with_idling(
         NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
@@ -80,12 +81,12 @@ def main():
 
     gap = ComplementaryGap(observable=0, detector_indices=visible)
     rule = GapRejection(minimum_gap=2, gap=gap)
-    settings = dict(shots=SHOTS, seed=SEED, batch_size=SHOTS, decoder="pymatching")
-    unfiltered = baseline.run(**settings).metrics
+    settings = dict(shots=SHOTS, seed=SEED, batch_size=SHOTS)
+    unfiltered = baseline.run(**settings)
     result = selected.run(**settings, soft_postselection=rule)
-    assert result.verification.gap_inputs.status == "ok"
+    assert result.verification.causality.status == "ok"
     metrics = result.metrics
-    assert unfiltered.accepted == unfiltered.scored == SHOTS
+    assert unfiltered.metrics.accepted == unfiltered.metrics.scored == SHOTS
     assert 0 < metrics.errors < metrics.scored == metrics.accepted < SHOTS
 
     # Replay the same Stim batch and count by hand. Only final recovery sees D20-D23.
@@ -96,7 +97,7 @@ def main():
     model = noisy.detector_error_model(decompose_errors=True)
     decoder = pymatching.Matching.from_detector_error_model(model)
     failed = decoder.decode_batch(det)[:, 0] != obs[:, 0]
-    assert unfiltered.errors == failed.sum()
+    assert unfiltered.metrics.errors == failed.sum()
     assert metrics.accepted == keep.sum() and metrics.errors == failed[keep].sum()
 
     return {
@@ -107,7 +108,7 @@ def main():
         "available_measurements": report.available_measurements,
         "ideal": summarize(clean, ideal),
         "unfiltered": summarize(baseline, unfiltered),
-        "D19_and_gap": summarize(selected, metrics),
+        "D19_and_gap": summarize(selected, result),
     }
 
 

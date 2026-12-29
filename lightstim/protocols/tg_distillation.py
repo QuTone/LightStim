@@ -20,6 +20,7 @@ rounds_gate  : SE rounds after each transversal gate layer (3 CNOT encoding tick
                1 teleportation CNOT). Paper value: 1. Defaults to 1.
 """
 import time
+import warnings
 import numpy as np
 import stim
 
@@ -34,8 +35,9 @@ from lightstim.ir.qec_system import QECSystem
 from lightstim.ir.builder import CircuitBuilder
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.simulation.decoder_backend.pipeline import SimulationPipeline
-from lightstim.simulation.decoder_backend.config import DecoderConfig, SimulationStats
-from ._distillation_noise import inject_distillation_noise
+from lightstim.simulation.decoder_backend.config import DecoderConfig, PipelineConfig, SimulationStats
+from lightstim.simulation.decoder_backend.post_select import apply_post_selection, get_post_select_detector_indices
+from ._distillation_noise import _calibration_mode, inject_distillation_noise
 from lightstim.noise.rules import FlipAfterYResetFiltered
 from lightstim.simulation.observable_analysis import (
     build_obs_patch_matrix,
@@ -236,6 +238,7 @@ def estimate_p_in(d, rounds_init=None, p_injected=1e-3, p_background=0.0,
         Logical error rate of the corner-injected |Y⟩ state, or None if no
         calibration shots were scored.
     """
+    mode = _calibration_mode(p_background, background_noise)
     if rounds_init is None:
         rounds_init = d
 
@@ -260,8 +263,7 @@ def estimate_p_in(d, rounds_init=None, p_injected=1e-3, p_background=0.0,
 
     circuit = builder.to_stim_circuit()
     noisy = inject_noise(
-        circuit, set(sys1.data_indices), p_background, p_injected,
-        "both" if p_background > 0 or background_noise is not None else "injection",
+        circuit, set(sys1.data_indices), p_background, p_injected, mode,
         noise_model=noise_model, background_noise=background_noise,
         background_data_indices=sys1.data_indices,
     )
@@ -294,7 +296,8 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     Run noisy TG simulation with GF(2)-transformed post-selection.
 
     If T is the identity matrix, uses standard SimulationPipeline.
-    Otherwise, uses a custom decode loop with observable transformation.
+    Otherwise, a single worker transforms the observations and predictions.
+    Both paths apply tagged detector filters and raw observable filters.
     ``on_decode_failure`` has the same error/discard/ignore semantics in both
     paths, including for timeout flags emitted by ``mle-ilp``.
     """
@@ -337,8 +340,14 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
     )
     from lightstim.simulation.decoder_backend import DecodeResult, DecoderContext, compile_decoder, get_decoder
 
-    if batch_size <= 0:
-        raise ValueError("batch_size must be positive")
+    config = PipelineConfig(
+        max_shots=max_shots, max_errors=max_errors, batch_size=batch_size,
+        num_workers=num_workers, seed=seed, decoder=decoder_config,
+    )
+    if config.num_workers != 1:
+        warnings.warn("Transformed TG observables use one worker regardless of num_workers.",
+                      UserWarning, stacklevel=2)
+    detector_indices = get_post_select_detector_indices(noisy)
     if ps_indices is None:
         raise ValueError("Specify ps_indices in the transformed basis or use [] to disable selection")
     ps_indices = validate_indices(ps_indices, range(n_obs), "ps_indices")
@@ -369,24 +378,23 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         print(f"shots={total_shots:,} kept={kept_shots:,} errors={errors} "
               f"LER={rate} elapsed={time.perf_counter() - t0:.1f}s")
 
-    while total_shots < max_shots and errors < max_errors:
-        shots_to_take = min(batch_size, max_shots - total_shots)
+    while total_shots < config.max_shots and errors < config.max_errors:
+        shots_to_take = min(config.batch_size, config.max_shots - total_shots)
         dets, obs = sampler.sample(
             shots=shots_to_take,
             separate_observables=True,
         )
         total_shots += dets.shape[0]
 
-        obs_t = transform_observables(obs, T)
-        mask = np.all(obs_t[:, ps_indices] == 0, axis=1)
-        retained = int(mask.sum())
+        dets_kept, obs_t_kept = apply_post_selection(
+            dets, transform_observables(obs, T), detector_indices,
+            post_select_observable_indices=ps_indices,
+        )
+        retained = len(dets_kept)
         pre_decode_shots += retained
         if not retained:
             report_progress()
             continue
-
-        dets_kept = dets[mask]
-        obs_t_kept = obs_t[mask]
 
         decoded = compiled.decode_batch(dets_kept)
         pred_t = transform_observables(decoded.predictions, T)

@@ -17,10 +17,9 @@ import stim
 from lightstim import Evaluation
 from lightstim.evaluation import DecisionStage
 from lightstim.noise import NoiseConfig
-from lightstim.protocols import tg_distillation
-from lightstim.protocols.memory import MemoryExperiment
-from lightstim.protocols.rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment
-from lightstim.protocols.rotated_surface_shrink import RotatedSurfaceShrinkExperiment
+from lightstim.protocols import (
+    MemoryExperiment, RotatedSurfaceEnlargeExperiment, RotatedSurfaceShrinkExperiment, tg_distillation,
+)
 from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock
 
 

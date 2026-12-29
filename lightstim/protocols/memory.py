@@ -1,4 +1,6 @@
 import logging
+from numbers import Integral
+
 import stim
 from typing import Type, Literal, Optional, Any, Dict, Sequence
 
@@ -52,7 +54,7 @@ class MemoryExperiment(_HasAtomicOperations):
             extraction_block_class: The class used to generate the SE circuit chunk.
                 If omitted, a patch-provided default is used when present,
                 otherwise GenericCSSColorationExtractionBlock is used.
-            rounds: Number of QEC rounds. For 4.8.8 middle-out memory this
+            rounds: Nonnegative integer number of QEC rounds. For 4.8.8 middle-out memory this
                 counts Clorco measurement layers, including final readout (>= 2).
             noise_params: Parameters for noise injection.
             noise_model: Strategy string ('code_capacity', 'phenomenological', etc.)
@@ -77,6 +79,8 @@ class MemoryExperiment(_HasAtomicOperations):
         self._log = logging.getLogger(__name__)
         if (qec_system is None) == (qec_patch is None):
             raise ValueError("Provide exactly one of 'qec_system' or 'qec_patch'.")
+        if isinstance(rounds, bool) or not isinstance(rounds, Integral) or rounds < 0:
+            raise ValueError("rounds must be a nonnegative integer")
 
         self.basis = str(basis).upper()
         if self.basis not in ('X', 'Y', 'Z'):
@@ -124,7 +128,7 @@ class MemoryExperiment(_HasAtomicOperations):
             if bad:
                 raise ValueError(f"data_basis_map values must be 'X', 'Y' or 'Z'; got {bad}")
         self.data_basis_map = data_basis_map
-        self.rounds = rounds
+        self.rounds = int(rounds)
         self.live_boundary = live_boundary
         for name, labels in (("round_end_tags", round_end_tags),
                              ("postselect_groups", postselect_groups)):

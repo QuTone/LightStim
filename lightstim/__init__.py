@@ -1,4 +1,4 @@
-"""LightStim public entry points."""
+"""Start with Evaluation(circuit_or_path).run(shots=...)."""
 
 from typing import TYPE_CHECKING
 
@@ -6,6 +6,11 @@ if TYPE_CHECKING:
     from .evaluation import Evaluation
 
 __all__ = ["Evaluation"]
+
+
+def __dir__() -> list[str]:
+    """Include lazy public imports in interactive completion."""
+    return sorted(set(globals()).union(__all__))
 
 
 def __getattr__(name: str):

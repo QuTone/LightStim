@@ -45,10 +45,15 @@ class ExperimentTask:
 
 class SimulationPipeline:
     """
-    Unified pipeline: sampling, post-selection, decoding, with optional parallel execution.
+    Batch simulation with stopping criteria and optional parallel execution.
 
-    Uses a unified custom loop for all paths so progress reporting is consistent
-    across CPU/GPU, post-selection on/off, and single/multi-process modes.
+    Set nonnegative integer max_shots and max_errors. A zero limit stops
+    before the first batch. In-flight batches may overshoot max_errors.
+    Both batch_size and num_workers must be positive integers.
+
+    Use Evaluation.run for verified fixed-shot experiments. Here, omitting
+    decoder_config or passing None selects PyMatching. Pass a DecoderConfig
+    to change recovery or use DecoderConfig.chain to retry unresolved shots.
     Detector and raw observable selections each default to the circuit's
     post-select tags. An explicit list, including [], replaces that selection.
     Optional gap rejection runs after these checks and before final recovery.
@@ -97,7 +102,7 @@ class SimulationPipeline:
             max_errors=max_errors,
             batch_size=batch_size,
             num_workers=num_workers,
-            decoder=decoder_config or DecoderConfig("pymatching", backend="cpu"),
+            decoder=decoder_config,
             post_select_detector_indices=post_select_detector_indices,
             post_select_observable_indices=post_select_observable_indices,
             post_select_corrected_observable_indices=post_select_corrected_observable_indices,
@@ -154,16 +159,23 @@ class SimulationPipeline:
 
     def _run(self, circuit, json_metadata=None, *, select_batch=apply_post_selection) -> SimulationStats:
         """Allow a single-worker evaluation to count stages during selection."""
+        self.config._validate_budget()  # Callers may modify the config between runs.
         if select_batch is not apply_post_selection and self.config.num_workers != 1:
             raise ValueError("Custom batch selection requires one worker")
-        if self.config.batch_size <= 0:
-            raise ValueError("batch_size must be positive")
         declared = set(observable_ids(circuit))
         targets = validate_targets(circuit, self.config.target_observable_indices, declared=declared)
         for name in ("post_select_observable_indices", "post_select_corrected_observable_indices"):
             values = getattr(self.config, name)
             if values is not None:
-                validate_indices(values, declared, name)
+                ids = validate_indices(values, declared, name)
+                if name == "post_select_corrected_observable_indices":
+                    overlap = sorted(set(ids).intersection(declared if targets is None else targets))
+                    if overlap:
+                        warnings.warn(
+                            f"Corrected postselection also filters target observables {overlap}. "
+                            "Rejecting corrected flips can force the reported error rate to zero.",
+                            UserWarning, stacklevel=3,
+                        )
         meta = json_metadata or {}
         post_indices = self._resolve_post_select_indices(circuit)
         return self._run_custom(circuit, meta, post_indices, targets, select_batch=select_batch)
@@ -229,7 +241,8 @@ class SimulationPipeline:
         *, select_batch=apply_post_selection,
     ) -> SimulationStats:
         """Custom sampling loop with post-selection (single or multi-process)."""
-        decoder_name = self.config.decoder.name
+        decoder = self.config.decoder._validated_copy()
+        decoder_name = decoder.name
         self._warn_dem_flags(circuit, decoder_name)
         start = time.perf_counter()
         reporter = self._make_progress_reporter()
@@ -242,7 +255,7 @@ class SimulationPipeline:
                 json_metadata,
                 post_select_indices,
                 post_observables,
-                decoder_name,
+                decoder,
                 start,
                 reporter,
                 targets,
@@ -254,7 +267,7 @@ class SimulationPipeline:
         policy = self.config.soft_postselection
         gap_config = policy.gap.decoder if policy is not None else None
         factories = _worker_factories(
-            decoder_name, self.config.decoder.backend, deepcopy(self.config.decoder.params),
+            decoder_name, decoder.backend, deepcopy(decoder.params),
             sector=(gap_config.name, gap_config.backend) if gap_config is not None else None,
         )
         # A process forked after parallel decoding inherits native thread pools
@@ -274,8 +287,8 @@ class SimulationPipeline:
                 args=(
                     circuit,
                     decoder_name,
-                    self.config.decoder.params,
-                    self.config.decoder.backend,
+                    decoder.params,
+                    decoder.backend,
                     self.config.batch_size,
                     self.config.max_shots,
                     self.config.max_errors,
@@ -288,8 +301,8 @@ class SimulationPipeline:
                     errors_counter,
                     lock,
                     wid,
-                    wid if self.config.decoder.backend != "cpu" else None,
-                    self.config.decoder.on_decode_failure,
+                    wid if decoder.backend != "cpu" else None,
+                    decoder.on_decode_failure,
                     completed_counter,
                 ),
                 kwargs={
@@ -350,18 +363,14 @@ class SimulationPipeline:
         json_metadata: Dict[str, Any],
         post_select_indices: List[int],
         post_observables: List[int],
-        decoder_name: str,
+        decoder: DecoderConfig,
         start: float,
         reporter: ProgressReporter,
         targets: Optional[List[int]],
         *, select_batch=apply_post_selection,
     ) -> SimulationStats:
         """Single-threaded custom loop."""
-        decoder_instance = get_decoder(
-            decoder_name,
-            backend=self.config.decoder.backend,
-            **deepcopy(self.config.decoder.params),
-        )
+        decoder_instance = get_decoder(decoder.name, backend=decoder.backend, **decoder.params)
 
         context = DecoderContext(circuit, allow_gauge_detectors=self.config.allow_gauge_detectors)
         compiled = compile_decoder(decoder_instance, context)
@@ -409,7 +418,7 @@ class SimulationPipeline:
                     ),
                     target_observable_indices=targets,
                     observable_failure_mode=self.config.observable_failure_mode,
-                    on_decode_failure=self.config.decoder.on_decode_failure,
+                    on_decode_failure=decoder.on_decode_failure,
                 )
                 post_selected_shots += batch_kept
                 errors += batch_errors
@@ -438,7 +447,7 @@ class SimulationPipeline:
             post_selected_shots=post_selected_shots,
             errors=errors,
             seconds=elapsed,
-            decoder=decoder_name,
+            decoder=decoder.name,
             json_metadata=json_metadata,
         )
 
@@ -448,17 +457,20 @@ class SimulationPipeline:
     ) -> pd.DataFrame:
         """Run multiple tasks, returning a DataFrame of statistics and metadata.
 
+        Supply one ExperimentTask or (circuit, metadata) pair per item.
         A metadata key matching a statistics column raises before sampling.
+        All tasks use the configured seed. For independent repeats of a
+        circuit, use separate run seeds.
         """
         # Normalize to ExperimentTask
         normalized = []
         for t in tasks:
             if isinstance(t, ExperimentTask):
                 normalized.append(t)
-            elif isinstance(t, (list, tuple)) and len(t) >= 2:
-                normalized.append(ExperimentTask(t[0], t[1] if len(t) > 1 else {}))
+            elif isinstance(t, (list, tuple)) and len(t) == 2:
+                normalized.append(ExperimentTask(*t))
             else:
-                raise ValueError(f"Invalid task: {t}")
+                raise ValueError("Invalid task. Supply an ExperimentTask or a (circuit, metadata) pair.")
 
         for task in normalized:
             conflicts = _RESERVED_FIELDS.intersection(task.json_metadata)

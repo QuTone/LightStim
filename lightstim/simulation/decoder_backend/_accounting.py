@@ -105,7 +105,10 @@ def count_decoded_batch(
     target = validate_target_indices(target_observable_indices, n_obs)
 
     corrected = obs_filtered ^ result.predictions
-    keep_mask = np.all(corrected[:, ps_corr] == 0, axis=1) if ps_corr else np.ones(n_shots, dtype=bool)
+    if ps_corr is not None and len(ps_corr):
+        keep_mask = np.all(corrected[:, ps_corr] == 0, axis=1)
+    else:
+        keep_mask = np.ones(n_shots, dtype=bool)
     selected = corrected[:, target] if target is not None else corrected
     if observable_failure_mode == "any":
         error_mask = np.any(selected, axis=1)

@@ -3,12 +3,23 @@
 from dataclasses import replace
 
 from lightstim.noise.config import NOISE_MODELS, NoiseConfig
-from lightstim.noise.injector import NoiseInjector
+from lightstim.noise.injector import NoiseInjector, _check_probability
+
+
+def _calibration_mode(p_background, background_noise):
+    """Validate the active scalar before testing whether background noise is off."""
+    if background_noise is not None:
+        return "both"
+    _check_probability("p_background", p_background)
+    return "both" if p_background > 0 else "injection"
 
 
 def inject_distillation_noise(circuit, reset_rule, magic_qubits, p, p_injected, mode, *,
                               noise_model, background_noise, background_data_indices):
     """Apply a reset rule on the preparation qubits, a background model, or both."""
+    if mode in ("injection", "both"):
+        # In combined mode this channel lives outside the standard noise rates.
+        _check_probability("p_injected", p_injected)
     if mode == "injection":
         injector = NoiseInjector(NoiseConfig(p_reset=p_injected))
         injector.add_rule(reset_rule(magic_qubits, param_name="p_reset"))

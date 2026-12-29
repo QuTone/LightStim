@@ -118,11 +118,31 @@ def test_deadline_checked_even_when_final_detector_union_is_available(memory):
         task.run(shots=10, evaluation_mode="live")
     with pytest.warns(UserWarning, match="stage 'first'"):
         result = task.run(shots=10, decoder=None)
+    assert result.verification.causality == audit
+    assert result.report()["details"]["verification"]["causality_status"] == "violation"
     with pytest.raises(ValueError, match="live result"):
         task.estimate_resources(result=result)
     with pytest.raises(ValueError, match="logical delivery"):
         Evaluation(_memory(groups=None), stages=[DecisionStage(16, [0])],
                    logical_intent=LogicalIntent("+Z", delivery_tick=15)).verify(evaluation_mode="live")
+
+
+@pytest.mark.parametrize("action", ["run", "verify"])
+def test_cli_reports_the_stage_violation_even_when_final_inputs_pass(memory, tmp_path, capsys, action):
+    from lightstim.evaluation.__main__ import main
+
+    path = tmp_path / "staged.stim"
+    memory.to_file(path)
+    args = [action, str(path), "--decision-stage", "first=second",
+            "--decision-stage", "second=first", "--decision-stage", "live-boundary"]
+    if action == "run":
+        args += ["--shots", "8", "--decoder", "none"]
+    with pytest.warns(UserWarning, match="stage 'first'"):
+        assert main(args) == (1 if action == "verify" else 0)
+    data = json.loads(capsys.readouterr().out)
+    check = data["verification"] if action == "run" else data
+    assert check["direct_postselection"]["status"] == "ok"
+    assert check["causality_status"] == check["stages"][0]["status"] == "violation"
 
 
 def test_stage_after_live_marker_cannot_use_even_early_records(memory):

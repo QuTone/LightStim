@@ -27,7 +27,7 @@ from lightstim.ir.builder import CircuitBuilder, DataReadoutStage
 from lightstim.ir.tracker import SyndromeTracker
 from lightstim.simulation.decoder_backend.pipeline import SimulationPipeline
 from lightstim.simulation.decoder_backend.config import DecoderConfig
-from ._distillation_noise import inject_distillation_noise
+from ._distillation_noise import _calibration_mode, inject_distillation_noise
 from lightstim.noise.rules import FlipAfterResetFiltered
 from lightstim.simulation.observable_analysis import (
     build_obs_patch_matrix,
@@ -230,6 +230,7 @@ def estimate_p_in(d, rounds, p_injected, p_background=0.0,
         Logical error rate of the prepared |Y⟩ state, or None if no
         calibration shots were scored.
     """
+    mode = _calibration_mode(p_background, background_noise)
     patch = UnrotatedSurfaceCode(distance=d)
     patch.transpose_coords()
     sys1 = QECSystem()
@@ -253,8 +254,7 @@ def estimate_p_in(d, rounds, p_injected, p_background=0.0,
 
     circuit = builder.to_stim_circuit()
     noisy = inject_noise(
-        circuit, set(sys1.data_indices), p_background, p_injected,
-        "both" if p_background > 0 or background_noise is not None else "injection",
+        circuit, set(sys1.data_indices), p_background, p_injected, mode,
         noise_model=noise_model, background_noise=background_noise,
         background_data_indices=sys1.data_indices,
     )
@@ -302,11 +302,14 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
 
     Args:
         ps_obs:       Observable indices to post-select on.
-        target_obs:   Observable indices to measure LER on.
+        target_obs:   Explicit, nonempty observable indices. A retained shot
+                      fails if any of these observables is wrong after decoding.
         data_indices: system.data_indices — restricts injection to data qubits.
         decoder_params: Parameters forwarded to the selected decoder.
         on_decode_failure: Error/discard/ignore policy for flagged failures.
     """
+    if target_obs is None:
+        raise ValueError("Specify target_obs explicitly, for example from analyze_observables")
     noisy = inject_noise(circuit, magic_qubits, p, p_injected, mode,
                          data_indices=data_indices, noise_model=noise_model,
                          background_noise=background_noise, background_data_indices=background_data_indices)
@@ -324,7 +327,7 @@ def run_simulation(circuit, magic_qubits, p, p_injected, mode,
         seed=seed,
         num_workers=num_workers,
         post_select_corrected_observable_indices=ps_obs,
-        target_observable_indices=[target_obs[0]],
+        target_observable_indices=target_obs,
         print_progress=True,
         progress_interval_sec=30.0,
     )

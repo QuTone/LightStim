@@ -15,7 +15,8 @@ patch, see [Account for stages and occupied qubits](#3-account-for-stages-and-oc
 Save the first two examples as `memory.py` and `true_t.py` in an empty
 directory. Use the files from the same release as the installed library.
 You can also copy them from `examples/evaluation/` in the source distribution.
-The scripts run independently, outside any checkout.
+The scripts run independently, outside any checkout. Notebook links
+refer to the [release checkout](https://github.com/QuTone/LightStim/tree/v1.0.0).
 
 The commands below use Python 3.12 on Linux. The memory example also works
 on Python 3.11. For a local build, replace the first package requirement
@@ -34,6 +35,98 @@ Both scripts check their results and print JSON. Save the output along with
 below use Linux x86-64, Python 3.12, Stim 1.16.0 and PyMatching 2.4.0.
 Random counts can change with the simulator version, hardware or batch size.
 
+## Choose the task settings
+
+For a measured logical observable, start with `from lightstim import Evaluation`.
+Pass a [Stim circuit or file](#bring-an-annotated-stim-circuit) or the
+circuit built by [MemoryExperiment](#1-decide-before-readout-recover-after-readout).
+For the three physical T protocols, use the experimental
+[`evaluate_magic_state`](#measure-logical-target-errors-in-the-three-t-examples)
+to estimate logical state infidelity on a fixed input with ideal terminal
+recovery. Both paths expose `result.metrics`. Read `logical_error_rate` for
+measured observables and `logical_infidelity` for a retained magic state.
+
+| What you want | Where to set it | What to read |
+| --- | --- | --- |
+| Evaluate a fixed number of attempts | `task = Evaluation(circuit)`, then `result = task.run(shots=256)` | `result.metrics`, `result.verification`, or `result.report()` for a nested summary |
+| Decide before readout | Set `evaluation_mode="live"` on the task with a known boundary | `result.verification.causality.status` includes stages and gap inputs |
+| Reject on detector events | Set `postselect_detectors` or ordered `stages` on the task | `result.stages` gives counts for explicit stages |
+| Reject uncertain survivors | Pass `soft_postselection=rule` to `run` | The [gap rule](#restrict-the-inputs-to-acceptance) owns its own solver and visible detector set |
+| Change recovery | Set `decoder` to a name, `DecoderConfig` or `None` for raw flips | `result.decoder` records the effective recovery |
+| Add noise once | Pass a configured `noise_injector` with a clean source | `task.circuit` returns a copy of the resulting circuit |
+| Run simulation alone, use parallel workers or set stopping criteria | [SimulationPipeline](simulation.md#simulationpipeline) | `SimulationStats` or a batch table |
+
+The default mode is diagnostic. A call to `run` or `verify` can supply a
+mode when the task leaves it unspecified. Conflicting explicit modes
+raise an error. A call to `run` or `verify_fault_tolerance` can override
+the task's decoder once. Omitting it inherits the task setting. Both
+entry points default to PyMatching. Explicit
+`decoder=None` on an evaluation counts raw flips, while
+`SimulationPipeline(decoder_config=None)` selects PyMatching.
+
+### What verification covers
+
+`run` calls `verify` automatically. Both check ideal annotation determinism
+and the requested selection inputs. A deterministic reference can have
+either sign. Compare `observable_references` with your prediction.
+Additional checks run only when requested.
+
+Use `result.verification.causality.status` in Python. The corresponding
+field in `result.report()["details"]["verification"]` and the CLI verification
+output is `causality_status`. It accounts for individual deadlines and gap
+inputs even when the final hard selection has every record it needs.
+
+If you supplied `logical_intent`, the summary retains the declaration as
+`declared_logical_intent` and labels the state check `logical_intent_status="not_checked"`.
+The delivery deadline still constrains live selection. Check the state with
+`verify_logical_intent(delivery, intent)` and keep that result separately.
+
+| Question | Call | Scope |
+| --- | --- | --- |
+| Which records does a decision need? | `task.verify_causality(soft_postselection=rule)` | Checks deadlines without sampling. Omit the argument for hard selection alone. `unknown` means availability was unspecified. |
+| Do the annotations span all predictable parities? | `task.verify_completeness()` | Fixed ideal input and schedule |
+| Do DET and OBS have the right roles? | `task.verify_classification(experiment)` | Requires a trusted rebuild from a `MemoryExperiment` or a `QECExperiment` subclass. `task.compare_spaces(other)` compares two aligned annotation sets without a trusted reference. |
+| Does the retained output match a declared state? | [`verify_logical_intent(context, intent)`](#verify-the-delivered-state) | Sampled accepted trajectories and a supplied encoding. A missing intent gives `skipped`. Check `detail` for an inconclusive test. |
+| What is the first silent raw flip? | `task.fault_distance(max_order=k)` | All detectors quiet, independent of selection and recovery |
+| What is the first accepted failure under this policy? | [`task.verify_fault_tolerance(max_order=k)`](#distinguish-a-decoding-failure-from-a-silent-logical-flip) | Bounded physical fault search with the selected recovery |
+
+`Evaluation.from_stim(source, **settings)` remains equivalent to
+`Evaluation(source, **settings)`. The older `audit_acceptance()` checks
+direct filters at the last decision only. For a compiled
+`FaultEnumerator`, the standalone `lightstim.evaluation.verify_fault_tolerance`
+accepts that enumerator directly.
+
+## Bring an annotated Stim circuit
+
+For an annotated file with at least one measured logical observable,
+run the following in the directory containing your file.
+
+```python
+from lightstim import Evaluation
+
+task = Evaluation("memory.stim")
+result = task.run(shots=256)
+print(result.verification.observable_references)
+print(result.metrics)
+```
+
+Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
+`stim.Circuit(text)` first. Use `inspect()` to see absolute, zero-based record
+indices. For each of `postselect_detectors` and `postselect_observables`,
+omitting the argument, passing `None` or passing `"tagged"` reads the
+corresponding `DETECTOR[post-select]` or `OBSERVABLE_INCLUDE[post-select]`
+tags. The default detector selection includes all named groups such as
+`DETECTOR[post-select:prep]`. Use `postselect_detectors="prep"` or
+`--postselect-detectors prep` to select just that group in one decision.
+Without matching tags the default selection is empty. An explicit list
+replaces that kind of selection and `[]` clears it. In the CLI, the
+string `none` means `[]`. For a file without a marker, supply
+`available_measurements` when you know the number of records available at
+decision time. The CLI accepts `--available-measurements N` or
+`--available-records 15,23` (use `none` for an empty set).
+Run `python -m lightstim.evaluation --help` for file-based
+verification, space comparison, sampling and resource estimates.
+
 ## 1. Decide before readout, recover after readout
 
 The memory stores logical `+Z` for three rounds of syndrome extraction.
@@ -42,7 +135,7 @@ The marker `TICK[live-boundary]` immediately precedes data readout.
 
 ```python
 from lightstim import Evaluation
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim.protocols import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )
@@ -62,142 +155,6 @@ print(clean.verify_classification(experiment).status)
 Expect `{0: False}`, `25` and `correct_and_complete`. To inspect the operations
 and detector slices together, display `circuit.diagram("detslice-with-ops-svg")`
 in a notebook.
-
-### Verify the delivered state
-
-Call `lightstim.evaluation.verify_logical_intent(context, intent)` to check
-the ideal state on sampled accepted trajectories. Provide a
-`DeliveryContext` with the prefix, data qubits, code checks, ordered logical
-X/Z pairs and acceptance conditions. `DeliveryContext.from_stim` cuts
-before an existing zero-based TICK or unique TICK tag. A
-`FramedPauli` supplies a signed physical representative and the absolute
-zero-based record indices whose XOR flips its sign. Use `()` after executed
-feedback and `None` for an unknown correction. Each `postselect` entry
-requires the parity of its indices to match the supplied bit. Use `()` to
-accept all shots. The verifier relies on the supplied encoding and rules.
-
-This checks the declared state on the accepted ideal trajectories actually
-sampled. Other branches and the action on an arbitrary input remain open.
-No accepted sample, missing frame information or a known physical rotation
-placeholder can give an `inconclusive` report. Run `Evaluation.verify()`
-separately to validate detector and observable determinism. The delivery
-check treats M/MX/MY as retiring a data qubit until reset. A Pauli product
-measurement (even a single-factor MPP) can be a nondestructive projection.
-Declare only outputs that survive in the intended physical schedule.
-
-### Verify a physical T delivery
-
-Install `lightstim[clifft]` on Python 3.12+ or set `CLIFFT_PYTHON` to a
-separate Python with Clifft 0.15.0. A string passed as the prefix of
-`DeliveryContext` holds literal, noiseless Clifft instructions up to
-delivery. The verifier appends physical Pauli probes. It reads each
-expectation and the corresponding measurement record from the same
-trajectory, including any conditional gate already executed.
-
-```python
-from lightstim.evaluation import LogicalIntent, verify_logical_intent
-from lightstim.protocols.steane_t_teleportation import SteaneTTeleportationExperiment
-from lightstim.protocols.pqrm_transversal_t import PQRMTransversalTExperiment
-from lightstim.protocols.color_code_cultivation import ColorCodeCultivationExperiment
-
-for experiment, target in (
-    (SteaneTTeleportationExperiment(), "T"),
-    (PQRMTransversalTExperiment(), "T"),
-    (ColorCodeCultivationExperiment(), "T_DAG"),
-    (ColorCodeCultivationExperiment(gate="T"), "T"),
-):
-    delivery = experiment.build_delivery()
-    result = verify_logical_intent(delivery, LogicalIntent(target), shots=32, seed=19)
-    assert result.status == "consistent" and result.accepted == 32
-```
-
-The [Steane example](../../notebooks/LogicalOps/steane_t_teleportation.ipynb)
-compares parity and [decoded feed-forward](simulation.md#compile-a-feedback-table). The
-[PQRM example](../../notebooks/LogicalOps/pqrm_transversal_t.ipynb)
-uses an ideal hypercube encoder and a single transversal phase layer,
-without intermediate extraction rounds. Both use a fixed logical plus
-input by default. The [cultivation example](../../notebooks/LogicalOps/color_code_cultivation.ipynb)
-stops after the distance-three double-check, before escape. In the patch's
-positive X and Z convention, the original schedule delivers T†|+⟩. Select
-`gate="T"` to conjugate every physical T and T† gate and prepare T|+⟩.
-The logical axes stay fixed. Neither variant needs a pending correction.
-
-To inspect the tracked schedule use
-`experiment.build_proxy().diagram("detslice-with-ops-svg")`. The diagram
-uses tagged Clifford placeholders. Execute the physical program in
-`delivery.prefix` with Clifft for the actual protocol. A retained output
-can have zero terminal observables. Its state check is separate from
-`Evaluation.run()`, which counts failures on measured target observables.
-These noiseless trajectory checks apply to the declared inputs. They do
-not establish a fault distance, logical error rate or a general channel
-equivalence.
-
-For direct PQRM readout, call `experiment.build_readout("X", p=0.001)`
-and use a separate copy for `"Y"`. These Clifft programs apply independent
-depolarization of probability `p` after each physical phase. All 15 data
-qubits are then read out ideally. Each of the four check rows has weight
-eight. Flip the total parity for any nonzero syndrome to correct one bit.
-Negate the Y product for logical Y. Even with perfect gates a magic state
-can give a negative measurement. The notebook estimates the corrected
-means and uses a simulation-only expectation probe to count axis flips.
-
-### Measure logical target errors in the three T examples
-
-Use the single-block output of any of the experiments above. Keep the
-physical experiment and the target direction explicit. This example
-measures the original cultivation schedule. Compare its fully postselected
-result with the [true-T benchmark](https://arxiv.org/html/2609.18922v1#S1.E4).
-At this noise strength the conditional error is about nine in ten million.
-The small example below can easily observe zero errors.
-
-```python
-from lightstim.noise.config import NoiseConfig
-from lightstim.protocols.color_code_cultivation import ColorCodeCultivationExperiment
-from lightstim.protocols.magic_state import evaluate_magic_state
-
-p = 0.001
-result = evaluate_magic_state(
-    ColorCodeCultivationExperiment(), target="T_DAG",
-    noise=NoiseConfig(p_1q=p, p_2q=p, p_reset=p, p_meas=p, p_idle=p),
-    shots=5_000_000, seed=711201, batch_size=262144,
-)
-print(result.in_code_errors, result.in_code, result.in_code_error_rate, result.in_code_interval())
-print(result.accepted, result.logical_errors, result.logical_error_rate, result.ler_interval())
-```
-
-In cultivation and Steane, one- and two-qubit gates receive depolarizing
-noise, including the physical phases. Reset and readout can flip. Only
-cultivation supports idle noise here. For Steane use `NoiseConfig(p_meas=0.01)`
-to isolate the seven measurements in the
-[Clifft tutorial](https://github.com/unitaryfoundation/clifft/blob/v0.15.0/docs/guide/t-gate-teleportation.md#comparing-failure-rates-under-independent-readout-noise).
-In that model a wrong decision fails the target projection with probability
-one half. If `p_1q` is set, it affects both branches of the Steane correction
-slot. Classical control is ideal. For PQRM only `p_1q` on the phase layer
-is supported. These examples do not support custom channels.
-
-1. **Live acceptance A.** Cultivation requires both groups of checks to
-   pass. Steane uses its three checks for feedback. PQRM retains every
-   output. In the latter two examples acceptance is one by construction.
-2. **Ideal terminal checks C.** A separate diagnostic copy uses an ancilla
-   to measure every output stabilizer. `in_code` counts A and C together.
-   These later outcomes cannot affect A or the live feed-forward.
-3. **Ideal final recovery.** Correct X and Z independently using the
-   lightest data-qubit pattern consistent with each terminal syndrome.
-   Break ties lexicographically in data order. This fixed recovery ignores
-   earlier syndrome history.
-4. **Binary measurement.** Undo the requested logical phase and measure
-   logical X. A negative result is an error. `logical_error_rate` divides
-   the recovered errors by `accepted`. `in_code_error_rate` uses only the
-   subset with silent terminal checks, on which recovery is the identity.
-   A missing denominator yields `None`. Zero observed errors give a finite
-   upper confidence bound. `ler_interval()` and `in_code_interval()` give
-   Wilson intervals using the respective denominators.
-
-The diagnostic consumes a copy of the live output. Its ideal gates and
-measurements are excluded from protocol cost. The first rate estimates
-one minus the fidelity of the recovered state with a pure target on the
-specified input. It depends on the preparation, noise and recovery. For
-Steane, `reference=True` remains a separate joint verification test.
 
 ### Check the ideal predictions
 
@@ -234,14 +191,19 @@ from lightstim.noise import NoiseConfig, NoiseInjector
 noise = NoiseInjector.from_circuit_level_with_idling(
     NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
 )
-selected = Evaluation(circuit, noise_injector=noise, postselect_detectors=[19], evaluation_mode="live")
+baseline = Evaluation(circuit, evaluation_mode="live", noise_injector=noise)
+selected = Evaluation(baseline.circuit, evaluation_mode="live", postselect_detectors=[19])
 gap = ComplementaryGap(observable=0, detector_indices=selected.available_detector_indices)
-result = selected.run(
-    shots=10_000, seed=817, batch_size=10_000, decoder="pymatching",
-    soft_postselection=GapRejection(2, gap=gap),
-)
+rule = GapRejection(2, gap=gap)
+result = selected.run(shots=10_000, seed=817, soft_postselection=rule)
 print(result.metrics)
+print(selected.estimate_resources(result=result, until="live-boundary", active_qubits=17).per_output)
 ```
+
+Call `selected.run(shots=10_000, seed=817)` for the D19 veto alone.
+Compare with `baseline.run(shots=10_000, seed=817)` to keep every attempt.
+For a different final decoder, set `decoder="mle-ilp"` on the task or
+override it on one call. No circuit rebuild is needed.
 
 PyMatching compares the costs of two logical hypotheses in a graph model.
 A larger gap means the model favors one hypothesis more strongly. The gap
@@ -263,14 +225,14 @@ SciPy and run matching only on the selected shots.
 
 ```python
 from lightstim.evaluation import ComplementaryGap, GapRejection
-from lightstim.simulation.decoder_backend import DecoderConfig
+from lightstim.simulation import DecoderConfig
 
 gap = ComplementaryGap(
     decoder=DecoderConfig("mle-ilp", params={"time_limit": 1.0}),
     detector_indices=selected.available_detector_indices,
 )
 result = selected.run(
-    shots=32, seed=817, decoder="pymatching",
+    shots=32, seed=817,
     soft_postselection=GapRejection(2, gap=gap, require_exact=True),
 )
 ```
@@ -460,6 +422,11 @@ leaves `minimum_order` unset. An `inconclusive` search gives a reason in
 `detail` and no bound.
 Examples include a missing loss or fault model, no accepted ideal branch,
 an exhausted enumeration budget, a decoder discard policy or gap rejection.
+For verification, use deterministic recovery. A positive wall-clock
+`time_limit` on the built-in MLE decoder, including a chain stage,
+makes the policy check inconclusive. Use the default `time_limit=0`
+to remove that deadline. For other solvers, ensure the same syndrome
+always gives the same prediction and convergence flag.
 The distance check also rejects a target in the detector span, such
 as two identical observables combined by XOR. Constant `MPAD` records
 can change a reference sign but cannot make a flip independent of the
@@ -590,25 +557,6 @@ at a million attempts per second. At a = 0.1 the time grows tenfold at
 the same throughput. These are planning estimates. Sampling alone cannot
 certify that no low-order failure exists.
 
-### Bring an annotated Stim circuit
-
-Pass a `stim.Circuit` or a file path to `Evaluation`. For text, construct
-`stim.Circuit(text)` first. Use `inspect()` to see absolute, zero-based record
-indices. For each of `postselect_detectors` and `postselect_observables`,
-omitting the argument, passing `None` or passing `"tagged"` reads the
-corresponding `DETECTOR[post-select]` or `OBSERVABLE_INCLUDE[post-select]`
-tags. The default detector selection includes all named groups such as
-`DETECTOR[post-select:prep]`. Use `postselect_detectors="prep"` or
-`--postselect-detectors prep` to select just that group in one decision.
-Without matching tags the default selection is empty. An explicit list
-replaces that kind of selection and `[]` clears it. In the CLI, the
-string `none` means `[]`. For a file without a marker, supply
-`available_measurements` when you know the number of records available at
-decision time. The CLI accepts `--available-measurements N` or
-`--available-records 15,23` (use `none` for an empty set).
-Run `python -m lightstim.evaluation --help` for file-based
-verification, space comparison, sampling and resource estimates.
-
 ## 2. Check the delivered state after a physical T gate
 
 Use the same environment with the optional Clifft package. The extra
@@ -625,7 +573,209 @@ on Python 3.11, install Clifft and NumPy in a separate Python 3.12 environment
 and set `CLIFFT_PYTHON` to that environment's Python executable. Upgrade any
 older worker there. The JSON reports the version loaded by the Clifft worker.
 
+### Verify the delivered state
+
+Call `lightstim.evaluation.verify_logical_intent(context, intent)` to check
+the ideal state on sampled accepted trajectories. Provide a
+`DeliveryContext` with the prefix, data qubits, code checks, ordered logical
+X/Z pairs and acceptance conditions. `DeliveryContext.from_stim` cuts
+before an existing zero-based TICK or unique TICK tag. A
+`FramedPauli` supplies a signed physical representative and the absolute
+zero-based record indices whose XOR flips its sign. Use `()` after executed
+feedback and `None` for an unknown correction. Each `postselect` entry
+requires the parity of its indices to match the supplied bit. Use `()` to
+accept all shots. The verifier relies on the supplied encoding and rules.
+
+For example, the Steane protocol names its output `("data", 0)`.
+Use `LogicalIntent("T", outputs=[("data", 0)])` to address that output.
+An already truncated physical program ends at delivery. For a full Stim
+schedule, specify `delivery_tick` in `DeliveryContext.from_stim` and
+match it if you also specify a tick on the intent. A tick on an
+`Evaluation` task constrains acceptance only.
+
+This checks the declared state on the accepted ideal trajectories actually
+sampled. Other branches and the action on an arbitrary input remain open.
+No accepted sample, missing frame information or a known physical rotation
+placeholder can give an `inconclusive` report. Run `Evaluation.verify()`
+separately to validate detector and observable determinism. The delivery
+check treats M/MX/MY as retiring a data qubit until reset. A Pauli product
+measurement (even a single-factor MPP) can be a nondestructive projection.
+Declare only outputs that survive in the intended physical schedule.
+
+### Verify a physical T delivery
+
+These three experimental protocols prepare a retained output. Start with
+`build_delivery()` for the physical program and its signed logical axes.
+Use the [injection example](#follow-the-records-through-the-rotation) below
+when you want to compute the expectations and frame corrections yourself.
+
+Install `lightstim[clifft]` on Python 3.12+ or set `CLIFFT_PYTHON` to a
+separate Python with Clifft 0.15.0. A string passed as the prefix of
+`DeliveryContext` holds literal, noiseless Clifft instructions up to
+delivery. The verifier appends physical Pauli probes. It reads each
+expectation and the corresponding measurement record from the same
+trajectory, including any conditional gate already executed.
+
+```python
+from lightstim.evaluation import LogicalIntent, verify_logical_intent
+from lightstim.protocols import (
+    ColorCodeCultivationExperiment, PQRMTransversalTExperiment, SteaneTTeleportationExperiment,
+)
+
+for protocol, target in (
+    (SteaneTTeleportationExperiment(), "T"),
+    (PQRMTransversalTExperiment(), "T"),
+    (ColorCodeCultivationExperiment(), "T_DAG"),
+    (ColorCodeCultivationExperiment(gate="T"), "T"),
+):
+    delivery = protocol.build_delivery()
+    result = verify_logical_intent(delivery, LogicalIntent(target), shots=32, seed=19)
+    assert result.status == "consistent" and result.accepted == 32
+```
+
+The [Steane example](../../notebooks/LogicalOps/steane_t_teleportation.ipynb)
+compares parity and [decoded feed-forward](simulation.md#compile-a-feedback-table). The
+[PQRM example](../../notebooks/LogicalOps/pqrm_transversal_t.ipynb)
+uses an ideal hypercube encoder and a single transversal phase layer,
+without intermediate extraction rounds. Both use a fixed logical plus
+input by default. The [cultivation example](../../notebooks/LogicalOps/color_code_cultivation.ipynb)
+stops after the distance-three double-check, before escape. In the patch's
+positive X and Z convention, the original schedule delivers T†|+⟩. Select
+`gate="T"` to conjugate every physical T and T† gate and prepare T|+⟩.
+The logical axes stay fixed. Neither variant needs a pending correction.
+
+To inspect the tracked schedule use
+`protocol.build_proxy().diagram("detslice-with-ops-svg")`. The diagram
+uses tagged Clifford placeholders. Execute the physical program in
+`delivery.prefix` with Clifft for the actual protocol. A retained output
+can have zero terminal observables. Its state check is separate from
+`Evaluation.run()`, which counts failures on measured target observables.
+These noiseless trajectory checks apply to the declared inputs. They do
+not establish a fault distance, logical error rate or a general channel
+equivalence.
+
+For direct PQRM readout, call `PQRMTransversalTExperiment().build_readout("X", p=0.001)`
+and use a separate copy for `"Y"`. These Clifft programs apply independent
+depolarization of probability `p` after each physical phase. All 15 data
+qubits are then read out ideally. Each of the four check rows has weight
+eight. Flip the total parity for any nonzero syndrome to correct one bit.
+Negate the Y product for logical Y. Even with perfect gates a magic state
+can give a negative measurement. The notebook estimates the corrected
+means and uses a simulation-only expectation probe to count axis flips.
+
+### Measure logical target errors in the three T examples
+
+Pass an experiment instance directly to `evaluate_magic_state`. It builds
+the physical circuit, adds the specified noise and runs Clifft. The
+`target` selects the state to test independently of the gates used to prepare
+it. Start with a short PQRM run that only adds noise to the phase layer.
+
+```python
+from lightstim.evaluation import MagicStateResult, evaluate_magic_state
+from lightstim.noise import NoiseConfig
+from lightstim.protocols import PQRMTransversalTExperiment
+
+result: MagicStateResult = evaluate_magic_state(
+    PQRMTransversalTExperiment(), target="T",
+    noise=NoiseConfig(p_1q=0.01), shots=8192, seed=17,
+)
+m = result.metrics
+assert m.accepted == m.shots
+print(m.errors, m.accepted, m.logical_infidelity)
+print(m.in_code_errors, m.in_code, m.in_code_infidelity)
+```
+
+Both lines estimate **logical state infidelity**. For a fixed pure target
+$|\psi_L\rangle$ and recovered logical state $\rho_L$, the probability of
+failing the target projection is $1-\langle\psi_L|\rho_L|\psi_L\rangle$.
+The two lines condition on different sets of shots.
+
+| Metric | Estimate | Shots included |
+| --- | --- | --- |
+| `m.logical_infidelity` | `m.errors / m.accepted` | Every live acceptance, after the specified ideal recovery |
+| `m.in_code_infidelity` | `m.in_code_errors / m.in_code` | Live acceptances with silent terminal checks, for which recovery is the identity |
+
+`m.acceptance_rate` is the live fraction `m.accepted / m.shots`. The
+fully postselected fraction is `m.in_code / m.shots`. Neither infidelity
+estimates an average gate infidelity over arbitrary inputs.
+
+For example, disable feedback in noiseless Steane teleportation with
+`SteaneTTeleportationExperiment(feedback="none")`. Half the shots prepare
+$T|+\rangle$ and half prepare $T^\dagger|+\rangle$. The second state has
+squared overlap $1/2$ with the first. With `target="T"`, the expected
+infidelity is therefore $1/4$ even though half the shots miss the correction.
+
+Use `result.details` and `result.provenance` to inspect the run, or
+`result.report()` for a nested summary. The report records the requested
+target separately from the protocol settings, noise rates, Clifft version
+and digest of the full sampled program. The helper mixes the supplied run
+seed before Clifft allocates consecutive batch seeds. Reuse the seed and
+batch size to replay the same experiment with the same software versions.
+The noisy diagnostic runs on its own, so `result.verification` is `None`.
+Check the noiseless delivery separately with `verify_logical_intent`.
+
+For compatibility, `MagicStateResult` still exposes its original fields
+directly. Here `m.logical_error_rate` and `result.logical_error_rate`
+both return the same projection failure fraction as `m.logical_infidelity`.
+
+For a longer run, this example measures the original cultivation schedule. Compare its fully postselected
+result with the [true-T benchmark](https://arxiv.org/html/2609.18922v1#S1.E4).
+At this noise strength the fully postselected infidelity is about nine in ten million.
+The small example below can easily observe zero errors.
+
+```python
+from lightstim.evaluation import evaluate_magic_state
+from lightstim.noise import NoiseConfig
+from lightstim.protocols import ColorCodeCultivationExperiment
+
+p = 0.001
+result = evaluate_magic_state(
+    ColorCodeCultivationExperiment(), target="T_DAG",
+    noise=NoiseConfig(p_1q=p, p_2q=p, p_reset=p, p_meas=p, p_idle=p),
+    shots=5_000_000, seed=711201, batch_size=262144,
+)
+m = result.metrics
+print(m.in_code_errors, m.in_code, m.in_code_infidelity, m.in_code_interval())
+print(m.accepted, m.errors, m.logical_infidelity, m.infidelity_interval())
+```
+
+In cultivation and Steane, one- and two-qubit gates receive depolarizing
+noise, including the physical phases. Reset and readout can flip. Only
+cultivation supports idle noise here. For Steane use `NoiseConfig(p_meas=0.01)`
+to isolate the seven measurements in the
+[Clifft tutorial](https://github.com/unitaryfoundation/clifft/blob/v0.15.0/docs/guide/t-gate-teleportation.md#comparing-failure-rates-under-independent-readout-noise).
+In that model a wrong decision fails the target projection with probability
+one half. If `p_1q` is set, it affects both branches of the Steane correction
+slot. Classical control is ideal. For PQRM only `p_1q` on the phase layer
+is supported. These examples do not support custom channels.
+
+1. **Live acceptance A.** Cultivation requires both groups of checks to
+   pass. Steane uses its three checks for feedback. PQRM retains every
+   output. In the latter two examples acceptance is one by construction.
+2. **Ideal terminal checks C.** A separate diagnostic copy uses an ancilla
+   to measure every output stabilizer. `in_code` counts A and C together.
+   These later outcomes cannot affect A or the live feed-forward.
+3. **Ideal final recovery.** Correct X and Z independently using the
+   lightest data-qubit pattern consistent with each terminal syndrome.
+   Break ties lexicographically in data order. This fixed recovery ignores
+   earlier syndrome history.
+4. **Binary measurement.** Undo the requested logical phase and measure
+   logical X. A negative result counts as a failed target projection.
+   `m.infidelity_interval()` and `m.in_code_interval()` give Wilson intervals
+   using the respective denominators. An empty subset yields `None` for its
+   estimate and interval. With a nonempty subset, even zero observed failures
+   give a positive upper confidence bound.
+
+The diagnostic consumes a copy of the live output. Its ideal gates and
+measurements are excluded from protocol cost. For Steane, `reference=True`
+remains a separate joint verification test.
+
 ### Follow the records through the rotation
+
+With the default Y readout, running the Stim circuit from
+`ColorRZZInjectionExperiment` evaluates a Clifford reference. To evaluate
+a physical rotation, use the unmeasured output and explicitly replace the
+stand-in as shown below. Selecting a sampler does not choose an angle.
 
 1. `ColorRZZInjectionExperiment` builds a flagged distance-3 color code with
    two growth rounds, `injection="unitary"` and `readout="none"`. The Stim
@@ -708,7 +858,7 @@ independent 1% readout flips.
 from lightstim import Evaluation
 from lightstim.evaluation import DecisionStage
 from lightstim.noise import NoiseConfig
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim.protocols import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )

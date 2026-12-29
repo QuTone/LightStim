@@ -31,11 +31,11 @@ def _decision_stage(text):
     return DecisionStage(tag, postselect_detectors=group or None)
 
 
-def _stage_audits(data, report):
+def _verification_summary(report):
+    data = report._summary()
     if not report.stages:
         data.pop("stages")
-        return
-    data["stages"] = [stage.to_dict() for stage in report.stages]
+    return data
 
 
 def _detectors(text: str):
@@ -106,7 +106,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "resources":
         try:
-            report = Evaluation.from_stim(args.circuit).estimate_resources(
+            report = Evaluation(args.circuit).estimate_resources(
                 until="end" if args.until is None else args.until, active_qubits=args.active_qubits,
                 acceptance_rate=args.acceptance_rate, stage_acceptance=args.stage_acceptance,
             )
@@ -116,11 +116,11 @@ def main(argv=None):
         return 0
     try:
         if args.action == "verify-completeness":
-            coverage_report = Evaluation.from_stim(args.circuit).verify_completeness()
+            coverage_report = Evaluation(args.circuit).verify_completeness()
             print(json.dumps(asdict(coverage_report), allow_nan=False))
             return int(not coverage_report.complete)
         if args.action == "compare-spaces":
-            comparison = Evaluation.from_stim(args.left).compare_spaces(args.right)
+            comparison = Evaluation(args.left).compare_spaces(args.right)
             data = asdict(comparison)
             for name in ("detectors", "observables", "joint", "logical"):
                 if data[name] is not None:
@@ -129,7 +129,7 @@ def main(argv=None):
             if comparison.equivalent is None:
                 return 2
             return int(not comparison.equivalent)
-        evaluation = Evaluation.from_stim(
+        evaluation = Evaluation(
             args.circuit, postselect_detectors=args.postselect_detectors,
             postselect_observables=args.postselect_observables,
             target_observables=args.target_observables,
@@ -140,21 +140,21 @@ def main(argv=None):
         )
         if args.action == "verify":
             report = evaluation.verify()
-            data = asdict(report)
-            _stage_audits(data, report)
+            data = _verification_summary(report)
             print(json.dumps(data, allow_nan=False))
-            return int(report.direct_postselection.status == "violation"
-                       or any(stage.status == "violation" for stage in report.stages))
+            return int(report.causality.status == "violation")
         result = evaluation.run(
             shots=args.shots, seed=args.seed, batch_size=args.batch_size,
             decoder=None if args.decoder == "none" else args.decoder, sampler=args.sampler,
         )
-        data = asdict(result)
-        _stage_audits(data["verification"], result.verification)
+        data = {
+            "verification": _verification_summary(result.verification),
+            "sampler": result.sampler, "seed": result.seed, "batch_size": result.batch_size,
+            "decoder": asdict(result.decoder) if result.decoder is not None else None,
+            "metrics": asdict(result.metrics),
+        }
         if result.stages:
             data["stages"] = [stage.to_dict() for stage in result.stages]
-        else:
-            data.pop("stages")
         if result.verification.evaluation_mode == "live":
             data["metrics"]["scored"] = result.metrics.scored
         else:

@@ -11,7 +11,8 @@ This generalizes the manual observable assignment used in LS_distillation
 (where each observable maps to exactly 1 patch) to the TG_distillation case
 (where observables span multiple patches and need GF(2) row operations).
 """
-from typing import List, Tuple, Optional, Dict
+from numbers import Integral
+from typing import List, Tuple, Sequence, Dict
 import numpy as np
 import stim
 
@@ -94,14 +95,13 @@ def identify_distillation_observables(
     patch_names: List[str],
     target_patch_names: List[str],
     *,
-    excluded_observable_indices: Optional[List[int]] = None,
+    excluded_observable_indices: Sequence[int] | np.ndarray | None = None,
 ) -> Tuple[np.ndarray, List[int], List[int]]:
     """
     Identify target and post-select observables via GF(2) Gaussian elimination.
 
-    Performs column elimination on the target patch columns so that exactly one
-    observable row has support on the target patches (the distilled output),
-    and all others have zero in those columns (outer-code stabilizers → post-select).
+    Keep one output row per independent target direction. The remaining
+    eligible rows have no target support and form the acceptance checks.
 
     Args:
         obs_patch_matrix: (num_obs × num_patches) GF(2) binary matrix.
@@ -118,40 +118,39 @@ def identify_distillation_observables(
             post_select_indices: observable indices for post-selection.
     """
     n_obs = obs_patch_matrix.shape[0]
-    excluded = set(excluded_observable_indices or ())
-    if any(not 0 <= i < n_obs for i in excluded):
-        raise ValueError("Excluded observable index is outside the observable matrix.")
+    excluded = set()
+    if excluded_observable_indices is not None:
+        for i in excluded_observable_indices:
+            if isinstance(i, bool) or not isinstance(i, Integral) or not 0 <= i < n_obs:
+                raise ValueError("Excluded observable indices must be integers within the observable matrix.")
+            excluded.add(int(i))
     eligible = [i for i in range(n_obs) if i not in excluded]
     T = np.eye(n_obs, dtype=int)
     M = obs_patch_matrix.copy()
 
+    pivots = set()
     for target_name in target_patch_names:
         if target_name not in patch_names:
             raise ValueError(f"Target patch '{target_name}' not found in patch_names: {patch_names}")
         col = patch_names.index(target_name)
 
-        # Find pivot row (first row with 1 in target column)
-        pivot = None
-        for i in eligible:
-            if M[i, col] == 1:
-                pivot = i
-                break
+        # A pivot for an earlier column must stay independent. Reusing it
+        # here would reintroduce that column into the acceptance checks.
+        pivot = next((i for i in eligible if i not in pivots and M[i, col]), None)
         if pivot is None:
-            raise ValueError(
-                f"No observable involves target patch '{target_name}'. "
-                f"Column {col} of obs_patch_matrix is all zeros."
-            )
+            if any(M[i, col] for i in pivots):
+                continue  # This target is already spanned by earlier pivots.
+            raise ValueError(f"No eligible observable involves target patch '{target_name}'.")
+        pivots.add(pivot)
 
         # Eliminate all other rows with 1 in this column
         for i in eligible:
             if i != pivot and M[i, col] == 1:
-                M[i] = (M[i] + M[pivot]) % 2
-                T[i] = (T[i] + T[pivot]) % 2
+                M[i] = np.logical_xor(M[i], M[pivot])
+                T[i] ^= T[pivot]
 
-    # Classify: rows with any 1 in target columns → target, others → post-select
-    target_cols = {patch_names.index(n) for n in target_patch_names}
-    target_indices = [i for i in eligible if any(M[i, c] for c in target_cols)]
-    ps_indices = [i for i in eligible if i not in target_indices]
+    target_indices = sorted(pivots)
+    ps_indices = [i for i in eligible if i not in pivots]
 
     return T, target_indices, ps_indices
 
@@ -170,4 +169,6 @@ def transform_observables(
     Returns:
         Transformed observable data (shots × num_obs).
     """
-    return (obs_data @ T.T) % 2
+    # Boolean matrix multiplication combines terms with OR. Accumulate integer
+    # counts before taking parity, even when both inputs are boolean.
+    return (obs_data @ np.asarray(T, dtype=np.uint8).T) % 2

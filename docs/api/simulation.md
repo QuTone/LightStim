@@ -1,52 +1,66 @@
 # LightStim Simulation API Reference
 
-**Module:** `lightstim.simulation.decoder_backend`
+Start with an annotated Stim circuit or file. For example, use the
+`circuit` built in the [memory tutorial](evaluation.md#1-decide-before-readout-recover-after-readout).
 
-`SimulationPipeline` takes a built `stim.Circuit` and runs it through a
-sample → post-select → decode → stats pipeline. The optional `ClifftSampler`
-below also accepts Clifford+T circuit text for standalone sampling.
+```python
+from lightstim import Evaluation
 
-For an executable introduction, [combine a gap rule with a decoder chain](../../tutorials/how-to-combine-decoders.ipynb)
+task = Evaluation(circuit)
+result = task.run(shots=256, seed=817)
+print(result.metrics)
+```
+
+`run` checks the annotations before sampling. Use
+`Evaluation(circuit, evaluation_mode="live")` to enforce the record
+deadline on acceptance. Recovery can still read the full syndrome.
+For custom settings, pass a [DecoderConfig](#decoderconfig) as
+`Evaluation(circuit, decoder=config)`. A `run(decoder=...)` override
+applies to that call only.
+
+| Task | Entry point | Result |
+|---|---|---|
+| Evaluate a fixed number of shots | `Evaluation.run` | Verification report and metrics including acceptance and scored counts |
+| Run simulation alone, stop on errors or use multiple workers | [SimulationPipeline](#simulationpipeline) | `SimulationStats` per circuit or a batch table |
+| Sample detector and logical flips relative to Stim's reference | `lightstim.simulation.simulator_backend.compile_sampler` | Two unpacked boolean arrays |
+| Sample a physical Clifford+T program with probes | [ClifftSampler](#clifftsampler) | Records, raw parities and expectations |
+| Decode previously sampled rows | [compile_decoder](#compiling-a-decoder-outside-the-pipeline) | Logical flip predictions and optional diagnostics |
+
+For executable examples, [combine a gap rule with a decoder chain](../../tutorials/how-to-combine-decoders.ipynb)
 or [implement a native plugin](../../tutorials/how-to-add-new-decoders.ipynb).
-
----
 
 ## `SimulationPipeline`
 
-The unified entry point. One instance, one `.run()` call.
+Pass a built `stim.Circuit` directly to `pipeline.run(circuit)`. The
+pipeline samples and compares target flips without an `Evaluation` task.
+It skips `Evaluation.verify()` and live decision checks.
+When passing `task.circuit`, only the circuit carries over. Pass any
+explicit targets, filters and decoder settings separately.
+
+Set integer limits for `max_shots` and `max_errors`. Zero for either
+limit requests zero attempts. Use positive integers for `num_workers`
+and `batch_size`. For a fixed number of attempts with automatic
+verification, use `Evaluation.run(shots=...)`.
 
 ```python
-from lightstim.simulation.decoder_backend import SimulationPipeline, DecoderConfig, SimulationStats
+from lightstim.simulation import SimulationPipeline
 
-pipeline = SimulationPipeline(
-    # ── Decoder ─────────────────────────────────────────────────────────────
-    decoder_config=DecoderConfig("pymatching"),  # see DecoderConfig below
-    
-    # ── Stopping criteria ───────────────────────────────────────────────────
-    max_errors=200,        # Stop scheduling batches after reaching this error count
-    max_shots=1_000_000,   # Hard cap on total shots
-    
-    # ── Parallelism ─────────────────────────────────────────────────────────
-    batch_size=10_000,     # Shots per batch
-    num_workers=4,         # Parallel worker processes (CPU only)
-    
-    # ── Post-selection ──────────────────────────────────────────────────────
-    # None follows raw detector and observable tags. [] disables that filter.
-    post_select_detector_indices=None,              # List[int] — raw detector indices
-    post_select_observable_indices=None,            # List[int] — raw observable indices
-    soft_postselection=None,                        # Optional GapRejection before recovery
-    post_select_corrected_observable_indices=None,  # List[int] — after decoding correction
-    
-    # ── Logical observable targeting ─────────────────────────────────────────
-    target_observable_indices=None,  # All declared observables by default
-    
-    # ── Progress ────────────────────────────────────────────────────────────
-    print_progress=True,
-)
-
+pipeline = SimulationPipeline(max_shots=1_000_000, max_errors=200, num_workers=4)
 if __name__ == "__main__":
-    stats: SimulationStats = pipeline.run(circuit)
+    stats = pipeline.run(circuit)
+    print(stats.shots, stats.post_selected_shots, stats.logical_error_rate)
 ```
+
+Pass an `ExperimentTask` or a `(circuit, metadata)` pair per item to
+`run_batch`. All items use the pipeline seed. For independent repetitions
+of an identical circuit use distinct run seeds.
+
+Both paths use PyMatching by default. Here `decoder_config=None` preserves
+that default. To count raw logical flips without recovery use
+`Evaluation(circuit, decoder=None)`. To change pipeline recovery pass
+`decoder_config=config` with a `DecoderConfig`. The pipeline stops
+scheduling batches once either limit is reached. In-flight batches can
+take the final error count above `max_errors`.
 
 With `num_workers > 1`, the pipeline uses a local `spawn` context so each
 worker starts with its own native thread pools. Put calls to `run` and
@@ -131,7 +145,7 @@ parities with zero reference by default. Supply `detector_reference` and
 
 ```python
 import math
-from lightstim.simulation.decoder_backend import SimulationPipeline
+from lightstim.simulation import SimulationPipeline
 
 # A single T prepares (|0> + exp(i*pi/4)|1>)/sqrt(2) from |+>.
 # EXP_VAL returns the conditional Pauli expectations in declaration order.
@@ -185,7 +199,13 @@ With a decoder, pass `decoder_model=...` for extended physical text containing
 detectors or observable frame bits. The caller is responsible for matching
 detector order, logical labels and references to that model. The enumerator
 caches each observed syndrome's prediction and success flag, so the decoder
-must return the same decision and flag for repeated inputs. The optional `loss(corrected_target_bits,
+must return the same decision and flag for repeated inputs. Use the default
+`time_limit=0` for MLE-ILP, including in a chain. With a positive deadline
+the prediction can depend on runtime conditions. Timed enumeration gives an
+estimate and `verify_fault_tolerance` returns `inconclusive`. Check that
+custom plugins are deterministic before using them for verification.
+
+The optional `loss(corrected_target_bits,
 expectations)` receives corrected bits in target-index order and returns
 a loss in [0, 1]. The default loss uses the configured observable failure
 mode and skips undeclared padding columns. An explicit empty target list
@@ -241,11 +261,7 @@ relative to Stim's noiseless reference. Both backends then use the same
 post-selection, decoder, and error accounting.
 
 ```python
-pipeline = SimulationPipeline(
-    sampler_backend="clifft",
-    decoder_config=DecoderConfig("pymatching"),
-    num_workers=2,
-)
+pipeline = SimulationPipeline(sampler_backend="clifft", num_workers=2)
 if __name__ == "__main__":
     stats = pipeline.run(clifford_circuit)
 ```
@@ -331,7 +347,7 @@ callback. A changing model or unbounded history needs a different approach.
 
 ## `ClifftSampler`
 
-`lightstim.simulation.clifft_backend.ClifftSampler` samples physical Clifford+T
+`lightstim.simulation.simulator_backend.ClifftSampler` samples physical Clifford+T
 circuit text in batches. In a Python 3.12+ environment, install the Clifft
 extra for LightStim 1.0.0.
 
@@ -340,7 +356,7 @@ python -m pip install 'lightstim[clifft]==1.0.0'
 ```
 
 ```python
-from lightstim.simulation.clifft_backend import ClifftSampler
+from lightstim.simulation.simulator_backend import ClifftSampler
 
 circuit = "RX 0\nT 0\nEXP_VAL X0\nEXP_VAL Y0\nMX 0\n"
 with ClifftSampler(circuit, seed=42) as sampler:
@@ -348,6 +364,8 @@ with ClifftSampler(circuit, seed=42) as sampler:
 
 print(batch.expectations.mean(axis=0))  # [1/sqrt(2), 1/sqrt(2)]
 ```
+
+The former `lightstim.simulation.clifft_backend` import remains available.
 
 On Python 3.11 the extra skips Clifft. Install `clifft==0.15.0` in a separate
 Python 3.12+ environment and set `CLIFFT_PYTHON` to that environment's Python
@@ -386,21 +404,26 @@ peak active width of Clifft's full-output sampling plan (default `24`).
 `timeout` limits each compile or sample request in seconds (default `300`).
 On a failed request the sampler
 closes its worker. Use the same seed, batch sizes, thread count, and runtime to
-replay a run.
+replay a run. Each direct `ClifftSampler` call to `sample_batch` uses
+`(seed + batch_index) % 2**64`. Allocate disjoint seed ranges for independent
+runs. The Clifft paths in `SimulationPipeline`, `evaluate_magic_state`
+and `verify_logical_intent` mix the run seed before allocating batch seeds.
 
 ---
 
 ## `DecoderConfig`
 
 ```python
-from lightstim.simulation.decoder_backend import DecoderConfig
+from lightstim.simulation import DecoderConfig
 
-config = DecoderConfig(
-    name="pymatching",    # Decoder name — see table below
-    backend="cpu",        # "cpu" | "gpu" | "fpga"
-    params={},            # For ldpc-bp, try {"max_iterations": 100}
-)
+config = DecoderConfig("mle-ilp", params={"time_limit": 1.0})
 ```
+
+Use a [registered name and backend](#available-decoders). CPU is the
+default. For unresolved predictions, `on_decode_failure="error"` counts an
+error, `"discard"` excludes the shot from the error rate and `"ignore"` uses the
+prediction. A discarded prediction after live acceptance still counts
+towards acceptance. Without failure flags the policy has no effect.
 
 ### Combining selection and recovery
 
@@ -412,7 +435,7 @@ recovery configuration leaves that decision intact.
 
 ```python
 from lightstim.evaluation import ComplementaryGap, GapRejection
-from lightstim.simulation.decoder_backend import DecoderConfig
+from lightstim.simulation import DecoderConfig
 
 metric = ComplementaryGap(
     decoder="mle-ilp", observable=0,
@@ -443,7 +466,7 @@ recovery = DecoderConfig.chain([
 | Keep only shots with a sufficient gap | `soft_postselection=rule` in `Evaluation.run` or `SimulationPipeline` |
 | Inspect confidence for every decoded row | `confidence=metric` in `compile_decoder` |
 | Retry a failed prediction | `DecoderConfig.chain` with explicit convergence flags before the last stage |
-| Score or discard unresolved rows | `on_decode_failure` on the last decoder configuration |
+| Handle unresolved predictions | `on_decode_failure` on the last decoder configuration |
 
 The [composition notebook](../../tutorials/how-to-combine-decoders.ipynb)
 checks these choices against the same sampled rows. It also shows how
@@ -473,7 +496,7 @@ Native plugins implement `compile(context)` and return a solver with
 `decode_batch(syndromes) -> DecodeResult`. Input and predictions are unpacked
 binary arrays, one row per shot, with all detector or observable columns in
 their original order. A solver sees only detector data. The pipeline applies
-selection, failure policy and logical scoring separately. A result may also
+selection, failure policy and the target error criterion separately. A result may also
 contain corrections, iteration counts and per-stage attempt counts.
 
 ### Sinter interoperability
@@ -635,15 +658,13 @@ For sector passing, omit whole-matrix options such as `check_update`,
 `osd_order` and `osd_method`. BP+LSD and Vibe use upstream algorithm defaults.
 
 ```python
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation import DecoderConfig, SimulationPipeline
 
-pipeline = SimulationPipeline(
-    decoder_config=[
-        DecoderConfig("ldpc-bp", params={"max_iterations": 10}),
-        DecoderConfig("bplsd", on_decode_failure="error"),
-    ],
-    num_workers=1,
-)
+recovery = DecoderConfig.chain([
+    DecoderConfig("ldpc-bp", params={"max_iterations": 10}),
+    DecoderConfig("bplsd"),
+])
+pipeline = SimulationPipeline(decoder_config=recovery, num_workers=1)
 ```
 
 The LDPC 3 and Relay-BP adapters keep each `^`-separated Stim fault correlated
@@ -676,22 +697,18 @@ explicit all-true mask means every prediction was resolved. Convergence
 says nothing about whether a logical prediction was correct.
 
 ```python
-# Shorthand: a plain list of DecoderConfigs becomes a chain.
-# The *last* config's on_decode_failure is the chain-level policy.
-pipeline = SimulationPipeline(decoder_config=[
+recovery = DecoderConfig.chain([
     DecoderConfig("ldpc-bp"),
     DecoderConfig("relay-bp", on_decode_failure="error"),
 ])
-
-# Equivalent explicit form.
-pipeline = SimulationPipeline(decoder_config=DecoderConfig(
-    "chain", params={"stages": ["ldpc-bp", "relay-bp"]}, on_decode_failure="error",
-))
+pipeline = SimulationPipeline(decoder_config=recovery)
 ```
 
-A stage's own `on_decode_failure` has no effect — inside the chain,
-"failure" means "escalate," and only the final policy applies to shots
-every stage fails on.
+`DecoderConfig.chain` uses the last stage's failure policy after all retries.
+Passing the list directly as `decoder_config` still works. The explicit
+`DecoderConfig("chain", params={"stages": stages}, on_decode_failure=...)`
+form takes its policy from the outer config. In both cases, intermediate
+failures trigger the next stage.
 
 ---
 
@@ -739,14 +756,16 @@ final scored count.
 
 ## `ExperimentTask`
 
-Optional wrapper for passing metadata alongside a circuit:
+Use this wrapper to pass metadata with a circuit in `run_batch`. The older
+`lightstim.simulation.simulator.ExperimentTask` also works with the pipeline.
+Existing CPU calls to the deprecated `QECSimulator` forward to the pipeline.
 
 ```python
-from lightstim.simulation.decoder_backend.pipeline import ExperimentTask
+from lightstim.simulation.decoder_backend import ExperimentTask
 
 task = ExperimentTask(circuit, json_metadata={"d": 5, "p": 1e-3, "code": "rotated_sc"})
-stats = pipeline.run(task.circuit, task.json_metadata)
-# stats.json_metadata == {"d": 5, "p": 1e-3, "code": "rotated_sc"}
+if __name__ == "__main__":
+    table = pipeline.run_batch([task])
 ```
 
 `pipeline.run_batch([task])` adds each metadata item as a column. Before
@@ -757,6 +776,10 @@ statistics column (`shots`, `pre_decode_shots`, `post_selected_shots`,
 `acceptance` for counts and rates derived from the run. Give custom labels
 distinct names such as `decoder_label`.
 
+Use `output_dir` to save the batch table. The legacy `save_resume_filepath`
+argument warns and starts a fresh run. The pipeline does not save or resume
+checkpoints.
+
 ---
 
 ## Common usage patterns
@@ -765,7 +788,7 @@ distinct names such as `decoder_label`.
 
 ```python
 import numpy as np
-from lightstim.simulation.decoder_backend import SimulationPipeline, DecoderConfig
+from lightstim.simulation import SimulationPipeline, DecoderConfig
 
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig("pymatching"),
@@ -785,28 +808,48 @@ for d in [3, 5, 7]:
 
 ### Distillation with post-selection on output
 
+The 7-to-1 protocols use different filters. LS checks corrected observables
+after decoding. TG checks raw observables before decoding. Use the protocol
+analysis helpers to exclude logical history from both the acceptance checks
+and the output targets.
+
+This LS example checks that the observable transformation is the identity
+before passing the original circuit to the pipeline.
+
 ```python
-from lightstim.simulation.observable_analysis import (
-    build_obs_patch_matrix, identify_distillation_observables
-)
+import numpy as np
+from lightstim.protocols import ls_distillation as ls
+from lightstim.simulation import SimulationPipeline
 
-# Find which observable index is the target qubit
-matrix, patch_names = build_obs_patch_matrix(circuit, system)
-T, target_obs, ps_obs = identify_distillation_observables(matrix, patch_names, ["output_patch"])
-
-pipeline = SimulationPipeline(
-    decoder_config=DecoderConfig("bposd"),
-    max_errors=50,
-    post_select_corrected_observable_indices=ps_obs,
-    target_observable_indices=target_obs,
-)
-stats = pipeline.run(circuit)
+circuit, _, system = ls.build_distillation_circuit(d=3, rounds=3)
+T, targets, checks, _, _ = ls.analyze_observables(circuit, system)
+assert np.array_equal(T, np.eye(circuit.num_observables))
+noisy = ls.inject_noise(circuit, set(), p=0.002, p_injected=0, mode="full")
+stats = SimulationPipeline(
+    max_shots=512, max_errors=512, batch_size=512, num_workers=1,
+    post_select_corrected_observable_indices=checks,
+    target_observable_indices=targets,
+).run(noisy)
+print(stats.post_selected_shots, stats.logical_error_rate)
 ```
+
+With a nonidentity transformation the indices refer to transformed rows.
+In TG, pass the matrix and indices from `tg_distillation.analyze_observables`
+to `tg_distillation.run_simulation`. That path uses one worker, transforms
+both observations and predictions, and respects tagged detector filters.
+A corrected filter on the target itself can discard every observed target
+error. Keep the output and acceptance checks separate.
 
 ### GPU decoding
 
 CUDA-Q receives unpacked batches directly through `compile(context)`.
 The Sinter adapter handles bit packing for `compile_decoder_for_dem`.
+Specify only one of `ms_scaling_factor` and `scale_factor`. LightStim
+derives `error_rate_vec` after accounting for high-probability faults and
+removing impossible ones. An explicit vector still overrides these residual
+probabilities with a warning. Its entries can be misaligned if you supply
+the original priors. For custom priors, compile the decoder with
+`DecoderContext(dem=model)` so the matrix and probability vector agree.
 
 ```python
 pipeline = SimulationPipeline(
@@ -896,7 +939,7 @@ Controls the maximum number of dual variables per cluster. The most important tu
 ### Configuration examples
 
 ```python
-from lightstim.simulation.decoder_backend import DecoderConfig
+from lightstim.simulation import DecoderConfig
 
 # Surface code — use defaults (c=50, SolverSerialJointSingleHair)
 config = DecoderConfig(name="mwpf")

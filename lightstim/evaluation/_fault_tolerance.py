@@ -111,6 +111,9 @@ def verify_fault_tolerance(
     The recovery and loss rules must be fixed and deterministic. A configuration is harmful
     when its acceptance-weighted loss exceeds the backend tolerance times
     acceptance, before weighting by its physical occurrence probability.
+    Enumeration caches predictions by syndrome. A wall-clock limit on the
+    built-in MLE decoder makes verification inconclusive. For other decoders
+    the caller must ensure predictions and success flags are repeatable.
     For Born branches this is a numerical check of a conditional expectation.
     Use the same experiment's evaluate(witness.faults) to replay a failure.
     """
@@ -137,6 +140,11 @@ def verify_fault_tolerance(
         return inconclusive("A certain fault excludes the all-quiet configuration")
     if experiment.may_discard:
         return inconclusive("A decoder discard can leave an accepted output unscored")
+    if experiment._scorer.has_mle_deadline:
+        return inconclusive(
+            "A wall-clock deadline can change the MLE prediction or convergence flag for the same "
+            "syndrome. Use time_limit=0 for verification. Timed enumeration gives only an estimate."
+        )
     try:
         result = experiment.enumerate(
             max_order=max_order, max_configurations=max_configurations, witness_limit=witness_limit,

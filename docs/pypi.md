@@ -7,6 +7,12 @@ annotated Stim circuit. Inspect the records used for postselection, decode
 with PyMatching and report the acceptance rate alongside the conditional
 logical error rate.
 
+If you have an annotated circuit with a measured logical observable,
+import `Evaluation` from `lightstim` and use
+`result = Evaluation("memory.stim").run(shots=256)`. A `stim.Circuit`
+works in place of the path. Read `result.verification` for the checks
+and `result.metrics` for counts and rates.
+
 ## Try a surface code memory
 
 Use Python 3.11 or newer in a fresh virtual environment.
@@ -17,7 +23,7 @@ python -m pip install "lightstim==1.0.0"
 
 ```python
 from lightstim import Evaluation
-from lightstim.protocols.memory import MemoryExperiment
+from lightstim.protocols import MemoryExperiment
 from lightstim.qec_code.surface_code.rotated import (
     RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
 )
@@ -27,7 +33,8 @@ experiment = MemoryExperiment(
     extraction_block_class=RotatedSurfaceCodeExtractionBlock,
     rounds=3, basis="Z", live_boundary=True,
 )
-task = Evaluation(experiment.build(), postselect_detectors=[19], evaluation_mode="live")
+circuit = experiment.build()
+task = Evaluation(circuit, evaluation_mode="live", postselect_detectors=[19])
 result = task.run(shots=256)
 print(result.metrics)
 ```

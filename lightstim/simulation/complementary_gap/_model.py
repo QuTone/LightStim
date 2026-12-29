@@ -54,13 +54,9 @@ class ComplementaryGap:
 
         object.__setattr__(self, "observable", _index(self.observable))
         object.__setattr__(self, "detector_indices", _indices(self.detector_indices))
-        decoder = self.decoder
-        if isinstance(decoder, str):
-            decoder = decoder_backend.DecoderConfig(decoder)
-        if not isinstance(decoder, decoder_backend.DecoderConfig):
-            raise TypeError("decoder must be a name or DecoderConfig")
+        decoder = decoder_backend.DecoderConfig._from_value(self.decoder)
         _sector_factory(decoder.name, decoder.backend)
-        object.__setattr__(self, "decoder", decoder._validated_copy())
+        object.__setattr__(self, "decoder", decoder)
 
     def compile(
         self, model: stim.Circuit | stim.DetectorErrorModel | decoder_backend.DecoderContext,
