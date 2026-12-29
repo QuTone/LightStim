@@ -93,10 +93,11 @@ def apply_post_selection(
     """
     mask = np.ones(det_data.shape[0], dtype=bool)
 
-    if post_select_indices:
+    # An integer array containing just index 0 tests false as a boolean.
+    if post_select_indices is not None and len(post_select_indices):
         mask &= np.all(det_data[:, post_select_indices] == 0, axis=1)
 
-    if post_select_observable_indices:
+    if post_select_observable_indices is not None and len(post_select_observable_indices):
         mask &= np.all(obs_data[:, post_select_observable_indices] == 0, axis=1)
 
     if soft_filter is not None and mask.any():

@@ -15,13 +15,12 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import stim
 
-from lightstim.analysis.faults._enumeration import FaultBackend
+from lightstim.analysis.faults import FaultBackend
 from lightstim.ir import LIVE_BOUNDARY_TAG
 from lightstim.noise import NoiseInjector
 from lightstim.simulation.complementary_gap import ComplementaryGap, GapRejection
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline, apply_post_selection
+from lightstim.simulation.decoder_backend import DecodeResult, DecoderConfig, SimulationPipeline, apply_post_selection
 from lightstim.simulation.decoder_backend._accounting import count_decoded_batch
-from lightstim.simulation.decoder_backend.core import DecodeResult
 from lightstim.simulation.simulator_backend import DEFAULT_SAMPLER, SamplerBackend, compile_sampler
 from lightstim.simulation.decoder_backend.config import _wilson_interval
 
@@ -41,15 +40,6 @@ if TYPE_CHECKING:
 
 
 _EvaluationMode = Literal["diagnostic", "live"]
-_Decoder = str | DecoderConfig | None
-
-
-def _decoder_config(decoder: _Decoder) -> DecoderConfig | None:
-    if isinstance(decoder, str):
-        return DecoderConfig(decoder)
-    if decoder is not None and not isinstance(decoder, DecoderConfig):
-        raise TypeError("decoder must be a name, DecoderConfig or None")
-    return decoder._validated_copy() if decoder is not None else None
 
 
 def _validate_mode(mode: _EvaluationMode | None) -> None:
@@ -119,7 +109,12 @@ class CausalityReport:
 
 @dataclass(frozen=True)
 class VerificationReport:
-    """Resolved settings and reference parities for a deterministic circuit."""
+    """Ideal annotation checks and acceptance inputs for the supplied Stim circuit.
+
+    Read causality.status for the combined verdict across all decisions.
+    A declared logical intent records the requested target. Checking the
+    delivered state separately requires verify_logical_intent().
+    """
 
     source_sha256: str
     stim_version: str
@@ -145,6 +140,29 @@ class VerificationReport:
     delivery_measurements: int | None = None
     available_records: tuple[int, ...] | None = None
     stages: tuple[StageAudit, ...] = ()
+    declared_logical_intent: dict | None = None
+
+    @property
+    def causality(self) -> CausalityReport:
+        """Return the audit already performed, including stages and gap inputs."""
+        return CausalityReport(
+            direct_postselection=self.direct_postselection, gap_inputs=self.gap_inputs,
+            live_boundary=self.live_boundary, delivery_tick=self.delivery_tick,
+            delivery_measurements=self.delivery_measurements,
+            available_measurements=self.available_measurements, available_records=self.available_records,
+            stages=self.stages,
+        )
+
+    def _summary(self) -> dict:
+        """Include derived verdicts that dataclasses.asdict would omit."""
+        data = asdict(self)
+        data["causality_status"] = self.causality.status
+        data["stages"] = [stage.to_dict() for stage in self.stages]
+        if self.declared_logical_intent is None:
+            data.pop("declared_logical_intent")
+        else:
+            data["logical_intent_status"] = "not_checked"
+        return data
 
 
 @dataclass(frozen=True)
@@ -172,15 +190,22 @@ class EvaluationMetrics:
 
     @property
     def logical_error_rate(self) -> float | None:
+        """Errors divided by scored shots, or None when no shot can be scored."""
         return self.errors / self.scored if self.scored else None
 
     def ler_interval(self, z: float = 1.96) -> tuple[float, float] | None:
         """Wilson interval among accepted shots with a prediction, for fixed independent trials."""
         return _wilson_interval(self.errors, self.scored, z)
 
+    def _summary(self) -> dict:
+        return dict(asdict(self), scored=self.scored, acceptance_rate=self.acceptance_rate,
+                    logical_error_rate=self.logical_error_rate, ler_interval_95=self.ler_interval())
+
 
 @dataclass(frozen=True)
 class EvaluationResult:
+    """One verified run. Read metrics for rates or report() for a nested summary."""
+
     verification: VerificationReport
     sampler: str
     decoder: DecoderConfig | None
@@ -192,9 +217,7 @@ class EvaluationResult:
     @property
     def details(self) -> dict:
         """Counts and dependencies, without storing individual sampled shots."""
-        verification = asdict(self.verification)
-        verification["stages"] = [stage.to_dict() for stage in self.verification.stages]
-        return {"stages": [row.to_dict() for row in self.stages], "verification": verification}
+        return {"stages": [row.to_dict() for row in self.stages], "verification": self.verification._summary()}
 
     @property
     def provenance(self) -> dict:
@@ -208,17 +231,18 @@ class EvaluationResult:
 
     def report(self) -> dict:
         """Summarize the existing run without sampling or enumerating more faults."""
-        m = self.metrics
-        return {
-            "metrics": dict(asdict(m), scored=m.scored, acceptance_rate=m.acceptance_rate,
-                            logical_error_rate=m.logical_error_rate, ler_interval_95=m.ler_interval()),
-            "details": self.details,
-            "provenance": self.provenance,
-        }
+        return {"metrics": self.metrics._summary(), "details": self.details, "provenance": self.provenance}
 
 
 class Evaluation:
-    """Take a snapshot of a Stim circuit and resolve raw postselection once.
+    """Evaluate an annotated Stim circuit or file with fixed-shot sampling.
+
+    Start with Evaluation(source).run(shots=256). Read result.metrics for
+    counts and rates and result.verification for the automatic checks.
+    Call verify() alone to inspect ideal references without sampling. Use
+    verify_causality() to audit acceptance, including staged decisions.
+    Coverage, role classification, delivered states and fault orders each
+    require their own checks. Use SimulationPipeline for parallel sweeps.
 
     A string or Path names a local file. For in-memory text use stim.Circuit(text).
     Omit either selection or pass None or 'tagged' to use 'post-select'
@@ -265,8 +289,8 @@ class Evaluation:
         postselect_observables: Literal["tagged"] | Sequence[int] | None = None,
         target_observables: Sequence[int] | None = None,
         observable_failure_mode: Literal["any", "parity"] = "any",
-        evaluation_mode: _EvaluationMode | None = None,
-        decoder: _Decoder = "pymatching",
+        evaluation_mode: Literal["diagnostic", "live"] | None = None,
+        decoder: str | DecoderConfig | None = "pymatching",
         required_fault_distance: int | None = None,
         available_measurements: int | None = None,
         available_records: Sequence[int] | None = None,
@@ -275,7 +299,7 @@ class Evaluation:
     ):
         _validate_mode(evaluation_mode)
         self._declared_mode = evaluation_mode
-        self._decoder = _decoder_config(decoder)
+        self._decoder = None if decoder is None else DecoderConfig._from_value(decoder)
         if required_fault_distance is not None and (
             type(required_fault_distance) is not int or required_fault_distance < 1
         ):
@@ -366,7 +390,10 @@ class Evaluation:
 
     @classmethod
     def from_stim(cls, source: stim.Circuit | str | Path, **settings) -> Evaluation:
-        """Load a circuit or local file using the same settings as Evaluation()."""
+        """Compatibility spelling of Evaluation(source, **settings).
+
+        Strings name files. Wrap in-memory Stim text in stim.Circuit(text).
+        """
         return cls(source, **settings)
 
     @property
@@ -378,6 +405,12 @@ class Evaluation:
     def decoder(self) -> DecoderConfig | None:
         """A copy of the default recovery configuration for this task."""
         return deepcopy(self._decoder)
+
+    def _resolve_decoder(self, decoder: str | DecoderConfig | None | EllipsisType) -> DecoderConfig | None:
+        """Only an omitted argument inherits recovery. None requests raw flips."""
+        if decoder is ...:
+            return self.decoder
+        return None if decoder is None else DecoderConfig._from_value(decoder)
 
     @property
     def required_fault_distance(self) -> int | None:
@@ -438,9 +471,14 @@ class Evaluation:
         The caller defines success, e.g. a retained shot or a live delivery.
         Missing or zero success probability leaves per_output undefined.
 
-        Pass a staged live result instead of manual rates to use the measured
-        delivery frequency. By default charge the full path on every attempt.
-        "immediate" models a controller that stops on each rejected stage
+        Pass result=task.run(...) for a live task to use measured acceptance,
+        including deliveries left unscored by recovery. By default every
+        attempt pays for the full path through the cutoff. For a single
+        decision, a shorter path must reach the declared logical delivery
+        or, absent that, the live marker. A list of visible records alone
+        does not locate the decision in time.
+
+        With explicit stages, "immediate" stops at each rejected stage
         with no additional delay. The sampler always runs the whole circuit.
         """
         delivery = self._logical_intent.delivery_tick if self._logical_intent else None
@@ -450,7 +488,7 @@ class Evaluation:
             until = self._index.resolve_boundary(delivery).tick
         if stop_on_rejection not in ("end", "immediate"):
             raise ValueError("stop_on_rejection must be 'end' or 'immediate'")
-        if result is None and stop_on_rejection != "end":
+        if stop_on_rejection == "immediate" and (result is None or not self._stages):
             raise ValueError("Immediate stops require a staged live result")
         if result is not None:
             if acceptance_rate is not None or stage_acceptance is not None:
@@ -458,10 +496,18 @@ class Evaluation:
             rates = self._result_rates(result)
             if until != "end":
                 cutoff = self._index.resolve_boundary(LIVE_BOUNDARY_TAG if until == "live_boundary" else until)
-                if cutoff.tick < self._stages[-1].boundary.tick:
+                if self._stages and cutoff.tick < self._stages[-1].boundary.tick:
                     raise ValueError("Resource cutoff precedes the last decision")
                 if delivery is not None and cutoff.tick < self._index.resolve_boundary(delivery).tick:
                     raise ValueError("Resource cutoff precedes logical delivery")
+                if not self._stages and delivery is None:
+                    if self._index.live_boundary is None:
+                        raise ValueError(
+                            "A live result needs a decision tick, live boundary or logical delivery "
+                            "for a prefix estimate. Use until='end' or supply manual rates."
+                        )
+                    if cutoff.tick < self._index.resolve_boundary(LIVE_BOUNDARY_TAG).tick:
+                        raise ValueError("Resource cutoff precedes the live boundary")
             if stop_on_rejection == "end":
                 acceptance_rate = result.metrics.acceptance_rate
             else:
@@ -474,21 +520,27 @@ class Evaluation:
 
     def _result_rates(self, result: EvaluationResult) -> list[tuple[int, float]]:
         v = result.verification
-        if not self._stages or self._declared_mode == "diagnostic" or v.evaluation_mode != "live":
-            raise ValueError("Expected a staged live result")
+        if self._declared_mode == "diagnostic" or v.evaluation_mode != "live":
+            raise ValueError("Expected a live result")
         # Check the actual policy and record restrictions without rebuilding a DEM
         # or rerunning the sampler. Final recovery cannot alter live acceptance.
         audit = self.verify_causality(soft_postselection=v.soft_postselection)
         if (v.source_sha256 != self._sha256 or v.stages != self._stages
+                or len(result.stages) != len(self._stages)
                 or v.postselect_detectors != self._detectors or v.postselect_observables != self._observables
                 or v.target_observables != self._targets or v.observable_failure_mode != self._failure_mode
                 or v.available_records != audit.available_records or v.available_measurements != audit.available_measurements
                 or v.delivery_tick != audit.delivery_tick or audit.status != "ok"):
             raise ValueError("Result and evaluation settings do not match")
+        if not self._stages:
+            return []
         return measured_rates(self._stages, result.stages, result.metrics)
 
     def audit_acceptance(self) -> AcceptanceAudit:
-        """Check direct record availability without sampling or decoding."""
+        """Check raw filters at the final decision only.
+
+        Use verify_causality() for individual stage deadlines and gap inputs.
+        """
         return self._audit
 
     def verify_causality(self, *, soft_postselection: GapRejection | None = None) -> CausalityReport:
@@ -523,11 +575,14 @@ class Evaluation:
         )
 
     def verify(
-        self, *, evaluation_mode: _EvaluationMode | None = None,
+        self, *, evaluation_mode: Literal["diagnostic", "live"] | None = None,
         soft_postselection: GapRejection | None = None,
     ) -> VerificationReport:
         """Check deterministic ideal annotations and postselection inputs.
 
+        run() performs this check automatically. It concerns the supplied
+        Stim operations, including any Clifford proxies. It does not certify a
+        physical T state, the intended logical sign, completeness or distance.
         Stim raises ValueError for a nondeterministic detector or observable.
         A deterministic reference parity may be either zero or one.
         Diagnostic mode warns about late postselection inputs. Live mode
@@ -631,10 +686,11 @@ class Evaluation:
             delivery_measurements=causality.delivery_measurements,
             soft_postselection=deepcopy(soft_postselection), gap_inputs=gap_inputs,
             evaluation_mode=evaluation_mode, stages=self._stages,
+            declared_logical_intent=self._logical_intent.to_dict() if self._logical_intent else None,
         )
 
     def verify_fault_tolerance(
-        self, *, max_order: int, decoder: _Decoder | EllipsisType = ...,
+        self, *, max_order: int, decoder: str | DecoderConfig | None | EllipsisType = ...,
         backend: FaultBackend = "auto",
         soft_postselection: GapRejection | None = None,
         max_configurations: int = 5_000_000, witness_limit: int = 8,
@@ -653,7 +709,7 @@ class Evaluation:
         For physical Clifford+T text use a standalone FaultEnumerator.
         """
         verification = self.verify(soft_postselection=soft_postselection)
-        decoder = self.decoder if decoder is ... else _decoder_config(decoder)
+        decoder = self._resolve_decoder(decoder)
         return check_faults(
             self._circuit, index=self._index, verification=verification, decoder=decoder, backend=backend,
             source_sha256=self._sha256, targets=self._targets, failure_mode=self._failure_mode,
@@ -711,7 +767,7 @@ class Evaluation:
         Equivalent spans can have different logical IDs and decoding behavior.
         """
         if not isinstance(other, Evaluation):
-            other = Evaluation.from_stim(other)
+            other = Evaluation(other)
         return compare_spaces(self._circuit, self._index, other._circuit, other._index)
 
     def _sample_raw(
@@ -741,17 +797,18 @@ class Evaluation:
 
     def run(
         self, *, shots: int, sampler: SamplerBackend = DEFAULT_SAMPLER,
-        decoder: _Decoder | EllipsisType = ...,
+        decoder: str | DecoderConfig | None | EllipsisType = ...,
         seed: int = 0, batch_size: int = 10_000,
-        evaluation_mode: _EvaluationMode | None = None,
+        evaluation_mode: Literal["diagnostic", "live"] | None = None,
         soft_postselection: GapRejection | None = None,
     ) -> EvaluationResult:
         """Verify and run a fixed number of attempts with one worker.
 
-        Omit decoder to use the task's recovery. Use decoder=None to count
-        raw flips after all selection. Optional gap
-        rejection uses its own decoder on the hard survivors, even when
-        recovery is disabled.
+        The result contains verification, metrics and optional stage counts.
+        Set evaluation_mode on the task. A conflicting per-call mode raises.
+        Omit decoder to inherit recovery, pass a name or DecoderConfig to
+        override it once, or pass None to count raw flips. Gap rejection
+        uses its own solver on hard survivors, even with recovery disabled.
         The circuit snapshot, including any noise injected at construction, is used unchanged.
         In live mode the acceptance decision uses only records available
         at the boundary. The decoder still sees the full syndrome for
@@ -762,10 +819,13 @@ class Evaluation:
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError("seed must be an unsigned 64-bit integer")
         if not self._targets:
-            raise ValueError("Evaluation.run() requires at least one target observable")
+            raise ValueError(
+                "Evaluation.run() requires at least one target observable. "
+                "For a retained state without readout use verify_logical_intent(context, intent)."
+            )
         verification = self.verify(evaluation_mode=evaluation_mode, soft_postselection=soft_postselection)
         policy = verification.soft_postselection
-        decoder = self.decoder if decoder is ... else _decoder_config(decoder)
+        decoder = self._resolve_decoder(decoder)
         counter = StageCounter(self._stages) if self._stages else None
         select_batch = counter.select if counter else apply_post_selection
         if decoder is None:

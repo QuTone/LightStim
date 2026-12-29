@@ -12,11 +12,8 @@ from .decoder_backend import SimulationPipeline, ExperimentTask as PipelineExper
 from .gpu_worker import _gpu_decode_worker_process
 
 
-class ExperimentTask:
-    """Standard input format for our simulator (alias for pipeline)."""
-    def __init__(self, circuit: stim.Circuit, json_metadata: Optional[Dict[str, Any]] = None):
-        self.circuit = circuit
-        self.json_metadata = json_metadata or {}
+class ExperimentTask(PipelineExperimentTask):
+    """Legacy task name, also accepted by SimulationPipeline.run_batch."""
 
 
 class QECSimulator:
@@ -43,7 +40,7 @@ class QECSimulator:
                   tasks: List[ExperimentTask], 
                   max_shots: int = 1_000_000,
                   max_errors: int = 1000,
-                  decoder: BaseDecoder = None,
+                  decoder: BaseDecoder | DecoderConfig | None = None,
                   gpu_ids: List[int] = [0],
                   output_dir: Optional[str] = None,
                   post_select_detector_indices: Optional[List[int]] = None) -> pd.DataFrame:
@@ -72,12 +69,20 @@ class QECSimulator:
         tasks: List[ExperimentTask],
         max_shots: int,
         max_errors: int,
-        decoder: BaseDecoder,
+        decoder: BaseDecoder | DecoderConfig,
         output_dir: Optional[str] = None,
         post_select_detector_indices: Optional[List[int]] = None,
     ) -> pd.DataFrame:
+        if isinstance(decoder, DecoderConfig):
+            if decoder.backend != "cpu":
+                raise ValueError(
+                    f"QECSimulator(backend='sinter_cpu') requires a CPU decoder, got backend={decoder.backend!r}"
+                )
+            config = decoder
+        else:
+            config = DecoderConfig(decoder.name, backend="cpu", params=getattr(decoder, "params", {}))
         pipeline = SimulationPipeline(
-            decoder_config=DecoderConfig(decoder.name, backend="cpu", params=getattr(decoder, "params", {})),
+            decoder_config=config,
             max_shots=max_shots,
             max_errors=max_errors,
             num_workers=self.num_workers,

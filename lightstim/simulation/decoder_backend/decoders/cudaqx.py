@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 import numpy as np
@@ -82,7 +83,7 @@ class CudaQxDecoder(SinterCompatibleDecoder):
     Args:
         decoder_name: cudaq_qec decoder name (default: ``"nv-qldpc-decoder"``).
         **params: Unified or cudaq_qec-native keyword arguments.
-                  ``error_rate_vec`` is always derived from the DEM probabilities.
+                  ``error_rate_vec`` defaults to the DEM's residual probabilities.
     """
 
     def __init__(
@@ -90,6 +91,16 @@ class CudaQxDecoder(SinterCompatibleDecoder):
         decoder_name: str = "nv-qldpc-decoder",
         **params: Any,
     ) -> None:
+        if ("ms_scaling_factor" in params and "scale_factor" in params
+                and params["ms_scaling_factor"] != params["scale_factor"]):
+            raise ValueError("Specify only one of ms_scaling_factor and scale_factor")
+        if "error_rate_vec" in params:
+            warnings.warn(
+                "error_rate_vec overrides residual probabilities after DEM column "
+                "pruning and high-prior offsets. Use DecoderContext(dem=...) "
+                "to keep custom priors aligned with the model.",
+                UserWarning, stacklevel=2,
+            )
         self._decoder_name = decoder_name
         self._params = params
 

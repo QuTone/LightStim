@@ -5,8 +5,8 @@ import pytest
 import stim
 
 from lightstim.evaluation import DeliveryContext, FramedPauli
-from lightstim.protocols._magic_readout import magic_readout
-from lightstim.protocols._magic_recovery import _corrections, css_recovery
+from lightstim.evaluation._magic_readout import magic_readout
+from lightstim.evaluation._magic_recovery import _corrections, css_recovery
 from lightstim.protocols.color_code_cultivation import ColorCodeCultivationExperiment
 from lightstim.protocols.pqrm_transversal_t import PQRMTransversalTExperiment
 from lightstim.protocols.steane_t_teleportation import SteaneTTeleportationExperiment

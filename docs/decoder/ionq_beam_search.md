@@ -94,7 +94,7 @@ For programmatic use, the defaults reproduce the paper's `beam8_230iters`
 configuration:
 
 ```python
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation import DecoderConfig, SimulationPipeline
 
 pipeline = SimulationPipeline(
     decoder_config=DecoderConfig(

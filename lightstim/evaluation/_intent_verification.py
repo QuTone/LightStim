@@ -9,6 +9,7 @@ import stim
 
 from lightstim.ir._physical_unitary import has_placeholder_text, is_placeholder
 from lightstim.simulation.simulator_backend import ClifftSampler
+from lightstim.simulation.simulator_backend.registry import _run_seed
 
 from ._completeness import _Basis, _MAX_COLUMNS, _pauli_mask
 from ._delivery import DeliveryContext, LogicalIntentReport
@@ -158,7 +159,7 @@ def _clifft_rows(context, text, paulis, shots, seed):
     words = ["*".join(f"{'IXYZ'[p[q]]}{q}" for q in p.pauli_indices()) for p in paulis]
     signs = np.array([p.sign.real for p in paulis])
     program = text + "\nEXP_VAL " + " ".join(words) + "\n"
-    with ClifftSampler(program, seed=seed, inspect_circuit=True) as sampler:
+    with ClifftSampler(program, seed=_run_seed(seed, mix=True), inspect_circuit=True) as sampler:
         if sampler.has_noise:
             raise ValueError("Supply a noiseless Clifft program ending at delivery")
         missing = set(context.data_qubits) - sampler.active_qubits
@@ -212,6 +213,7 @@ def verify_logical_intent(
     Each accepted trajectory is checked first against the code and then
     against signed target generators or single-output Bloch directions.
     Consistency applies only to sampled accepted trajectories.
+    For Clifft, the run seed is mixed before assigning consecutive batch seeds.
     """
     if not _index(shots) or not shots or not _index(seed) or seed >= 2**64:
         raise ValueError("Expected positive shots and an unsigned 64-bit seed")

@@ -10,8 +10,10 @@ Both layouts support full post-selection, full QEC, and hybrid post-selection
 along the logical operator strips.
 """
 
-import stim
+from numbers import Integral
 from typing import Type, Literal, Optional, Set, Tuple, Dict, Any
+
+import stim
 
 from lightstim.ir.experiment import QECExperiment
 from lightstim.ir.qec_system import QECSystem
@@ -55,7 +57,7 @@ class StateInjectionExperiment(QECExperiment):
             op_set_class: Logical operations for injection and Y-basis readout.
             code_params: Dict of kwargs for patch constructor. If None, uses {"distance": distance}.
             distance: Code distance (convenience shortcut, used when code_params is None).
-            rounds: Number of SE rounds.
+            rounds: Nonnegative integer number of SE rounds. Zero skips extraction.
             inject_state: Target logical state ('Z', 'X', or 'Y').
             protocol: 'corner' for either layout or 'middle' for rotated patches.
             post_select_mode: 'full_postselection', 'full_qec', or 'hybrid'.
@@ -63,9 +65,11 @@ class StateInjectionExperiment(QECExperiment):
             noise_model: Noise model string.
             if_detector: Whether to generate detectors.
         """
+        if isinstance(rounds, bool) or not isinstance(rounds, Integral) or rounds < 0:
+            raise ValueError("rounds must be a nonnegative integer")
         super().__init__(
             extraction_block_class=extraction_block_class,
-            rounds=rounds,
+            rounds=int(rounds),
             noise_params=noise_params,
             noise_model=noise_model,
             if_detector=if_detector,

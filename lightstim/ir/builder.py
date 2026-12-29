@@ -5,6 +5,7 @@ import numpy as np
 from typing import List, Dict, Any, Optional, Union, Literal, Set, Tuple, Sequence
 from dataclasses import dataclass
 from itertools import groupby
+from numbers import Integral
 
 _log = logging.getLogger(__name__)
 
@@ -375,7 +376,10 @@ class CircuitBuilder:
         # (the engine on main).  A call without explicit blocks treats the
         # whole chunk as a single block; the legacy single-block engine is
         # gone (review: do not maintain two syndrome-extraction engines).
-        if rounds < 1:
+        if isinstance(rounds, bool) or not isinstance(rounds, Integral) or rounds < 0:
+            raise ValueError("rounds must be a nonnegative integer")
+        rounds = int(rounds)
+        if rounds == 0:
             if end_tag is not None or postselect_group is not None:
                 raise ValueError("Round annotations require at least one extraction round")
             return

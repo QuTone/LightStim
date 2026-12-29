@@ -5,15 +5,18 @@ from reprlib import repr as short_repr
 
 import stim
 
+from lightstim.ir._physical_unitary import is_placeholder
+
 
 def _schedule(circuit: stim.Circuit) -> stim.Circuit:
     """Preserve bases, inversions, feedback, qubit IDs and moment boundaries."""
     result = stim.Circuit()
     for op in circuit.without_noise().flattened():
         if op.name not in ("DETECTOR", "OBSERVABLE_INCLUDE", "QUBIT_COORDS", "SHIFT_COORDS"):
-            # Re-append without tags, so annotations splitting a gate batch
-            # cannot create a spurious alignment difference.
-            result.append(op.name, op.targets_copy(), op.gate_args_copy())
+            # Drop ordinary tags so split gate batches can fuse. A marked
+            # physical rotation and a literal Clifford gate must stay distinct.
+            tag = op.tag.upper() if op.tag and is_placeholder(op) else ""
+            result.append(op.name, op.targets_copy(), op.gate_args_copy(), tag=tag)
     return result
 
 

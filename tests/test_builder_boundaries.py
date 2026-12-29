@@ -162,3 +162,19 @@ def test_native_groups_cannot_shadow_selectors(name):
 def test_bad_memory_labels_are_not_silently_ignored(settings):
     with pytest.raises(ValueError):
         _memory(rounds=2, **settings)
+
+
+@pytest.mark.parametrize("rounds", [-1, 0.5, False, True])
+def test_invalid_extraction_rounds_rejected_before_changing_circuit(rounds):
+    builder, chunk = _builder()
+    before = builder.circuit.copy()
+    with pytest.raises(ValueError, match="rounds"):
+        builder.apply_syndrome_extraction(circuit_chunk=chunk, rounds=rounds)
+    assert builder.circuit == before
+
+
+def test_integer_zero_extraction_rounds_remain_a_noop():
+    builder, chunk = _builder()
+    before = builder.circuit.copy()
+    builder.apply_syndrome_extraction(circuit_chunk=chunk, rounds=0)
+    assert builder.circuit == before

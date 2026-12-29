@@ -137,48 +137,49 @@ experiment = MemoryExperiment(
     rounds=3, basis="Z", live_boundary=True,
 )
 circuit = experiment.build()
-task = Evaluation(circuit, evaluation_mode="live")
-assert task.verify().observable_references == {0: False}
-assert task.verify_completeness().covered_rank == 25
-assert task.verify_classification(experiment).complete
-metrics = task.run(shots=256).metrics
-assert metrics.accepted == metrics.scored == 256 and metrics.errors == 0
-print(metrics)
+task = Evaluation(circuit, evaluation_mode="live", postselect_detectors=[19])
+result = task.run(shots=256)
+print(result.metrics)
 ```
 
-The 24 detectors and one logical observable span all 25 independent
-deterministic parities for this preparation. Logical Z has even reference
-parity. All 256 attempts should be accepted and scored, with zero errors.
+Expect 256 accepted and scored shots and zero errors. The extraction
+block fixes the gate schedule and detector numbering. In this circuit
+D19 is known at the live marker. D20 depends on final readout and is
+too late for acceptance. The decoder may still use it for recovery.
+
+Already have an annotated file? Use `task = Evaluation("memory.stim")`
+and the same `run` call. The default diagnostic mode permits offline
+selection. For in-memory text use `Evaluation(stim.Circuit(text))`.
+`run` verifies the ideal annotations and selection inputs automatically.
+Use `task.verify()` to check them without sampling.
 
 ### Add noise and decode with PyMatching
 
+Keep the clean circuit. For the noisy baseline, accept every shot.
+The same `NoiseInjector` works for a clean file or a native circuit.
+
 ```python
 from lightstim.noise import NoiseConfig, NoiseInjector
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
 
 noise = NoiseInjector.from_circuit_level_with_idling(
     NoiseConfig(p_idle=0.01, p_meas=0.01), list(range(circuit.num_qubits))
 )
-noisy = Evaluation(circuit, noise_injector=noise)
-pipeline = SimulationPipeline(
-    decoder_config=DecoderConfig("pymatching"),
-    max_shots=10_000, max_errors=10_000, batch_size=10_000,
-    num_workers=1, seed=817, print_progress=False,
-)
-stats = pipeline.run(noisy.circuit)
-interval = stats.ler_interval()
-if interval is None:
-    print("No shots scored. The logical error rate is undefined.")
-else:
-    low, high = interval
-    print(f"{stats.errors} errors in {stats.post_selected_shots} scored shots")
-    print(f"LER {stats.logical_error_rate:.2%}, 95% Wilson interval [{low:.2%}, {high:.2%}]")
+baseline = Evaluation(circuit, evaluation_mode="live", noise_injector=noise)
+result = baseline.run(shots=10_000, seed=817)
+metrics = result.metrics
+print(metrics.errors, metrics.scored, metrics.logical_error_rate, metrics.ler_interval())
 ```
 
-Here the number of attempts is fixed and every shot is scored. On Linux
-x86-64 with Stim 1.16.0 and PyMatching 2.4.0, one run gave 786 errors in
-10,000 attempts. Counts can vary across environments. The Wilson interval
-describes sampling uncertainty under the simulated model.
+On Linux x86-64 with Stim 1.16.0 and PyMatching 2.4.0, one run gave 786
+errors in 10,000 attempts. Counts can vary across environments. With no
+scored shots, the rate and Wilson interval are both `None`.
+
+To compare recovery on this same circuit, use
+`baseline.run(shots=10_000, seed=817, decoder=None)` for raw flips.
+Set `decoder` on the task when you want to reuse a solver. See
+[Evaluation settings](api/evaluation.md#choose-the-task-settings) for
+gap selection and [SimulationPipeline](api/simulation.md#simulationpipeline)
+for parallel workers and error-count stopping.
 
 Open [Combine decoders, confidence and postselection](../tutorials/how-to-combine-decoders.ipynb)
 to replay this memory experiment in Jupyter. It shows which detector data
@@ -255,15 +256,18 @@ observed flip. A run with no scored shots has an undefined rate.
 
 | I want to… | Where to look |
 |---|---|
+| Find a built-in experiment | [Protocol index](../lightstim/protocols/README.md) |
 | Build a circuit for a custom protocol | [`skills/builder-tracker-api/`](../skills/builder-tracker-api/SKILL.md) |
 | Design a new lattice surgery coupler | [`skills/logical-coupler-design/`](../skills/logical-coupler-design/SKILL.md) |
-| Run a simulation and get LER | [`skills/simulate-decode/`](../skills/simulate-decode/SKILL.md) |
+| Measure acceptance and logical error rate | [Evaluation](api/evaluation.md) |
+| Measure noisy T or T† state preparation on a fixed input | [evaluate_magic_state](api/evaluation.md#measure-logical-target-errors-in-the-three-t-examples) |
+| Run a simulation directly or set up a parallel sweep | [SimulationPipeline](api/simulation.md#simulationpipeline) |
 | Combine a gap rule with a decoder chain | [Composition notebook](../tutorials/how-to-combine-decoders.ipynb) |
 | Implement a recovery stage or a sector solver | [Plugin notebook](../tutorials/how-to-add-new-decoders.ipynb) |
 | Configure noise models | [`skills/custom-noise/`](../skills/custom-noise/SKILL.md) |
 | Add a new QEC code | [`skills/extend-new-code/`](../skills/extend-new-code/SKILL.md) |
 | Write or update a protocol notebook | [`skills/notebook-workflow/`](../skills/notebook-workflow/SKILL.md) |
 | Debug unexpected detector counts or LER≈50% | [`skills/gotchas/`](../skills/gotchas/SKILL.md) |
-| Precise API signatures for every class | [`docs/api/ir.md`](api/ir.md), [`docs/api/simulation.md`](api/simulation.md) |
+| Builder and simulation reference | [`docs/api/ir.md`](api/ir.md), [`docs/api/simulation.md`](api/simulation.md) |
 | Reproduce paper figures | [`paper_artifact/README.md`](../paper_artifact/README.md) |
 | Browse demo notebooks | [Notebook index](../notebooks/README.md) |

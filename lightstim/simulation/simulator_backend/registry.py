@@ -28,6 +28,15 @@ _BACKENDS: dict[SamplerBackend, _Backend] = {
 SAMPLER_BACKENDS = tuple(_BACKENDS)
 
 
+def _run_seed(seed: int, *, mix: bool) -> int:
+    """Validate a run seed and optionally spread adjacent seeds before batch offsets."""
+    if type(seed) is not int or not 0 <= seed < 2**64:
+        raise ValueError("seed must be an unsigned 64-bit integer")
+    if not mix:
+        return seed
+    return int(np.random.SeedSequence(seed).generate_state(1, dtype=np.uint64)[0])
+
+
 def compile_sampler(
     circuit: stim.Circuit,
     *,
@@ -47,10 +56,9 @@ def compile_sampler(
     """
     if backend not in SAMPLER_BACKENDS:
         raise ValueError(f"Unknown sampler backend {backend!r}")
-    if type(seed) is not int or not 0 <= seed < 2**64:
-        raise ValueError("seed must be an unsigned 64-bit integer")
     adapter = _BACKENDS[backend]
-    offset = 0
+    # Single-process Stim receives the original seed unchanged.
+    seed = _run_seed(seed, mix=worker_id is not None or adapter.seed_per_batch)
     if worker_id is not None or max_batches is not None:
         if type(worker_id) is not int or worker_id < 0 or type(max_batches) is not int or max_batches < 1:
             raise ValueError("Parallel sampling requires a nonnegative worker_id and positive max_batches")
@@ -58,9 +66,5 @@ def compile_sampler(
         offset = worker_id * stride
         if offset + stride > 2**64:
             raise ValueError("Worker streams exceed the 64-bit seed space")
-    if worker_id is not None or adapter.seed_per_batch:
-        # Mix adjacent run seeds before reserving consecutive worker/batch
-        # ranges. Single-process Stim receives the original seed unchanged.
-        start = int(np.random.SeedSequence(seed).generate_state(1, dtype=np.uint64)[0])
-        seed = (start + offset) % 2**64
+        seed = (seed + offset) % 2**64
     return adapter.compile(circuit, seed)

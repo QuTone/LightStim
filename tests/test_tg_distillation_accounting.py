@@ -163,3 +163,33 @@ def test_transformed_tg_loop_honors_decode_failure_policy(
     assert stats.shots == 12
     assert stats.post_selected_shots == expected_kept
     assert stats.errors == expected_errors
+
+
+def test_transformed_tg_honors_the_same_detector_tags_as_identity():
+    """Change the observable order only, keeping physical targets and filters."""
+    from lightstim.ir.qec_system import QECSystem
+    from lightstim.protocols import MemoryExperiment
+    from lightstim.qec_code.surface_code.rotated import RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock
+
+    system = QECSystem()
+    system.add_patch(RotatedSurfaceCode(distance=3), name="A")
+    system.add_patch(RotatedSurfaceCode(distance=3), name="B", offset=(10, 0))
+    circuit = MemoryExperiment(
+        qec_system=system, extraction_block_class=RotatedSurfaceCodeExtractionBlock,
+        rounds=2, basis="Z", postselect_groups=["check", "check"],
+    ).build()
+    kwargs = dict(circuit=circuit, magic_qubits=set(), p=.002, p_injected=0., mode="full",
+                  ps_indices=[], decoder_name="pymatching", max_shots=256, max_errors=256,
+                  num_workers=1, batch_size=256, seed=42)
+    native = run_simulation(**kwargs, T=np.eye(2), target_indices=[0])
+    swapped = run_simulation(**kwargs, T=[[0, 1], [1, 0]], target_indices=[1])
+    assert 0 < native.pre_decode_shots < native.shots
+    for attr in ("shots", "pre_decode_shots", "post_selected_shots", "errors"):
+        assert getattr(native, attr) == getattr(swapped, attr)
+
+
+@pytest.mark.parametrize("key, bad", [("num_workers", 0), ("max_shots", -1), ("max_errors", False)])
+def test_transformed_tg_rejects_invalid_budgets(key, bad):
+    with pytest.raises(ValueError, match=key):
+        run_simulation(_two_observable_circuit(), set(), 0., 0., "injection", [[0, 1], [1, 0]], [], [1],
+                       decoder_name="pymatching", **{key: bad})

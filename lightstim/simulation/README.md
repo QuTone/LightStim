@@ -181,6 +181,7 @@ order. See [the worked example](../../docs/api/simulation.md#compiling-a-decoder
 
 ```
 simulation/
+├── __init__.py            # SimulationPipeline and DecoderConfig
 ├── confidence.py          # detector-only scores and threshold decisions
 ├── complementary_gap/     # requests, gap results and rejection policy
 ├── decoder_backend/
@@ -229,7 +230,8 @@ simulation/
 ## 10. Usage
 
 ```python
-from lightstim.simulation.decoder_backend import SimulationPipeline, ExperimentTask, DecoderConfig
+from lightstim.simulation import DecoderConfig, SimulationPipeline
+from lightstim.simulation.decoder_backend import ExperimentTask
 
 # CPU PyMatching
 pipeline = SimulationPipeline(
@@ -296,7 +298,7 @@ or a pipeline. A plain list of configurations passed to the pipeline is
 shorthand for `DecoderConfig.chain(stages)`.
 
 ```python
-from lightstim.simulation.decoder_backend import DecoderConfig, SimulationPipeline
+from lightstim.simulation import DecoderConfig, SimulationPipeline
 
 stages = [
     DecoderConfig("ldpc-bp", params={"max_iterations": 200}),

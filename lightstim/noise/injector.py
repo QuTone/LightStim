@@ -1,8 +1,11 @@
 from collections.abc import Iterator
+from decimal import Decimal
+from math import isfinite
+from numbers import Real
 
 import stim
 from typing import List, Optional, Set
-from .config import NoiseConfig
+from .config import NOISE_RATES, NoiseConfig
 # Import your defined rules
 from .rules import (
     NoiseRule,
@@ -20,6 +23,22 @@ from .rules import (
 
 class _UnsupportedMomentRepeat(Exception):
     """Signals that exact moment noise requires expanding a REPEAT block."""
+
+
+def _check_probability(name, rate):
+    if (isinstance(rate, bool) or not isinstance(rate, (Real, Decimal))
+            or (isinstance(rate, Decimal) and not rate.is_finite())
+            or not 0 <= rate <= 1):
+        raise ValueError(f"{name} must be a finite probability in [0, 1]")
+
+
+class _FallbackIdling(TaggedIdling):
+    """Use depolarizing idle noise only when both biased rates are off."""
+
+    def apply(self, instruction, config, active_qubits):
+        if instruction.name == "TICK" and (config.get("p_idle_x") or config.get("p_idle_z")):
+            return [], []
+        return super().apply(instruction, config, active_qubits)
 
 
 def _separate_reused_targets(
@@ -46,6 +65,7 @@ class NoiseInjector:
     """
     def __init__(self, model: NoiseConfig):
         self.model = model
+        self._probability_names = NOISE_RATES
         self.rules: List[NoiseRule] = []
         self.moment_rules: List[MomentNoiseRule] = []
 
@@ -55,6 +75,14 @@ class NoiseInjector:
     def add_moment_rule(self, rule: MomentNoiseRule):
         """Add a rule that needs all operations in a TICK-delimited moment."""
         self.moment_rules.append(rule)
+
+    def _needs_moment_boundaries(self) -> bool:
+        # A disabled idle channel must not force expansion of compact repeats.
+        # Custom rules (including subclasses) may have their own activation logic.
+        return any(
+            type(rule) is not MomentIdling or self.model.get(rule.param_name) > 0
+            for rule in self.moment_rules
+        )
 
     def _append_moment_noise(
         self,
@@ -103,11 +131,19 @@ class NoiseInjector:
         Some valid Stim repeat bodies join one physical moment across iteration
         boundaries. If that topology cannot carry exact moment noise while
         remaining compressed, the circuit is flattened before injection.
+
+        Standard rates and the built-in XZ channels must be finite probabilities.
+        Missing standard rates or None mean zero. Custom rules own their parameters.
         """
+        # Check the current values before rules can skip negative or NaN rates
+        # as if the corresponding channels were switched off.
+        for name in self._probability_names:
+            _check_probability(name, self.model.get(name, 0.0))
+
         if active_qubits is None:
             active_qubits = set()
 
-        if self.moment_rules and any(
+        if self._needs_moment_boundaries() and any(
             isinstance(item, stim.CircuitRepeatBlock) for item in circuit
         ):
             trial_active_qubits = set(active_qubits)
@@ -160,7 +196,7 @@ class NoiseInjector:
         for item in _separate_reused_targets(circuit):
             # Handle repeat blocks recursively
             if isinstance(item, stim.CircuitRepeatBlock):
-                if not self.moment_rules:
+                if not self._needs_moment_boundaries():
                     self._append_repeat(noisy_circuit, item, active_qubits)
                     continue
                 if suppress_next_empty_tick_idle:
@@ -338,14 +374,11 @@ class NoiseInjector:
         iteration boundaries are flattened to preserve exact semantics.
         """
         injector = cls(config)
-        # Keep p_idle=0 a strict drop-in replacement for the historical
-        # circuit-level gate/SPAM rules. In particular, repeat blocks remain
-        # compressed and do not need moment-boundary analysis in this case.
-        if config.get("p_idle") > 0:
-            injector.add_moment_rule(MomentIdling(
-                target_qubits=qubit_indices,
-                param_name="p_idle",
-            ))
+        # A sweep can change p_idle between calls, including from zero.
+        injector.add_moment_rule(MomentIdling(
+            target_qubits=qubit_indices,
+            param_name="p_idle",
+        ))
         injector._add_standard_circuit_level_rules()
         return injector
 
@@ -378,27 +411,14 @@ class NoiseInjector:
         """
         injector = cls(config)
 
-        # 1. Idling. Prefer biased X/Z idle channels when provided; otherwise
-        # preserve the older depolarizing p_idle behavior.
-        if config.get("p_idle_x") > 0 or config.get("p_idle_z") > 0:
-            injector.add_rule(TaggedIdling(
-                target_qubits=data_qubit_indices,
-                param_name="p_idle_x",
-                tag="SE_start",
-                noise_op="X_ERROR",
-            ))
-            injector.add_rule(TaggedIdling(
-                target_qubits=data_qubit_indices,
-                param_name="p_idle_z",
-                tag="SE_start",
-                noise_op="Z_ERROR",
-            ))
-        else:
-            injector.add_rule(TaggedIdling(
-                target_qubits=data_qubit_indices,
-                param_name="p_idle",
-                tag="SE_start"
-            ))
+        injector._probability_names += (
+            "p_1q_x", "p_1q_z", "p_2q_x", "p_2q_z", "p_idle_x", "p_idle_z",
+        )
+        # 1. Resolve the biased channels and fallback on every injection.
+        qubits = tuple(data_qubit_indices)
+        injector.add_rule(TaggedIdling(qubits, "p_idle_x", "SE_start", "X_ERROR"))
+        injector.add_rule(TaggedIdling(qubits, "p_idle_z", "SE_start", "Z_ERROR"))
+        injector.add_rule(_FallbackIdling(qubits, "p_idle", "SE_start"))
 
         # 2. Measurement & Reset (Using standard flip rules)
         injector.add_rule(FlipBeforeMeasurement(param_name="p_meas"))
@@ -457,24 +477,31 @@ class NoiseInjector:
             p_2q:  Total 2-qubit gate error rate.
             p_meas: Measurement error rate (symmetric flip).
             p_reset: Reset error rate (symmetric flip).
-            eta:   Bias ratio p_X / p_Z (>1 means X-biased, <1 means Z-biased).
+            eta:   Finite nonnegative bias ratio p_X / p_Z (>1 means X-biased, <1 means Z-biased).
             p_idle: Optional idle error budget split into biased X/Z channels.
 
         Returns:
             NoiseConfig with custom_params filled for from_XZ_biased().
         """
-        # 1-qubit gates: p_x + p_z = p_1q, p_x = eta * p_z
-        p_1q_z = p_1q / (1 + eta)
-        p_1q_x = eta * p_1q_z
+        p_meas = 0.0 if p_meas is None else p_meas
+        p_reset = 0.0 if p_reset is None else p_reset
+        for name, value in (("p_1q", p_1q), ("p_2q", p_2q), ("p_meas", p_meas),
+                            ("p_reset", p_reset), ("p_idle", p_idle)):
+            _check_probability(name, value)
+        if (isinstance(eta, bool) or not isinstance(eta, (Real, Decimal))
+                or not isfinite(eta) or eta < 0):
+            raise ValueError("eta must be a finite nonnegative bias ratio")
 
-        # 2-qubit gates: independent per-qubit errors.
-        # Two qubits each get (p_x, p_z), so total 2Q error rate ≈ 2*(p_x + p_z).
-        # Solve: 2*(1 + eta)*p_z_per_qubit = p_2q
-        p_2q_z = p_2q / (2 * (1 + eta))
-        p_2q_x = eta * p_2q_z
+        # Avoid rounding small rates to zero in low-precision NumPy scalars.
+        eta = float(eta)
+        def split(rate):
+            rate = float(rate)
+            return rate * (eta / (1 + eta)), rate / (1 + eta)
 
-        p_idle_z = p_idle / (1 + eta)
-        p_idle_x = eta * p_idle_z
+        p_1q_x, p_1q_z = split(p_1q)
+        # Two independent per-qubit channels share the two-qubit budget.
+        p_2q_x, p_2q_z = split(float(p_2q) / 2)
+        p_idle_x, p_idle_z = split(p_idle)
 
         return NoiseConfig(
             p_meas=p_meas,

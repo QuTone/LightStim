@@ -4,8 +4,8 @@ from itertools import combinations
 
 import stim
 
-from lightstim.evaluation import DeliveryContext
-from lightstim.evaluation._intent_verification import _validate_encoding
+from ._delivery import DeliveryContext
+from ._intent_verification import _validate_encoding
 
 
 def _corrections(data, checks):

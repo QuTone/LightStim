@@ -29,6 +29,16 @@ def reference_bits(bits: Sequence[bool] | None, width: int, name: str) -> tuple[
     return tuple(map(bool, result))
 
 
+def _has_mle_deadline(decoder) -> bool:
+    """Inspect the resolved solver, including aliases and fallback chains."""
+    from lightstim.simulation.decoder_backend.decoders.chain import ChainDecoder
+    from lightstim.simulation.decoder_backend.decoders.mle_ilp import MleIlpDecoder
+
+    if isinstance(decoder, ChainDecoder):
+        return any(_has_mle_deadline(stage) for stage in decoder._stage_decoders)
+    return isinstance(decoder, MleIlpDecoder) and float(decoder.params.get("time_limit", 0)) > 0
+
+
 class BranchScorer:
     def __init__(
         self, circuit: stim.Circuit, *, physical_clifford: bool, allow_gauge_detectors: bool,
@@ -56,6 +66,7 @@ class BranchScorer:
         self.score_parity = score_parity
         self.compiled = None
         self.failure_policy = "ignore"
+        self.has_mle_deadline = False
         self.predictions: dict[int, tuple[int, bool]] = {}
         self.detector_bytes = (nd + 7) // 8
         self.num_detectors = nd
@@ -78,6 +89,7 @@ class BranchScorer:
             allow_gauge_detectors=allow_gauge_detectors,
         )
         self.compiled = compile_decoder(decoder, context)
+        self.has_mle_deadline = _has_mle_deadline(decoder)
         self.failure_policy = decoder_config.on_decode_failure
 
     def prediction(self, syndrome: int) -> tuple[int, bool]:

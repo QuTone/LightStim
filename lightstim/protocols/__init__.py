@@ -1,7 +1,15 @@
+"""Experiment classes and protocol helpers. See README.md for the task index."""
+
 from .memory import MemoryExperiment
 from .pqrm_memory import PQRMMemoryExperiment
+from .cnot_ls import CNOTLSExperiment
+from .cnot_trans import CNOTTransExperiment
+from .cross_ls import CrossLSExperiment
+from .two_patch_ls import TwoPatchLSExperiment
 from .color_clifford import ColorCodeCliffordExperiment, ColorCodeSteaneExperiment
+from .ghz import GHZExperiment
 from .three_patch import ThreePatchExperiment
+from .state_injection import StateInjectionExperiment
 from .color_magic_teleportation import ColorMagicTeleportationExperiment
 from .color_rzz_injection import ColorRZZInjectionExperiment
 from .rotated_surface_enlarge import RotatedSurfaceEnlargeExperiment
@@ -36,3 +44,8 @@ from .tg_distillation import (
     analyze_observables as analyze_tg_observables,
     TG_MAGIC_NAMES,
 )
+
+# Experimental protocols with a physical T or T_DAG delivery.
+from .color_code_cultivation import ColorCodeCultivationExperiment
+from .pqrm_transversal_t import PQRMTransversalTExperiment
+from .steane_t_teleportation import SteaneTTeleportationExperiment
