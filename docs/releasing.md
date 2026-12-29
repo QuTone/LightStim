@@ -66,6 +66,17 @@ source install with both compilers disabled.
    citation and default installation. Record both release run URLs, the tag,
    the commit and the hashes with the release notes.
 
+## Announce the published version
+
+1. After PyPI verification, publish a GitHub Release from the **existing**
+   production tag. Select **Set as latest release** for a new stable version.
+   Link to the PyPI version, a reproducible example and migration guidance.
+2. Check that the repository sidebar and `/releases/latest` show the intended
+   version. The package workflow uploads to the package index only.
+3. Update the README, installation guide and changelog on `main` to reflect
+   availability. Keep the published tag and artifacts unchanged. PyPI uses
+   the packaged `docs/pypi.md` for its project description.
+
 ## If a check fails
 
 Stop before the next deployment. For a failed post-upload verification, check

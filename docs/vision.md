@@ -24,7 +24,8 @@ LightStim eliminates the manual bookkeeping by providing **the right level of ab
 | **Multi-Patch System** | `QECSystem` + `LogicalCouplerProtocol` | Global index space, lattice surgery corridors, qubit lifecycle |
 | **Circuit Generation** | `CircuitBuilder` + `SyndromeTracker` | Gate sequences, **automatic DETECTOR/OBSERVABLE generation** via Pauli tableau tracking |
 | **Noise** | `NoiseInjector` + `NoiseRule` | Post-processing noise injection with composable rule patterns |
-| **Simulation** | `SimulationPipeline` | Sampling → post-selection → decoding → error rate computation |
+| **Evaluation** | `Evaluation` | Checks on annotations and decision timing, fixed-shot simulation and metrics |
+| **Simulation** | `SimulationPipeline` | Sampling, postselection, decoding, parallel execution and early stopping |
 
 The key innovation is **automatic detector generation**: the `SyndromeTracker` maintains a symplectic Pauli tableau that evolves with every gate. When a syndrome qubit is measured, the tracker automatically decomposes the measurement into a product of prior measurements using GF(2) linear algebra (RREF). No manual annotation needed.
 
@@ -46,9 +47,24 @@ Patches can be added to a `QECSystem` dynamically. The system auto-syncs the tra
 
 Circuits are constructed noiseless. Noise is injected as a post-processing step via `NoiseInjector`, which walks the circuit and applies `NoiseRule`s (depolarizing after gates, flip before measurement, idle noise, etc.). This separates correctness concerns from noise modeling.
 
-### 4. One pipeline for everything
+### 4. Choose the evaluation target
 
-`SimulationPipeline` handles the full simulation loop with a unified interface: sampling, optional post-selection (on detectors or observables), decoding (PyMatching, BP+OSD, MWPF), and error rate computation. It supports both single-process and multi-process execution, with adaptive stopping (stop early when enough errors are collected for statistical significance).
+For measured observables, pass a LightStim-built circuit or an annotated Stim
+file and the experiment settings to [`Evaluation`](api/evaluation.md#choose-the-task-settings).
+`task.run(shots=...)` checks the annotations before simulation. In live mode,
+it checks which records can be used for acceptance. Read `result.verification`
+and `result.metrics` together. Fault distance and logical intent have dedicated
+checks that you can run separately.
+
+For simulation alone, [`SimulationPipeline`](api/simulation.md#simulationpipeline)
+can run parallel workers or stop after a chosen number of errors. It skips
+the verification and live decision checks.
+
+For the [three physical T protocols](api/evaluation.md#measure-logical-target-errors-in-the-three-t-examples),
+the tracker follows a Clifford proxy and Clifft samples the physical program.
+Use `verify_logical_intent` to check the ideal delivery. The experimental
+`evaluate_magic_state` diagnostic estimates logical state infidelity for a
+fixed input and reports the effect of additional terminal postselection.
 
 ## LightStim + AI: A New Workflow
 
